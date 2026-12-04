@@ -526,8 +526,17 @@ async function boot() {
   initTooltips();
   initSidebar({
     onSelectChat: (chatID, opts) => {
-      if (opts?.focusMessageID) openChat(chatID, { focusMessageID: opts.focusMessageID });
-      else openChat(chatID);
+      // A search result carries the time its message was sent, which is what
+      // the thread pages back to when the hit is further back than the page
+      // the chat opens with.
+      if (opts?.focusMessageID) {
+        openChat(chatID, {
+          focusMessageID: opts.focusMessageID,
+          focusMessageTs: opts.focusMessageTs,
+        });
+      } else {
+        openChat(chatID);
+      }
     },
     onSelectView: () => closeThread(),
   });

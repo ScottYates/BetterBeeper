@@ -984,7 +984,13 @@ function messageHit(message) {
     'div',
     {
       class: 'result-item',
-      onClick: () => onSelectChat(message.chatID, { focusMessageID: message.id }),
+      // The time the message was sent goes with it: a hit further back than
+      // the page the chat opens with is only drawn once the thread has paged
+      // back to it. The store calls it ts and Beeper calls it timestamp.
+      onClick: () => onSelectChat(message.chatID, {
+        focusMessageID: message.id,
+        focusMessageTs: message.ts ?? message.timestamp,
+      }),
     },
     avatarNode(chat, chatName || message.senderName || '?', 'sm'),
     el(

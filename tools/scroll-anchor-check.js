@@ -64,6 +64,32 @@ function reconnectHandler() {
   };
 }
 
+/**
+ * How a search result reaches the thread, as source text. The sidebar and the
+ * message-search modal hand the hit over and main.js passes it on; none of
+ * them can be loaded here, so the statements are read rather than run.
+ */
+function searchResultWiring() {
+  const read = (name) => fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'js', name), 'utf8');
+  const between = (src, from, to) => {
+    const start = src.indexOf(from);
+    const end = start < 0 ? -1 : src.indexOf(to, start);
+    return start >= 0 && end > start ? src.slice(start, end) : '';
+  };
+  const sidebar = between(read('sidebar.js'), 'function messageHit(', '\nfunction ');
+  const modal = between(read('modals.js'), 'export async function openMessageSearch(', '\n}');
+  const main = between(read('main.js'), 'onSelectChat:', '\n    },');
+  // The timestamp is what the thread pages back to, so it has to be the
+  // message's own: the store calls it ts and Beeper calls it timestamp.
+  const hitTime = (text) => text.includes('focusMessageTs')
+    && (text.includes('message.ts') || text.includes('message.timestamp'));
+  return {
+    sidebar: hitTime(sidebar),
+    modal: hitTime(modal),
+    main: main.includes('focusMessageTs'),
+  };
+}
+
 async function main() {
   const { app, BrowserWindow } = require('electron');
   app.setPath('userData', path.join(os.tmpdir(), 'bb-scroll-anchor-profile'));
@@ -106,6 +132,11 @@ async function main() {
       // small. Its ids are its own so nothing here can be confused with c1.
       const small = [];
       for (let i = 0; i < 40; i += 1) small.push({ ...mk(i, 'c4'), id: 's' + i });
+      // Two more chats for opening from a search result: a deep one whose
+      // store pages back, and a small one whose store has nothing older, so
+      // only Beeper can supply a hit.
+      const deep2 = opening.map((m) => ({ ...m, chatID: 'c5' }));
+      const lone = small.map((m) => ({ ...m, chatID: 'c6' }));
 
       // What the store says when a chat is read. Mutable, because a reconnect
       // brings a message the window missed, and because the store can learn
@@ -115,10 +146,15 @@ async function main() {
         c2: { messages: [mk(1, 'c2')], complete: false, hasMore: true },
         c3: { messages: opening.map((m) => ({ ...m, chatID: 'c3' })), complete: false, hasMore: true },
         c4: { messages: small, complete: true, hasMore: false },
+        c5: { messages: deep2, complete: false, hasMore: true },
+        c6: { messages: lone, complete: true, hasMore: false },
       };
       let searchImpl = (chatID, query) => all
         .filter((m) => m.text.includes(query))
         .map((m) => ({ chatID, id: m.id, text: m.text, ts: m.timestamp }));
+      // What Beeper answers when a message the store does not hold is asked
+      // for. Null is the honest answer for one that cannot be had at all.
+      let getMessageImpl = (chatID, messageID) => ({ ...mk(0, chatID), id: messageID });
       let pageCalls = 0;
 
       window.beeper = {
@@ -134,7 +170,7 @@ async function main() {
         messages: {
           list: async () => envelope({ items: [], hasMore: false }),
           search: async () => envelope({ items: [] }),
-          get: async (chatID, messageID) => envelope({ ...mk(0, chatID), id: messageID }),
+          get: async (chatID, messageID) => envelope(getMessageImpl(chatID, messageID)),
         },
         settings: { get: async () => envelope({}), set: async () => envelope({}) },
         events: { subscribe: async () => envelope({ subscribed: 0 }) },
@@ -165,7 +201,7 @@ async function main() {
       // The app shell starts hidden and nothing lays out, so a list with no
       // height cannot scroll and every measurement would be zero.
       document.getElementById('app').hidden = false;
-      for (const id of ['c1', 'c2', 'c3', 'c4']) {
+      for (const id of ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']) {
         S.state.chats.set(id, {
           id, title: 'Chat ' + id, type: 'single',
           participants: { items: [{ isSelf: true }, { isSelf: false }] },
@@ -456,6 +492,23 @@ async function main() {
           + 'ms into a 1500ms window, on the hit ' + (held ? held.dataset.messageId : 'nothing')
           + ', at the bottom ' + atBottomNow());
 
+      // --- a page load asked for in one chat does not happen in the next -----
+      // The scroll handler debounces the page load by 140ms, and a debounce
+      // outlives a chat switch: a reader who scrolls up and then opens another
+      // chat would have the chat they just opened paged behind their back.
+      // Measured here: that page load is what used to take the scroll-up hint
+      // away from the chat whose last message is deleted below.
+      await T.openChat('c5');
+      await settle(1800);
+      const pagesBeforeSwitch = pageCalls;
+      listEl.scrollTop = 0;
+      listEl.dispatchEvent(new Event('scroll'));
+      await T.openChat('c2');
+      await settle(600);
+      add('a page load asked for in one chat does not happen in the chat just opened',
+        pageCalls === pagesBeforeSwitch,
+        'pages asked ' + (pageCalls - pagesBeforeSwitch));
+
       // --- a chat whose last drawn message is deleted ------------------------
       // Older history is still in the store, so the scroll-up hint is drawn
       // - and the thread is still empty, which has to be said.
@@ -467,6 +520,53 @@ async function main() {
       add('a chat whose last drawn message is deleted still says it is empty',
         Boolean(listEl.querySelector('.empty-note')) && Boolean(hint()),
         'note ' + Boolean(listEl.querySelector('.empty-note')) + ', hint ' + Boolean(hint()));
+
+      // --- opening a chat from a search result -------------------------------
+      // A result is usually further back than the page a chat opens with, so
+      // the thread has to page back for it - and say so when it cannot.
+      const toastText = () => {
+        const node = document.querySelector('#toast-root .toast');
+        return node ? node.textContent : '';
+      };
+      const drawn = (id) => Boolean(listEl.querySelector('[data-message-id="' + id + '"]'));
+      const rowOnScreen = (id) => drawn(id) && onScreen(listEl.querySelector('[data-message-id="' + id + '"]'));
+      document.getElementById('toast-root').replaceChildren();
+
+      // Already on the opening page: nothing to page for, only the jump.
+      await T.openChat('c5', { focusMessageID: 'm2985', focusMessageTs: 3985 });
+      const onPage = await waitFor(() => rowOnScreen('m2985'), 8000);
+      add('a search result on the opening page opens the chat on that message',
+        onPage && !atBottomNow(),
+        'on the row ' + onPage + ', at the bottom ' + atBottomNow());
+
+      // Deeper than the opening page: the thread pages back, so the messages
+      // around the hit are drawn too. Fetching the one message would leave a
+      // hit with no conversation around it.
+      await T.openChat('c5', { focusMessageID: 'm1500', focusMessageTs: 2500 });
+      const deep = await waitFor(() => rowOnScreen('m1500'), 10000);
+      const around = drawn('m1499') && drawn('m1501');
+      add('a search result deeper than the opening page opens the chat on that message, with the conversation around it',
+        deep && around && !atBottomNow(),
+        'on the row ' + deep + ', the messages around it ' + around + ', at the bottom ' + atBottomNow());
+
+      // Only Beeper knows it, and the store has nothing older to page: the
+      // message itself is fetched and drawn.
+      await T.openChat('c6', { focusMessageID: 'remote-9' });
+      const fetched = await waitFor(() => rowOnScreen('remote-9'), 8000);
+      add('a search result the store does not hold is fetched and drawn',
+        fetched,
+        'on the row ' + fetched);
+
+      // Nothing can draw it. The reader is told, and left where the chat
+      // opened rather than moved somewhere else.
+      document.getElementById('toast-root').replaceChildren();
+      getMessageImpl = () => null;
+      await T.openChat('c6', { focusMessageID: 'ghost-9' });
+      await settle(400);
+      const saidSo = /further back/.test(toastText());
+      add('a search result that cannot be reached says so rather than moving the reader',
+        saidSo && !drawn('ghost-9') && atBottomNow(),
+        'said ' + JSON.stringify(toastText()) + ', at the bottom ' + atBottomNow());
     } catch (e) {
       add('the harness ran to completion', false, e && (e.stack || e.message));
     }
@@ -476,7 +576,10 @@ async function main() {
   `;
 
   await app.whenReady();
-  harnessGuard(app, { label: 'check:scrollanchor' });
+  // Longer than the default minute: this suite pages back through 1500
+  // messages twice - once for the search inside the conversation and once for
+  // opening a chat from a search result - and each page redraws the thread.
+  harnessGuard(app, { label: 'check:scrollanchor', ms: 240000 });
   const win = new BrowserWindow({ show: false, width: 845, height: 656 });
   win.webContents.setZoomFactor(1.15);
   await win.loadFile(HARNESS);
@@ -494,6 +597,13 @@ async function main() {
     'the reconnect handler refreshes the open chat in place rather than opening it',
     wired,
     'handler: ' + JSON.stringify(handler.slice(0, 200)),
+  ]);
+
+  const hits = searchResultWiring();
+  cases.push([
+    'a search result hands the thread the timestamp it pages back to',
+    hits.sidebar && hits.modal && hits.main,
+    'sidebar ' + hits.sidebar + ', message search ' + hits.modal + ', main ' + hits.main,
   ]);
 
   let failed = 0;

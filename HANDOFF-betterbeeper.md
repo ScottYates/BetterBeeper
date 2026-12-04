@@ -1,11 +1,19 @@
 # BetterBeeper working handoff
 
-Last updated 2026-11-02, with a search inside the conversation that is open:
-a magnifier in the thread header, the matches highlighted in the conversation
-itself, and Enter and Shift+Enter stepping through them. Released as
-**v1.26.0**.
+Last updated 2026-12-04, with a search result opening the chat on the message
+it found: the thread pages back to the hit, fetches it from Beeper when the
+store will not page that far, and says so when neither can reach it. Released
+as **v1.36.3**.
 
-The version before this one described the v1.25.0 released state, which
+The header this replaced was written on 2026-11-02 for v1.26.0, and described
+the search inside the conversation that is open: a magnifier in the thread
+header, the matches highlighted in the conversation itself, and Enter and
+Shift+Enter stepping through them. The chain of "the version before this one"
+paragraphs under it is left as it was written and starts at v1.25.0; the work
+released between the two is in the sections below rather than in that
+paragraph. Do not trust any of it without re-checking.
+
+The version before that one described the v1.25.0 released state, which
 carried the desktop notification click. The one before that described the
 v1.24.0 released state, which carried the composer focus, the paste-and-drop
 work for any file, and the fix for an attachment vanishing on a socket
@@ -45,13 +53,13 @@ The last few commits, most recent first. The commit that carries this
 paragraph is above them:
 
 ```
-261029b  feat: typing in a chat marks it read
-206f7f8  fix: no check may put a console window on the desktop
-5b3c229  fix: the update installs over the top, so the taskbar pin survives
-9f342c6  Release 1.30.5
-2135695  docs: the window's place, and the wpad record is not an issue
-1f8a6e7  fix: the window opens exactly where it was closed
-3fe318a  Release 1.30.4
+8470084  Release 1.36.2
+86907e2  fix(thread): a reader's place is theirs
+2e759ec  Release 1.36.1
+f57bcc0  fix(tooling): a build held open is not a build on the disk
+cd4482a  Release 1.36.0
+fcba06c  feat(sidebar): typing narrows the chat list
+69ca8bc  Release 1.35.0
 ```
 
 The newest tag is on the topmost `Release` commit, so `main` is not left
@@ -3265,7 +3273,8 @@ off gives identical numbers.
 
 ### What it took to make the check able to fail
 
-`check:scrollanchor` is 16 cases, and four of them were wrong at first. Each
+`check:scrollanchor` was 16 cases when this was written and is 22 now, and
+four of the original sixteen were wrong at first. Each
 was found by running the check against the committed code or by measuring, not
 by reading:
 
@@ -3291,7 +3300,7 @@ by reading:
   re-pin was not running when the jump landed.
 
 **The proof.** `npm run check:scrollanchorredproof` breaks each rule in the
-source and asserts that the named case goes red: fourteen mutations, plus one
+source and asserts that the named case goes red: twenty-one mutations, plus one
 neutral rewrite that must stay green. Every file is put back byte for byte and
 checked by hash.
 
@@ -3309,19 +3318,52 @@ one re-pin after the jump.
 The third run: 14/14 mutations caught, 1/1 neutral rewrite tolerated, every
 file put back and verified by hash.
 
-### Not fixed: clicking a search result for a message deeper than the loaded window
+The fourth run, on the tree that opens a chat from a search result: 21/21
+mutations caught, 1/1 neutral rewrite tolerated, every file put back and
+verified by hash. Seven of the mutations are new - the paging, the fetch, the
+"could not put you there", the three callers that hand the timestamp over, and
+the page load that outlived a chat switch - and every one of them went red on
+the case written for it. The patterns are now tried against the real files
+before anything is run, so a mutation that no longer matches the source is
+reported in a second rather than after the whole proof has been round the
+loop; `node tools/scroll-anchor-redproof.js --dry-run` stops there.
 
-`openChat(chatID, { focusMessageID })` draws the newest page and then asks
-`scrollToMessage` for the hit. When the hit is deeper than that page - the usual
-case for a search result - nothing is said and the chat opens at its newest
-message. The committed code reached the same place through its bottom fallback,
-so this work did not change it; what changed is that the fallback is gone, and
-that the search inside a conversation no longer depends on it.
+### Fixed: clicking a search result for a message deeper than the loaded window
 
-Fixing it means paging the thread back on open, which is a behaviour change with
-its own questions (how far back to page, what to show while it pages, what to
-say when the hit cannot be reached at all). It is recorded here rather than
-quietly folded into a fix for two other bugs.
+The gap was this: `openChat(chatID, { focusMessageID })` drew the newest page
+and then asked `scrollToMessage` for the hit. When the hit was deeper than
+that page - the usual case for a search result - the row was never drawn, and
+because the bottom fallback had already been removed, nothing was said and the
+chat simply opened at its newest message.
+
+A search result now carries the time its message was sent (`focusMessageTs`,
+which the store calls `ts` and Beeper calls `timestamp`), and `openChat` pages
+the thread back to that time before it jumps. Paging rather than fetching is
+deliberate: a message fetched on its own is drawn with nothing either side of
+it, which is not what somebody clicking a search result asked to see. Only
+when the store will not page that far is the message itself fetched from
+Beeper, put in the renderer and written to the store, so the next search finds
+it locally.
+
+A hit that cannot be drawn at all - the store will not page to it and Beeper
+will not hand it over - is said so: "That message is further back than this
+chat has loaded." The reader is left where the chat opened rather than moved
+somewhere else, which is the rule the search inside a conversation follows
+too.
+
+The three callers hand the time over as well as the id: the sidebar's
+`messageHit`, the message-search modal, and `onSelectChat` in `main.js`. None
+of them can be loaded in a harness, so the check reads those statements out of
+the source, the way `check:chatfilter` does.
+
+**A second, smaller bug found on the way.** The scroll handler debounces the
+page load by 140ms, and a debounce outlives a chat switch: a reader who
+scrolled up in one chat and then opened another had the chat they had just
+opened paged behind their back, and lost its scroll-up hint to a page load
+that was never theirs. `maybeLoadOlder` now carries the chat it was asked for
+and does nothing when that is not the chat that is open when the timer fires.
+This was not theoretical: it made an existing case flaky as soon as the
+harness had a second deep chat in it, which is how it was found.
 
 ### Not measured: a scrollbar drag inside the settle window
 
@@ -3392,6 +3434,8 @@ working, not a defect, and it is why a docs-only push still gets a release.
 | `tools/send-status-redproof.js` | 5/5 mutations caught, no holes, with an asserted baseline (new) |
 | `check:bridgeplaceholder` | 12/12 checks passed, with no Electron and no window (new) |
 | `check:threadopen` | 29/29 checks passed |
+| `check:scrollanchor` | 22/22 checks passed, driving the real thread against the real markup in a window that is never shown |
+| `check:scrollanchorredproof` | 21/21 mutations caught, 1/1 neutral rewrite tolerated, with an asserted baseline |
 | `check:readreceipts` | 14/14 checks passed, with no Electron and no window (new) |
 | `check:released` | green on a release commit, red while `main` is ahead of the last tag; it also counts the published releases and the old build output on the disk (new) |
 | `check:prune` | 7/7 checks passed, proving the cleanup check goes red when the old builds come back, that the prune removes them, and that the real builds are left alone (new) |
@@ -3572,13 +3616,12 @@ keeping:
    the 1.32.5 install left exactly one Start Menu shortcut behind - no
    "(2)" this time.
 10. **Clicking a search result for a message deeper than the loaded window
-   opens the chat at its newest message.** `openChat(chatID,
-   { focusMessageID })` draws the newest page and asks `scrollToMessage` for
-   the hit; a hit further back than that page is never drawn, and nothing says
-   so. See "Not fixed: clicking a search result for a message deeper than the
-   loaded window" above. It is the same defect as the in-conversation search
-   stepping fixed on 2026-12-04, one door along: fixing it means paging the
-   thread back on open, which has not been designed yet.
+   opened the chat at its newest message.** Closed in v1.36.3 - see "Fixed:
+   clicking a search result for a message deeper than the loaded window"
+   above. The thread now pages back to the hit's timestamp on open, fetches
+   the message itself when the store will not page that far, and says so when
+   neither can reach it. The debounced page load that outlived a chat switch
+   went with it.
 
 Not outstanding any more, but still true and easy to trip over: the updater
 asks GitHub for a **Release**, not for a commit. It calls `releases/latest` and

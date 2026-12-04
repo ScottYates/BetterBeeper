@@ -1409,7 +1409,12 @@ export async function openMessageSearch(query) {
           class: 'result-item',
           onClick: () => {
             closeModal();
-            bus.emit('chat:open', message.chatID, { focusMessageID: message.id });
+            // The time the message was sent goes with it, so the thread can
+            // page back to a hit that is further back than the opening page.
+            bus.emit('chat:open', message.chatID, {
+              focusMessageID: message.id,
+              focusMessageTs: message.ts ?? message.timestamp,
+            });
           },
         },
         avatarNode(chat, chatTitle(chat) || '?', 'sm'),

@@ -307,7 +307,7 @@ npm run check:layout    # message bubbles use the full width of the chat pane
 npm run check:composer  # the composer placeholder names one person and stays one line
 npm run check:paste     # a pasted or dropped file becomes an attachment; a text paste is not swallowed
 npm run check:threadopen # opening a chat keeps what the window already had, and focuses the composer
-npm run check:scrollanchor # a reader scrolled up keeps their place through redraws, reconnects and search (new)
+npm run check:scrollanchor # a reader scrolled up keeps their place through redraws, reconnects and search, and a search result opens on its message
 npm run check:scrollanchorredproof # each of those rules is load-bearing: break one in the source and its case goes red
 npm run check:notificationclick # a notification click opens that chat and puts the cursor in it
 npm run check:imagecopy # which image URLs may be copied, and how they map back to bytes
@@ -694,6 +694,21 @@ Each of these caused a real bug here.
   `check:scrollanchor` pumps those frames by hand instead of waiting in milliseconds: a window
   that is never shown draws them slowly - about one a second, and none at all with 3000 rows
   drawn - so a case that waits on the clock cannot see the re-pin at all.
+- **A search result is nearly always further back than the page a chat opens with.**
+  `openChat(chatID, { focusMessageID })` drew the newest page and then asked `scrollToMessage`
+  for a hit that had never been drawn, so clicking a result opened the chat at its newest
+  message and said nothing about it. The result now carries the time its message was sent -
+  the store calls it `ts` and Beeper calls it `timestamp` - and the thread pages back to that
+  time before it jumps. Paging rather than fetching is the point: a message drawn on its own,
+  with nothing either side of it, is not what somebody clicking a search result asked to see.
+  Only when the store will not page that far is the message fetched from Beeper by itself,
+  and one that cannot be drawn at all is said so rather than answered with a move somewhere
+  else.
+- **A debounced page load outlives a chat switch.** The scroll handler debounces the history
+  page by 140ms, so scrolling up in one chat and then opening another paged the chat that had
+  just been opened, and took its scroll-up hint away with it. The debounced call now carries
+  the chat it was asked for and does nothing if that is not the chat that is open when the
+  timer fires.
 
 - **A GIF in an `<img>` cannot be paused.** There is no way to stop a native animated GIF,
   and drawing one onto a canvas always gives frame 0, so the current frame cannot be

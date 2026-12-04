@@ -21,7 +21,7 @@ import {
   deliveryTime,
   deliveryText,
 } from './read-receipts.js';
-import { initThreadSearch, applyThreadSearchHighlights, closeThreadSearch } from './thread-search.js';
+import { initThreadSearch, applyThreadSearchHighlights, closeThreadSearch, toMillis } from './thread-search.js';
 import { shouldMarkOnTyping } from './type-read.js';
 import {
   initComposerEdit,
@@ -121,6 +121,10 @@ let pendingAttachments = [];
 // Distinguishes two optimistic bubbles created in the same millisecond.
 let txnSeq = 0;
 let focusMessageID = null;
+// When the message asked for came from a search, the time it was sent. A hit
+// further back than the page a chat opens with is not drawn until the thread
+// pages back to it, and the timestamp is what it pages back to.
+let focusMessageTs = null;
 let lastThreadSignature = null;
 const renderedNodes = new Map();
 
@@ -371,7 +375,13 @@ export function initThread() {
   // happens mid-scroll cannot yank the view back down. Only the history
   // fetch is debounced.
   const messageList = $('#message-list');
-  const maybeLoadOlder = debounce(() => {
+  // The chat the page load was asked for, not the chat that happens to be open
+  // when the timer fires. A debounce outlives a chat switch, so a reader who
+  // scrolled up and then opened another chat had the chat they had just opened
+  // paged behind their back - and lost its scroll-up hint to a page that was
+  // never theirs.
+  const maybeLoadOlder = debounce((chatID) => {
+    if (chatID !== state.activeChatID) return;
     if (messageList.scrollTop < 200 && hasMore && !loadingOlder) loadOlder();
   }, 140);
 
@@ -384,7 +394,7 @@ export function initThread() {
     if (Date.now() < settleUntil) return;
     atBottom =
       messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 120;
-    maybeLoadOlder();
+    maybeLoadOlder(state.activeChatID);
     // A scroll the app did not cause is the reader moving, so their place is
     // read from the screen again. The app's own moves keep the place they were
     // given, which is what stops a redraw creeping by a fraction of a pixel
@@ -415,8 +425,11 @@ export function activeChat() {
 // Opening a chat
 // ---------------------------------------------------------------------------
 
-export async function openChat(chatID, { focusMessageID: focusId } = {}) {
+export async function openChat(chatID, { focusMessageID: focusId, focusMessageTs: focusTs } = {}) {
   focusMessageID = focusId || null;
+  // The store calls it ts and Beeper calls it timestamp; either way it is when
+  // the message was sent, and that is what the thread pages back to.
+  focusMessageTs = toMillis(focusTs) || null;
 
   // What the user was in the middle of belongs to the chat they were in.
   //
@@ -532,9 +545,12 @@ export async function openChat(chatID, { focusMessageID: focusId } = {}) {
   upsertMessages(chatID, items);
   renderAll();
 
-  // If the user came from search, scroll to the hit once rendered.
+  // If the user came from search, put them on the hit. A hit further back
+  // than the page this chat opens with is not drawn yet, so it is drawn
+  // first; one that cannot be drawn at all is said so rather than answered
+  // with a move somewhere else.
   if (focusMessageID) {
-    scrollToMessage(focusMessageID);
+    await focusMessageOnOpen();
   } else {
     scrollToBottom();
   }
@@ -551,6 +567,62 @@ export async function openChat(chatID, { focusMessageID: focusId } = {}) {
   // The live socket only streams subscribed chats, and the open chat is not
   // always among the most recent ones, so re-subscribe now that it is active.
   bus.emit('chat:activated', chatID);
+}
+
+/**
+ * Put the reader on the message they came from search for.
+ *
+ * A search result is usually further back than the page a chat opens with, so
+ * the hit is rarely drawn at the moment the chat opens. Paging back to its
+ * timestamp draws the conversation around it - a message on its own, with
+ * nothing either side of it, is not what somebody clicking a search result
+ * asked to see - and only when the store will not page that far is the
+ * message fetched from Beeper by itself.
+ *
+ * Nothing here moves the reader to some other message. A hit that cannot be
+ * drawn is said so and the chat is left where it opened: answering "I could
+ * not put you there" by scrolling somewhere else is what made an unreachable
+ * result look like the search had gone to the bottom of the conversation.
+ */
+async function focusMessageOnOpen() {
+  const chatID = state.activeChatID;
+  const id = focusMessageID;
+  const ts = focusMessageTs;
+  const find = () => document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+
+  let node = find();
+  if (!node && ts) {
+    await loadHistoryUntil(ts);
+    // The reader may have moved to another chat while this paged.
+    if (state.activeChatID !== chatID) return;
+    renderAll();
+    node = find();
+  }
+
+  if (!node) {
+    // Only Beeper knows it. The message is put in the renderer and written to
+    // the store, so the next search finds it locally.
+    const message = await call(
+      () => api.messages.get(chatID, id),
+      { context: 'message', fallback: null },
+    );
+    if (state.activeChatID !== chatID) return;
+    if (message?.id) {
+      upsertMessages(chatID, [message]);
+      await call(() => api.history.upsert(chatID, message), { context: 'history', fallback: null });
+      if (state.activeChatID !== chatID) return;
+      renderAll();
+      node = find();
+    }
+  }
+
+  if (!node) {
+    toast('That message is further back than this chat has loaded.', 'info', 4500);
+    scrollToBottom();
+    return;
+  }
+
+  scrollToMessage(id);
 }
 
 /**

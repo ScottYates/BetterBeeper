@@ -3,10 +3,12 @@
  *
  * The bug: reading further up a conversation, the view kept jumping back to
  * the newest message - on every socket reconnect, and on every step through a
- * search hit the app had not loaded. The rules that stop it are small, and
- * small rules rot quietly: a fallback that is reintroduced "just for now", a
- * cap that is lowered, a place that is re-read from the screen instead of
- * remembered, all look like nothing.
+ * search hit the app had not loaded. Clicking a search result did the same
+ * thing in a quieter way: it opened the chat at its newest message and asked
+ * for a hit that had never been drawn. The rules that stop all of that are
+ * small, and small rules rot quietly: a fallback that is reintroduced "just
+ * for now", a cap that is lowered, a place that is re-read from the screen
+ * instead of remembered, all look like nothing.
  *
  * Every mutation below breaks one of those rules in the source and asserts
  * that the named case in check:scrollanchor fails. A mutation that leaves the
@@ -37,6 +39,8 @@ const FILES = {
   thread: path.join(ROOT, 'src', 'renderer', 'js', 'thread.js'),
   main: path.join(ROOT, 'src', 'renderer', 'js', 'main.js'),
   search: path.join(ROOT, 'src', 'renderer', 'js', 'thread-search.js'),
+  sidebar: path.join(ROOT, 'src', 'renderer', 'js', 'sidebar.js'),
+  modals: path.join(ROOT, 'src', 'renderer', 'js', 'modals.js'),
 };
 
 const hash = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
@@ -181,6 +185,67 @@ const MUTATIONS = [
     expect: 'a chat whose last drawn message is deleted still says it is empty',
   },
   {
+    // A search result is nearly always further back than the page a chat
+    // opens with, so the thread has to page back to it - and paging is what
+    // draws the conversation around the hit, not just the hit.
+    what: 'opening a chat from a search result does not page back to the hit',
+    file: 'thread',
+    from: '  let node = find();\n  if (!node && ts) {\n    await loadHistoryUntil(ts);\n    // The reader may have moved to another chat while this paged.\n    if (state.activeChatID !== chatID) return;\n    renderAll();\n    node = find();\n  }\n',
+    to: '  let node = find();\n',
+    expect: 'a search result deeper than the opening page opens the chat on that message, with the conversation around it',
+  },
+  {
+    // Only Beeper knows a hit the store will not page to, so the message
+    // itself has to be fetched before it can be drawn at all.
+    what: 'a search result the store does not hold is not fetched',
+    file: 'thread',
+    from: '    const message = await call(\n      () => api.messages.get(chatID, id),\n      { context: \'message\', fallback: null },\n    );',
+    to: '    const message = null;',
+    expect: 'a search result the store does not hold is fetched and drawn',
+  },
+  {
+    // The old behaviour was to scroll somewhere else, which read as "the
+    // search took me to the bottom" rather than "this could not be reached".
+    what: 'a search result that cannot be reached is not said so',
+    file: 'thread',
+    from: '    toast(\'That message is further back than this chat has loaded.\', \'info\', 4500);',
+    to: '',
+    expect: 'a search result that cannot be reached says so rather than moving the reader',
+  },
+  {
+    // The timestamp is what the thread pages back to. Without it the hit is
+    // either fetched on its own, with no conversation around it, or not drawn.
+    what: 'the sidebar search result does not hand over the time its message was sent',
+    file: 'sidebar',
+    from: '      onClick: () => onSelectChat(message.chatID, {\n        focusMessageID: message.id,\n        focusMessageTs: message.ts ?? message.timestamp,\n      }),',
+    to: '      onClick: () => onSelectChat(message.chatID, { focusMessageID: message.id }),',
+    expect: 'a search result hands the thread the timestamp it pages back to',
+  },
+  {
+    what: 'the message-search result does not hand over the time its message was sent',
+    file: 'modals',
+    from: '            bus.emit(\'chat:open\', message.chatID, {\n              focusMessageID: message.id,\n              focusMessageTs: message.ts ?? message.timestamp,\n            });',
+    to: '            bus.emit(\'chat:open\', message.chatID, { focusMessageID: message.id });',
+    expect: 'a search result hands the thread the timestamp it pages back to',
+  },
+  {
+    what: 'main.js drops the time a search result was sent on the way to the thread',
+    file: 'main',
+    from: '      if (opts?.focusMessageID) {\n        openChat(chatID, {\n          focusMessageID: opts.focusMessageID,\n          focusMessageTs: opts.focusMessageTs,\n        });\n      } else {\n        openChat(chatID);\n      }',
+    to: '      if (opts?.focusMessageID) openChat(chatID, { focusMessageID: opts.focusMessageID });\n      else openChat(chatID);',
+    expect: 'a search result hands the thread the timestamp it pages back to',
+  },
+  {
+    // A debounce outlives a chat switch, so without this the chat that was
+    // just opened is paged behind the reader's back - and loses its own
+    // scroll-up hint to a page load that was never theirs.
+    what: 'a page load asked for in one chat happens in the chat just opened',
+    file: 'thread',
+    from: '  const maybeLoadOlder = debounce((chatID) => {\n    if (chatID !== state.activeChatID) return;\n',
+    to: '  const maybeLoadOlder = debounce((chatID) => {\n',
+    expect: 'a page load asked for in one chat does not happen in the chat just opened',
+  },
+  {
     // Not a bug. The same shift written in two statements, so this must stay
     // green: the check measures the screen, not the shape of the code.
     what: 'TOLERATED: the row is put back with the same shift in two statements',
@@ -223,6 +288,26 @@ const before = {};
 for (const [k, p] of Object.entries(FILES)) before[k] = hash(p);
 
 const holes = [];
+
+// ---------------------------------------------------------------------------
+// The patterns
+// ---------------------------------------------------------------------------
+// Every mutation is tried against the real files before anything is run, so a
+// pattern that no longer matches is found in a second rather than after the
+// whole proof has been round the loop. `--dry-run` stops here.
+
+const unmatched = [];
+for (const m of MUTATIONS) {
+  const edit = applyEdit(fs.readFileSync(FILES[m.file], 'utf8'), m.from, m.to);
+  if (!edit.ok) unmatched.push(`${m.what} -- ${edit.why}`);
+}
+if (unmatched.length) {
+  console.log('PATTERNS FAILED');
+  for (const u of unmatched) console.log(`  - ${u}`);
+  process.exit(1);
+}
+console.log(`${MUTATIONS.length} mutation patterns match the source exactly once`);
+if (process.argv.includes('--dry-run')) process.exit(0);
 
 // ---------------------------------------------------------------------------
 // The baseline
