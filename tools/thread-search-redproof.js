@@ -154,6 +154,67 @@ const MUTATIONS = [
     expect: 'the global Escape handler leaves the conversation search alone',
   },
   {
+    what: 'a reveal for an id the search does not hold moves the search',
+    file: 'module',
+    from: '  const index = hits.findIndex((hit) => hit.id === String(id ?? \'\'));\n'
+      + '  if (index < 0) return false;\n'
+      + '  currentIndex = index;',
+    to: '  const index = hits.findIndex((hit) => hit.id === String(id ?? \'\'));\n'
+      + '  currentIndex = index;',
+    expect: 'CONTROL: an id the search does not hold is ignored',
+  },
+  {
+    what: 'a reveal that cannot be drawn is not reported',
+    file: 'module',
+    from: '    markCurrent(index);\n    reportState(hit.id);\n    return false;',
+    to: '    markCurrent(index);\n    return false;',
+    expect: 'a hit that cannot be shown is said so, and nobody is moved',
+  },
+  {
+    what: 'the hits are never handed to the results window',
+    file: 'module',
+    from: "  call(() => api.search.resultsShow(payload), { context: 'search results', fallback: null, silent: true });",
+    to: '',
+    expect: 'the search hands its hits to the results window',
+  },
+  {
+    what: 'the reader\'s own hits are not marked as theirs',
+    file: 'module',
+    from: '  return Boolean(selfID && hit.senderID && hit.senderID === selfID);',
+    to: '  return false;',
+    expect: 'a hit the reader wrote is marked as theirs',
+  },
+  {
+    what: 'closing the search leaves the results window open',
+    file: 'module',
+    from: '  closeResults();\n  deps.focusComposer();',
+    to: '  deps.focusComposer();',
+    expect: 'closing the search closes the results window',
+  },
+  {
+    what: 'stepping does not tell the results window where the search is',
+    file: 'module',
+    from: '  deps.scrollToMessage(hit.id);\n  markCurrent(index);\n  reportState(null);',
+    to: '  deps.scrollToMessage(hit.id);\n  markCurrent(index);',
+    expect: 'stepping tells the results window where the search is',
+  },
+  {
+    what: 'clearing the query leaves the results window open',
+    file: 'module',
+    from: '    closeResults();\n    return;',
+    to: '    return;',
+    expect: 'clearing the query closes the results window',
+  },
+  {
+    // Not a bug. The same value, read without optional chaining.
+    what: 'TOLERATED: the current hit id is read without optional chaining',
+    file: 'module',
+    from: '  return hits[currentIndex]?.id ?? null;',
+    to: '  const hit = hits[currentIndex];\n  return hit ? hit.id : null;',
+    expect: 'stepping tells the results window where the search is',
+    expectGreen: true,
+  },
+  {
     // Not a bug. The same rule, written the other way round.
     what: 'TOLERATED: the match is compared against true',
     file: 'highlight',
@@ -194,11 +255,63 @@ function verdictFor(out, name) {
 const before = {};
 for (const [k, p] of Object.entries(FILES)) before[k] = hash(p);
 
+const holes = [];
+
+// ---------------------------------------------------------------------------
+// The patterns
+// ---------------------------------------------------------------------------
+// Every mutation is tried against the real files before anything is run, so a
+// pattern that no longer matches is found in a second rather than after the
+// whole proof has been round the loop. `--dry-run` stops here.
+
+const unmatched = [];
+for (const m of MUTATIONS) {
+  const edit = applyEdit(fs.readFileSync(FILES[m.file], 'utf8'), m.from, m.to);
+  if (!edit.ok) unmatched.push(`${m.what} -- ${edit.why}`);
+}
+if (unmatched.length) {
+  console.log('PATTERNS FAILED');
+  for (const u of unmatched) console.log(`  - ${u}`);
+  process.exit(1);
+}
+console.log(`${MUTATIONS.length} mutation patterns match the source exactly once`);
+if (process.argv.includes('--dry-run')) process.exit(0);
+
+// ---------------------------------------------------------------------------
+// The baseline
+// ---------------------------------------------------------------------------
+// A mutation "caught" against a case that was already red proves nothing, so
+// the suite has to be green and every named case has to be PASS in it.
+
+const baseline = runCheck();
+const counts = baseline.out.match(/(\d+)\/(\d+) checks passed/);
+if (!counts) {
+  console.log('BASELINE FAILED\n      the suite did not print a count');
+  process.exit(1);
+}
+if (baseline.code !== 0 || counts[1] !== counts[2]) {
+  console.log(`BASELINE FAILED\n      it printed ${counts[1]}/${counts[2]} checks passed`);
+  process.exit(1);
+}
+console.log(`baseline  ${counts[1]}/${counts[2]} checks passed`);
+
+for (const m of MUTATIONS) {
+  const verdict = verdictFor(baseline.out, m.expect);
+  if (verdict === 'PASS') continue;
+  const state = verdict === null ? 'not in the baseline' : 'already ' + verdict;
+  holes.push(`${m.what} -- "${m.expect}" is ${state}`);
+  console.log(`HOLE  ${m.what}\n      "${m.expect}" is ${state}`);
+}
+
+if (holes.length) {
+  console.log('\nThe baseline does not prove these mutations, so the proof cannot run.');
+  process.exit(1);
+}
+console.log('');
+
 let caught = 0;
 let tolerated = 0;
-const holes = [];
 const expected = MUTATIONS.filter((m) => !m.expectGreen).length;
-console.log(`baseline: ${runCheck().out.match(/(\d+\/\d+) checks passed/)?.[1] || '?'}\n`);
 
 for (const m of MUTATIONS) {
   const target = FILES[m.file];
