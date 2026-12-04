@@ -60,7 +60,7 @@ const handle = (fn) => async (_event, ...args) => {
   }
 };
 
-function register({ getWindow, openImageViewer, applyTextScale }) {
+function register({ getWindow, openImageViewer, applyTextScale, searchResults }) {
   const userData = app.getPath('userData');
   const tokenStore = new TokenStore(userData);
   const settings = new SettingsStore(userData);
@@ -444,6 +444,19 @@ function register({ getWindow, openImageViewer, applyTextScale }) {
     if (!/^(beeper-file|data|https):/i.test(srcURL)) return false;
     return openImageViewer(srcURL, alt || '');
   }));
+
+  // ---- the search results window ----------------------------------------
+  //
+  // The main window owns the search and the reveal; this window is a list of
+  // what that search found. Main owns the window itself, so the two can only
+  // ever talk through here, and a click cannot name a conversation the search
+  // was not about.
+
+  ipcMain.handle('search:results:show', handle(async (payload) => ok(searchResults.show(payload))));
+  ipcMain.handle('search:results:state', handle(async (payload) => ok(searchResults.state(payload))));
+  ipcMain.handle('search:results:close', handle(async () => ok(searchResults.close())));
+  ipcMain.handle('search:results:current', handle(async () => ok(searchResults.current())));
+  ipcMain.handle('search:results:goto', handle(async (id) => ok(searchResults.goto(id))));
 
   // Puts a real image on the system clipboard, so it can be pasted straight
   // back into this app or into anything else. Only local files and data URLs

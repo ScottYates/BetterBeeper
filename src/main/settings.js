@@ -16,6 +16,10 @@ const DEFAULTS = {
   // Whether the window was maximized when it closed. The bounds alone are not
   // enough: getNormalBounds() is the pre-maximize rectangle.
   windowMaximized: false,
+  // Where the search results window was last left. A key of its own: the
+  // main window's bounds are the main window's, and a dialog that opened at
+  // the main window's size would not be a list.
+  searchResultsBounds: null,
   // chatID -> the user's pin choice. Beeper's own isPinned does not apply, so
   // the choice is kept here. See the note in renderer/js/state.js.
   pinnedChats: {},

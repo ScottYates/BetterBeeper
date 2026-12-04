@@ -260,7 +260,7 @@ function clampTextScale(value) {
 /** Apply the text size to every window the app owns. */
 function applyTextScale(value) {
   const scale = clampTextScale(value);
-  for (const win of [mainWindow, viewerWindow]) {
+  for (const win of [mainWindow, viewerWindow, resultsWindow]) {
     if (!win || win.isDestroyed()) continue;
     try {
       win.webContents.setZoomFactor(scale);
@@ -431,6 +431,206 @@ function openImageViewer(srcURL, alt = '') {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Search results window
+// ---------------------------------------------------------------------------
+
+let resultsWindow = null;
+/** What the results window was last told, so a late or reloaded page can ask. */
+let resultsPayload = null;
+let resultsBoundsTimer = 0;
+
+/** The smallest results window: a list, not a document. */
+const RESULTS_MIN_WIDTH = 320;
+const RESULTS_MIN_HEIGHT = 240;
+const RESULTS_WIDTH = 420;
+const RESULTS_HEIGHT = 560;
+
+function displayList() {
+  const primary = screen.getPrimaryDisplay();
+  return screen.getAllDisplays().map((display) => ({
+    bounds: display.bounds,
+    workArea: display.workArea,
+    primary: display.id === primary.id,
+  }));
+}
+
+/** The right-hand edge of the display the app is on, on a first run. */
+function defaultResultsBounds() {
+  let display = null;
+  try {
+    if (typeof mainWindow?.getDisplay === 'function') display = mainWindow.getDisplay();
+  } catch {
+    display = null;
+  }
+  if (!display) display = screen.getPrimaryDisplay();
+  const area = display.workArea;
+  return {
+    x: Math.round(area.x + area.width - RESULTS_WIDTH - 16),
+    y: Math.round(area.y + 16),
+    width: RESULTS_WIDTH,
+    height: RESULTS_HEIGHT,
+  };
+}
+
+/** Where the results window was last left, under a key of its own. */
+function restoreResultsBounds() {
+  const saved = services?.settings?.read().searchResultsBounds;
+  if (!saved || typeof saved !== 'object') return defaultResultsBounds();
+  try {
+    return (
+      resolveWindowBounds(saved, displayList(), {
+        minWidth: RESULTS_MIN_WIDTH,
+        minHeight: RESULTS_MIN_HEIGHT,
+      }) || defaultResultsBounds()
+    );
+  } catch {
+    return defaultResultsBounds();
+  }
+}
+
+function saveResultsBounds() {
+  if (!resultsWindow || resultsWindow.isDestroyed()) return;
+  try {
+    const bounds = resultsWindow.getNormalBounds();
+    services?.settings?.write({
+      searchResultsBounds: {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      },
+    });
+  } catch {
+    /* a failed write just means we open at the default next time */
+  }
+}
+
+function persistResultsBounds() {
+  clearTimeout(resultsBoundsTimer);
+  resultsBoundsTimer = setTimeout(saveResultsBounds, 400);
+}
+
+function pushResultsUpdate(message) {
+  if (!resultsWindow || resultsWindow.isDestroyed()) return false;
+  resultsWindow.webContents.send('search:results:update', message);
+  return true;
+}
+
+function createResultsWindow() {
+  const saved = restoreResultsBounds();
+  resultsWindow = new BrowserWindow({
+    width: saved.width || RESULTS_WIDTH,
+    height: saved.height || RESULTS_HEIGHT,
+    ...(Number.isFinite(saved.x) && Number.isFinite(saved.y) ? { x: saved.x, y: saved.y } : {}),
+    minWidth: RESULTS_MIN_WIDTH,
+    minHeight: RESULTS_MIN_HEIGHT,
+    title: 'Matches',
+    icon: APP_ICON,
+    frame: true,
+    movable: true,
+    resizable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    autoHideMenuBar: true,
+    show: false,
+    parent: mainWindow ?? undefined,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'search-results.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false, // the preload needs `require`
+    },
+  });
+
+  const win = resultsWindow;
+
+  // Opening it must not take the caret out of the composer while a query is
+  // being typed, so it is shown without asking for the focus.
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) win.showInactive();
+  });
+
+  win.on('closed', () => {
+    if (resultsWindow === win) resultsWindow = null;
+  });
+
+  win.on('resize', persistResultsBounds);
+  win.on('move', persistResultsBounds);
+  win.on('close', () => {
+    clearTimeout(resultsBoundsTimer);
+    saveResultsBounds();
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
+  win.webContents.on('did-finish-load', () => {
+    applyTextScale(services?.settings?.read().textScale);
+  });
+
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'search-results.html'));
+  applyTextScale(services?.settings?.read().textScale);
+}
+
+/**
+ * The results window as the IPC layer sees it.
+ *
+ * The main window keeps the search and the reveal; this window is a list and
+ * nothing else. Main owns it and relays between the two, so a click in the
+ * list cannot name a conversation the search was not about.
+ */
+const searchResults = {
+  show(payload) {
+    if (!payload || typeof payload !== 'object') return false;
+    resultsPayload = { ...payload };
+    if (resultsWindow && !resultsWindow.isDestroyed()) {
+      pushResultsUpdate({ kind: 'payload', ...resultsPayload, theme: services?.settings?.read().theme });
+      return true;
+    }
+    // A search that found nothing does not get a window of its own. One that
+    // is already open is told, so it can say "No matches".
+    if (!(resultsPayload.hits || []).length) return false;
+    createResultsWindow();
+    return true;
+  },
+
+  close() {
+    resultsPayload = null;
+    if (resultsWindow && !resultsWindow.isDestroyed()) resultsWindow.close();
+    return true;
+  },
+
+  current() {
+    if (!resultsPayload) return null;
+    return { ...resultsPayload, theme: services?.settings?.read().theme };
+  },
+
+  state(payload) {
+    if (!resultsPayload || !payload || payload.chatID !== resultsPayload.chatID) return false;
+    return pushResultsUpdate({
+      kind: 'state',
+      chatID: resultsPayload.chatID,
+      currentID: payload.currentID ?? null,
+      failedID: payload.failedID ?? null,
+    });
+  },
+
+  goto(id) {
+    if (!resultsPayload?.chatID || !id) return false;
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.webContents.send('search:results:reveal', {
+      chatID: resultsPayload.chatID,
+      id: String(id),
+    });
+    return true;
+  },
+};
+
 function createWindow() {
   const saved = restoreBounds();
   const maximized = services?.settings?.read().windowMaximized === true;
@@ -531,6 +731,9 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    if (resultsWindow && !resultsWindow.isDestroyed()) resultsWindow.close();
+    resultsWindow = null;
+    resultsPayload = null;
   });
 }
 
@@ -717,6 +920,7 @@ app.whenReady().then(async () => {
     getWindow: () => mainWindow,
     openImageViewer,
     applyTextScale,
+    searchResults,
   });
   createWindow();
   wireNotifications();

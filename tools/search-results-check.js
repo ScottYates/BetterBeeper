@@ -208,6 +208,73 @@ const STEPS = [
   },
 ];
 
+/**
+ * The wiring across the processes, read from the source.
+ *
+ * The window cannot be opened to be measured: that would put a window on the
+ * desktop. So the options, the bounds key and the relay are asserted as text,
+ * which is also what makes a typo on one side of a channel visible - the two
+ * names are read out of the two files and compared.
+ */
+function sourceCases() {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const mainSrc = read(path.join('src', 'main', 'main.js'));
+  const ipcSrc = read(path.join('src', 'main', 'ipc.js'));
+  const settingsSrc = read(path.join('src', 'main', 'settings.js'));
+  const preloadSrc = read(path.join('src', 'preload', 'search-results.js'));
+
+  const start = mainSrc.indexOf('// Search results window');
+  const end = mainSrc.indexOf('function createWindow()');
+  const resultsSrc = start === -1 || end === -1 || end < start ? '' : mainSrc.slice(start, end);
+
+  const dialogChannels = [...preloadSrc.matchAll(/invoke\('([^']+)'/g)].map((m) => m[1]).sort();
+  const handledChannels = ['search:results:current', 'search:results:goto']
+    .filter((channel) => ipcSrc.includes("ipcMain.handle('" + channel + "'"))
+    .sort();
+
+  return [
+    ['the results window is a real second window',
+      /new BrowserWindow\(\{[\s\S]*?frame: true[\s\S]*?movable: true[\s\S]*?resizable: true[\s\S]*?alwaysOnTop: true[\s\S]*?skipTaskbar: true[\s\S]*?show: false/.test(resultsSrc)],
+    ['it belongs to the main window and has a preload of its own',
+      /parent: mainWindow/.test(resultsSrc)
+        && /preload: path\.join\(__dirname, '\.\.', 'preload', 'search-results\.js'\)/.test(resultsSrc)
+        && /contextIsolation: true/.test(resultsSrc)
+        && /nodeIntegration: false/.test(resultsSrc)],
+    ['it has a minimum size of its own',
+      /const RESULTS_MIN_WIDTH = 320;/.test(resultsSrc)
+        && /const RESULTS_MIN_HEIGHT = 240;/.test(resultsSrc)
+        && /new BrowserWindow\(\{[\s\S]*?minWidth: RESULTS_MIN_WIDTH,\s*minHeight: RESULTS_MIN_HEIGHT,[\s\S]*?title: 'Matches',/.test(resultsSrc)],
+    ['it never takes the focus when it opens',
+      /showInactive\(\)/.test(resultsSrc) && !/\.show\(\)/.test(resultsSrc) && !/\.focus\(\)/.test(resultsSrc)],
+    ['the bounds are remembered under a key of their own',
+      /settings\?\.read\(\)\.searchResultsBounds/.test(resultsSrc)
+        && /searchResultsBounds: \{/.test(resultsSrc)
+        && !/\bwindowBounds\b/.test(resultsSrc)],
+    ['and the geometry rule is the app\'s own',
+      /resolveWindowBounds\(saved, displayList\(\), \{[^}]*?minWidth: RESULTS_MIN_WIDTH[^}]*?minHeight: RESULTS_MIN_HEIGHT/.test(resultsSrc)],
+    ['the relay reaches the main window',
+      /webContents\.send\('search:results:reveal',/.test(resultsSrc)],
+    ['and the pushes reach the dialog',
+      /webContents\.send\('search:results:update',/.test(resultsSrc)],
+    ['the payload carries the theme',
+      /theme: services\?\.settings\?\.read\(\)\.theme/.test(resultsSrc)],
+    ['the dialog goes when the main window closes',
+      /mainWindow\.on\('closed', \(\) => \{[\s\S]*?resultsWindow\.close\(\)[\s\S]*?\}\);/.test(mainSrc)],
+    ['the text size is applied to it as well',
+      /for \(const win of \[mainWindow, viewerWindow, resultsWindow\]\)/.test(mainSrc)],
+    ['the main process handles every channel',
+      ['search:results:show', 'search:results:state', 'search:results:close', 'search:results:current', 'search:results:goto']
+        .every((channel) => ipcSrc.includes("ipcMain.handle('" + channel + "'"))],
+    ['the dialog and the main process name the same channels',
+      dialogChannels.length === 2 && dialogChannels.join(',') === handledChannels.join(','),
+      'the preload invokes ' + dialogChannels.join(', ') + '; main handles ' + handledChannels.join(', ')],
+    ['the dialog has no access to the app bridge',
+      /exposeInMainWorld\('searchResults'/.test(preloadSrc) && !/exposeInMainWorld\('beeper/.test(preloadSrc)],
+    ['the bounds key is a setting',
+      /searchResultsBounds: null/.test(settingsSrc)],
+  ].map(([name, ok, detail]) => [name, ok === true, detail || '']);
+}
+
 async function main() {
   app.setPath('userData', path.join(os.tmpdir(), 'bb-search-results-profile'));
   await app.whenReady();
@@ -255,6 +322,8 @@ async function main() {
   ]);
 
   app.exit(0);
+
+  for (const [name, ok, detail] of sourceCases()) cases.push([name, ok, detail]);
 
   let failed = 0;
   for (const [name, ok, detail] of cases) {
