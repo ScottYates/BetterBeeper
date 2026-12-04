@@ -135,6 +135,12 @@ export const api = {
     set: (patch) => window.beeper.settings.set(patch),
   },
 
+  search: {
+    resultsShow: (payload) => window.beeper.search.resultsShow(payload),
+    resultsState: (payload) => window.beeper.search.resultsState(payload),
+    resultsClose: () => window.beeper.search.resultsClose(),
+  },
+
   shell: {
     openExternal: (url) => window.beeper.shell.openExternal(url),
     showItemInFolder: (p) => window.beeper.shell.showItemInFolder(p),

@@ -11,7 +11,7 @@
  */
 
 import { api, call } from './api.js';
-import { upsertMessages } from './state.js';
+import { state, chatTitle, selfUserIDFor, upsertMessages } from './state.js';
 import { nextIndex } from './search-nav.js';
 import {
   HIT_CLASS,
@@ -149,6 +149,14 @@ export function initThreadSearch(handles) {
     box.addEventListener('input', onInput);
     box.addEventListener('keydown', onKeyDown);
   }
+
+  // A click in the results window arrives here as a push, and lands through
+  // the same path the arrows use. A push handler has nobody to await it, so a
+  // failure must not become an unhandled rejection; the note in the thread is
+  // where it is said.
+  window.beeper?.on?.searchResultsReveal?.((payload) => {
+    revealHit(payload?.id).catch(() => {});
+  });
 }
 
 /** Open the row and put the cursor in it. */
@@ -180,6 +188,7 @@ export function closeThreadSearch() {
   if (counter()) counter().textContent = '';
   if (note()) note().textContent = '';
   clearHighlights(messageList());
+  closeResults();
   deps.focusComposer();
 }
 
@@ -227,6 +236,7 @@ async function runSearch() {
     if (counter()) counter().textContent = '';
     if (note()) note().textContent = '';
     clearHighlights(messageList());
+    closeResults();
     return;
   }
 
@@ -261,7 +271,8 @@ async function runSearch() {
     counter().textContent = hits.length ? `1 of ${hits.length}` : 'No matches';
   }
   applyThreadSearchHighlights();
-  if (hits.length) goTo(0);
+  if (hits.length) await goTo(0);
+  showResults();
 }
 
 /**
@@ -331,7 +342,7 @@ async function step(direction) {
  */
 async function goTo(index) {
   const hit = hits[index];
-  if (!hit) return;
+  if (!hit) return false;
   if (counter()) counter().textContent = `${index + 1} of ${hits.length}`;
   if (note()) note().textContent = '';
 
@@ -350,11 +361,84 @@ async function goTo(index) {
     // answering a question nobody asked.
     if (note()) note().textContent = 'This match is further back than this chat has loaded.';
     markCurrent(index);
-    return;
+    reportState(hit.id);
+    return false;
   }
 
   deps.scrollToMessage(hit.id);
   markCurrent(index);
+  reportState(null);
+  return true;
+}
+
+/** The id of the hit the conversation is showing, or null. */
+function currentHitID() {
+  return hits[currentIndex]?.id ?? null;
+}
+
+/**
+ * Tell the results window where the search is.
+ *
+ * Every landing reports, so the list's current row follows the counter and the
+ * arrows, and a reveal that could not be drawn is said so in both places. It is
+ * silent: a list that failed to update is not worth a toast in the thread.
+ */
+function reportState(failedID = null) {
+  const chatID = deps.getChatID();
+  if (!chatID) return;
+  call(
+    () => api.search.resultsState({ chatID, currentID: currentHitID(), failedID: failedID ?? null }),
+    { context: 'search results', fallback: null, silent: true },
+  );
+}
+
+/** True when the hit was written by the reader. */
+function isSelfHit(hit) {
+  const accountID = hit.accountID || state.chats.get(hit.chatID)?.accountID || null;
+  const selfID = accountID ? selfUserIDFor(accountID) : null;
+  return Boolean(selfID && hit.senderID && hit.senderID === selfID);
+}
+
+/**
+ * Hand the hits to the results window.
+ *
+ * The rows are the search's own hits in the search's own order, so the list
+ * and the counter can never disagree about how many there are or which is
+ * which. The main process decides whether that opens a window or updates the
+ * one that is already open.
+ */
+function showResults() {
+  const chatID = deps.getChatID();
+  if (!chatID) return;
+  const payload = {
+    chatID,
+    chatTitle: chatTitle(state.chats.get(chatID)) || 'Conversation',
+    query: activeQuery,
+    hits: hits.map((hit) => ({ ...hit, isSelf: isSelfHit(hit) })),
+    currentID: currentHitID(),
+  };
+  call(() => api.search.resultsShow(payload), { context: 'search results', fallback: null, silent: true });
+}
+
+/** The search is over, so the list that belonged to it goes too. */
+function closeResults() {
+  call(() => api.search.resultsClose(), { context: 'search results', fallback: null, silent: true });
+}
+
+/**
+ * Reveal the hit the results window was asked about.
+ *
+ * A click in the list moves the same current hit the arrows move, through the
+ * same path, so nothing about landing on a hit is written twice. An id the
+ * search does not hold is ignored: the list and the thread cannot be a search
+ * apart, and a stale click must not move the reader anywhere.
+ */
+export async function revealHit(id) {
+  const index = hits.findIndex((hit) => hit.id === String(id ?? ''));
+  if (index < 0) return false;
+  currentIndex = index;
+  await goTo(index);
+  return true;
 }
 
 /** Put the current marker on the right mark. */

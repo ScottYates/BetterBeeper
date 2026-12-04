@@ -111,6 +111,14 @@ contextBridge.exposeInMainWorld('beeper', {
     get: () => invoke('settings:get'),
     set: (patch) => invoke('settings:set', patch),
   },
+  search: {
+    // The results window. The main window owns the search and the reveal;
+    // these three only say what was found, where the search is, and when the
+    // search is over.
+    resultsShow: (payload) => invoke('search:results:show', payload),
+    resultsState: (payload) => invoke('search:results:state', payload),
+    resultsClose: () => invoke('search:results:close'),
+  },
   shell: {
     openExternal: (url) => invoke('shell:openExternal', url),
     showItemInFolder: (target) => invoke('shell:showItemInFolder', target),
@@ -127,5 +135,6 @@ contextBridge.exposeInMainWorld('beeper', {
     menuFocusSearch: (fn) => on('menu:focusSearch', fn),
     historyProgress: (fn) => on('history:progress', fn),
     notificationClick: (fn) => on('notification:click', fn),
+    searchResultsReveal: (fn) => on('search:results:reveal', fn),
   },
 });

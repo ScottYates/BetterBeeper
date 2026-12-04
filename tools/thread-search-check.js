@@ -235,8 +235,12 @@ async function main() {
 
         const searchCalls = [];
         const refreshCalls = [];
+        const shown = [];
+        const states = [];
+        let closes = 0;
+        let reveal = null;
         window.beeper = {
-          on: () => {},
+          on: { searchResultsReveal: (fn) => { reveal = fn; } },
           chats: {
             list: async () => envelope([]),
             get: async () => envelope(null),
@@ -248,12 +252,25 @@ async function main() {
           },
           messages: {
             list: async () => envelope({ items: [], hasMore: false }),
-            search: async () => envelope({ items: [] }),
+            // One hit this machine has never stored, and the newest of the
+            // lot, so no existing step lands on it by accident and the
+            // reveal of it is the only thing that fetches it.
+            search: async () => envelope({
+              items: [{
+                chatID: 'c-note', id: 'remote-2', text: 'a battery only Beeper has',
+                timestamp: 9500, senderID: 'a2', senderName: 'Them',
+              }],
+            }),
             get: async (chatID, messageID) => envelope({
               id: messageID, chatID, accountID: 'a2', senderID: 'a2', senderName: 'Them',
               text: 'a message only Beeper had', timestamp: 1500,
               isSender: false, type: 'TEXT',
             }),
+          },
+          search: {
+            resultsShow: async (payload) => { shown.push(payload); return envelope(true); },
+            resultsState: async (payload) => { states.push(payload); return envelope(true); },
+            resultsClose: async () => { closes += 1; return envelope(true); },
           },
           history: {
             open: async (chatID) => envelope({
@@ -280,9 +297,13 @@ async function main() {
               // land on the same one, and an arrow that stepped the wrong
               // way could not be told apart from one that stepped right.
               return envelope([
-                { chatID: 'c-note', id: 'm1', text: 'the battery is flat', ts: 1000 },
-                { chatID: 'c-note', id: 'm2', text: 'a battery in the bag', ts: 2000 },
-                { chatID: 'c-note', id: 'm3', text: 'batt batt batt', ts: 3000 },
+                { chatID: 'c-note', id: 'm1', text: 'the battery is flat', ts: 1000, senderID: 'a2', senderName: 'Them' },
+                { chatID: 'c-note', id: 'm2', text: 'a battery in the bag', ts: 2000, senderID: 'a2', senderName: 'Them' },
+                { chatID: 'c-note', id: 'm3', text: 'batt batt batt', ts: 3000, senderID: 'a1', senderName: 'Me' },
+                // Never drawn by the thread and never paged to, so a reveal of
+                // it is the one that has to be said so rather than answered
+                // with a move somewhere else.
+                { chatID: 'c-note', id: 'm9', text: 'a battery nobody has', ts: 9000, senderID: 'a2', senderName: 'Them' },
               ]);
             },
             status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),
@@ -298,9 +319,13 @@ async function main() {
         const T = await import(${JSON.stringify(js('thread.js'))});
         T.initThread();
         S.state.chats.set('c-note', {
-          id: 'c-note', title: 'A conversation', type: 'single',
+          id: 'c-note', accountID: 'a1', title: 'A conversation', type: 'single',
           participants: { items: [{ isSelf: true }, { isSelf: false }] },
         });
+        // The account the reader is signed in as, so a hit they wrote can be
+        // told apart from one somebody else wrote. A hit carries a senderID
+        // and no isSender.
+        S.state.accounts.push({ accountID: 'a1', user: { id: 'a1' } });
         await T.openChat('c-note');
         await settle(150);
 
@@ -497,6 +522,122 @@ async function main() {
           return reached === true || ('reached ' + reached);
         });
 
+        // --- the results window -------------------------------------------
+
+        await add('the search hands its hits to the results window', async () => {
+          document.getElementById('btn-thread-search').click();
+          const field = document.getElementById('thread-search-input');
+          field.value = 'batt';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(400);
+          const last = shown[shown.length - 1];
+          if (!last) return 'nothing was sent';
+          return (last.chatID === 'c-note'
+            && last.query === 'batt'
+            && last.chatTitle === 'A conversation'
+            && last.hits.map((h) => h.id).join(',') === 'm1,m2,m3,m9,remote-2'
+            && last.currentID === 'm1')
+            || ('sent ' + JSON.stringify({
+              chatID: last.chatID,
+              query: last.query,
+              title: last.chatTitle,
+              ids: last.hits.map((h) => h.id),
+              currentID: last.currentID,
+            }));
+        });
+
+        await add('a hit the reader wrote is marked as theirs', () => {
+          const last = shown[shown.length - 1];
+          const mine = last.hits.find((h) => h.id === 'm3');
+          const theirs = last.hits.find((h) => h.id === 'm1');
+          return (mine.isSelf === true && theirs.isSelf === false)
+            || ('m3 is ' + JSON.stringify(mine.isSelf) + ', m1 is ' + JSON.stringify(theirs.isSelf));
+        });
+
+        await add('a reveal from the results window lands on that hit', async () => {
+          await reveal({ chatID: 'c-note', id: 'm3' });
+          await settle(250);
+          const state = TS.threadSearchState();
+          const marked = document.querySelector('#message-list mark.ts-hit.is-current');
+          return (state.index === 2
+            && document.getElementById('thread-search-count').textContent === '3 of 5'
+            && marked?.closest('[data-message-id]')?.getAttribute('data-message-id') === 'm3')
+            || ('index ' + state.index + ', counter '
+              + document.getElementById('thread-search-count').textContent);
+        });
+
+        await add('stepping tells the results window where the search is', async () => {
+          states.length = 0;
+          // Backwards, onto a hit that is on screen. Stepping forward from here
+          // would land on the one that cannot be drawn, and the state would
+          // carry a failure rather than a plain position.
+          document.getElementById('thread-search-prev').click();
+          await settle(250);
+          const last = states[states.length - 1];
+          return (last && last.chatID === 'c-note' && last.failedID === null && typeof last.currentID === 'string')
+            || ('the last state was ' + JSON.stringify(last));
+        });
+
+        await add('a hit that cannot be shown is said so, and nobody is moved', async () => {
+          const scrolled = [];
+          const real = Element.prototype.scrollIntoView;
+          Element.prototype.scrollIntoView = function (options) {
+            scrolled.push(this);
+            try { return real.call(this, options); } catch (e) { return undefined; }
+          };
+          try {
+            await reveal({ chatID: 'c-note', id: 'm9' });
+            await settle(300);
+          } finally {
+            Element.prototype.scrollIntoView = real;
+          }
+          const note = document.getElementById('thread-search-note').textContent;
+          const last = states[states.length - 1];
+          return (note.length > 0
+            && last && last.currentID === 'm9' && last.failedID === 'm9'
+            && !scrolled.some((el) => el.closest('[data-message-id]')?.getAttribute('data-message-id') === 'm9'))
+            || ('note "' + note + '", state ' + JSON.stringify(last) + ', scrolled ' + scrolled.length);
+        });
+
+        await add('CONTROL: an id the search does not hold is ignored', async () => {
+          const before = TS.threadSearchState().index;
+          await reveal({ chatID: 'c-note', id: 'not-a-hit' });
+          await settle(150);
+          return TS.threadSearchState().index === before
+            || ('the index moved to ' + TS.threadSearchState().index);
+        });
+
+        await add('a reveal fetches a hit only Beeper knows', async () => {
+          const scrolled = [];
+          const real = Element.prototype.scrollIntoView;
+          Element.prototype.scrollIntoView = function (options) {
+            scrolled.push(this);
+            try { return real.call(this, options); } catch (e) { return undefined; }
+          };
+          try {
+            await reveal({ chatID: 'c-note', id: 'remote-2' });
+            await settle(300);
+          } finally {
+            Element.prototype.scrollIntoView = real;
+          }
+          const last = states[states.length - 1];
+          return (document.querySelector('[data-message-id="remote-2"]') !== null
+            && document.getElementById('thread-search-count').textContent === '5 of 5'
+            && last && last.currentID === 'remote-2' && last.failedID === null
+            && scrolled.some((el) => el.closest('[data-message-id]')?.getAttribute('data-message-id') === 'remote-2'))
+            || ('drawn ' + (document.querySelector('[data-message-id="remote-2"]') !== null)
+              + ', counter ' + document.getElementById('thread-search-count').textContent
+              + ', state ' + JSON.stringify(last) + ', scrolled ' + scrolled.length);
+        });
+
+        await add('closing the search closes the results window', async () => {
+          const before = closes;
+          document.getElementById('thread-search-input')
+            .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await settle(200);
+          return closes === before + 1 || ('closes went from ' + before + ' to ' + closes);
+        });
+
         await add('a message arriving during a search does not wipe the marks', async () => {
           document.getElementById('btn-thread-search').click();
           const field = document.getElementById('thread-search-input');
@@ -586,6 +727,7 @@ async function main() {
   const ipcSrc = fs.readFileSync(path.join(ROOT, 'src', 'main', 'ipc.js'), 'utf8');
   const apiSrc = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'js', 'api.js'), 'utf8');
   const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'js', 'main.js'), 'utf8');
+  const mainProcessSrc = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.js'), 'utf8');
 
   const preloadChannel = (preloadSrc.match(/get: \(chatID, messageID\) => invoke\('([^']+)'/) || [])[1];
   const ipcChannel = (ipcSrc.match(/ipcMain\.handle\('([^']+)', handle\(async \(chatID, messageID\)/) || [])[1];
@@ -606,6 +748,15 @@ async function main() {
     // harness could catch it, because the harness does not load main.js.
     ['the global Escape handler leaves the conversation search alone',
       /if \(event\.target\?\.id === 'thread-search-input'\) return;/.test(mainSrc)],
+    ['the main window can ask for the results window',
+      /resultsShow: \(payload\) => invoke\('search:results:show', payload\)/.test(preloadSrc)],
+    ['and the main process handles it',
+      /ipcMain\.handle\('search:results:show'/.test(ipcSrc)],
+    ['the renderer mirror has it too',
+      /resultsShow: \(payload\) => window\.beeper\.search\.resultsShow\(payload\)/.test(apiSrc)],
+    ['the reveal push is the same channel on both sides',
+      /searchResultsReveal: \(fn\) => on\('search:results:reveal', fn\)/.test(preloadSrc)
+      && /webContents\.send\('search:results:reveal'/.test(mainProcessSrc)],
   ].map(([name, ok, detail]) => [name, ok, detail || '']);
 
   const cases = harnessCases.concat(sourceCases);
