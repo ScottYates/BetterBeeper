@@ -76,9 +76,9 @@ draggable window.
 | Element | Id | Behaviour |
 | --- | --- | --- |
 | Heading | `#results-title` | The conversation's name. |
-| Summary | `#results-summary` | `12 matches for "battery"`, `No matches`, or `Searching...`. |
+| Summary | `#results-summary` | `12 matches for "battery"`, `1 match for "drawer"`, `No matches`, or `Searching...`. |
 | List | `#results-list` | One row per hit, oldest first. |
-| Row | `.result-row` | Carries `data-hit-id`. Sender, time, and the message text with the matches marked. Clicking it reveals that hit. |
+| Row | `.result-row` | Carries `data-hit-id`. Sender (`You` for the reader's own message, `Unknown` when the hit has no name), the time the message was sent, and the message text with the matches marked. Clicking it reveals that hit. |
 | Current row | `.result-row.is-current` | The hit the conversation is showing. |
 | Note | `#results-note` | Says so when a hit could not be shown. |
 
@@ -104,23 +104,26 @@ thread. The main process owns the window and relays between the two.
 | Channel | Direction | Payload | Purpose |
 | --- | --- | --- | --- |
 | `search:results:show` | main window to main | `{ chatID, chatTitle, query, hits, currentID }` | Create or update the dialog. Never takes focus. |
+| `search:results:state` | main window to main | `{ chatID, currentID, failedID }` | Relayed to the dialog as a state push. `failedID` is null unless the last reveal attempt failed. |
 | `search:results:close` | main window to main | none | Close the dialog: the search closed, or the chat changed. |
 | `search:results:current` | dialog to main | none | The payload the dialog missed, asked for on load and on reload. |
 | `search:results:goto` | dialog to main | `{ id }` | Relayed to the main window as `search:results:reveal`. |
 | `search:results:reveal` | main to main window (push) | `{ chatID, id }` | The main window reveals that hit. |
-| `search:results:state` | main window to dialog (push) | `{ chatID, currentID, failedID }` | Marks the current row, and says when a reveal failed. `failedID` is null unless the last reveal attempt failed. |
+| `search:results:update` | main to dialog (push) | `{ kind: 'payload', ... }` or `{ kind: 'state', ... }` | One channel for both, so the dialog's preload stays at three entries. |
 
 - The main window's side is `window.beeper.search.resultsShow` /
-  `resultsClose` and `window.beeper.on.searchResultsReveal`, mirrored in
-  `src/renderer/js/api.js` so `check:api` stays honest.
+  `resultsState` / `resultsClose` and `window.beeper.on.searchResultsReveal`,
+  mirrored in `src/renderer/js/api.js` so `check:api` stays honest.
 - The dialog gets a preload of its own, `src/preload/search-results.js`,
   exposing exactly three things under a name of its own (`current`, `goto`,
-  `onState`). It deliberately does not expose `window.beeper`: this window has
+  `onUpdate`). It deliberately does not expose `window.beeper`: this window has
   no business reaching the chats, the messages or the settings, and
   `check:api` would otherwise demand those channels of the main preload.
 - The payload is stored in the main process, so a dialog that loads late, or
   is reloaded, asks for it rather than being sent it into a page that is not
-  listening yet.
+  listening yet. The main process adds `theme` from settings; the main window
+  adds `isSelf` to each row, because a hit from the store carries a sender id
+  and no `isSender`. Neither changes the count, the order or the ids.
 - `revealHit(id)` is a new export of `thread-search.js`: it finds the hit by
   id, makes it current, and hands it to the existing `goTo`. Nothing about
   landing on a hit is written twice.
@@ -165,7 +168,9 @@ unchanged, and the dialog imports the new module.
 
 | Situation | Behaviour |
 | --- | --- |
-| No hits | The summary says `No matches` and the list is empty. |
+| A first search with no hits | No window opens. There is nothing to list, and the thread's counter already says `No matches`. |
+| A search that finds nothing while the dialog is open | The summary says `No matches` and the list is emptied. |
+| The query is cleared | The dialog closes: the search is over. |
 | A hit cannot be shown | Both notes say so; the reader is not moved. |
 | The user closes the dialog | Only the dialog closes. The search, the marks and the counter stay, and the next search reopens it. |
 | The search closes, or the chat changes | The dialog closes with it: the hits belong to that conversation. |

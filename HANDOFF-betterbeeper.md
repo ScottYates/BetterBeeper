@@ -1,9 +1,10 @@
 # BetterBeeper working handoff
 
-Last updated 2026-12-04, with a search result opening the chat on the message
-it found: the thread pages back to the hit, fetches it from Beeper when the
-store will not page that far, and says so when neither can reach it. Released
-as **v1.36.3**.
+Last updated 2026-12-04, with the search results collected into a window of
+their own: a second, draggable window that opens by itself as soon as a
+conversation's search has hits, lists every match oldest first, and scrolls
+the conversation to the one that is clicked. Committed, **not pushed and not
+released** - a push to `main` needs a release behind it.
 
 The header this replaced was written on 2026-11-02 for v1.26.0, and described
 the search inside the conversation that is open: a magnifier in the thread
@@ -53,13 +54,14 @@ The last few commits, most recent first. The commit that carries this
 paragraph is above them:
 
 ```
-8470084  Release 1.36.2
-86907e2  fix(thread): a reader's place is theirs
-2e759ec  Release 1.36.1
-f57bcc0  fix(tooling): a build held open is not a build on the disk
-cd4482a  Release 1.36.0
-fcba06c  feat(sidebar): typing narrows the chat list
-69ca8bc  Release 1.35.0
+ceb8edd test(search): both red proofs, and the thread one now asserts its baseline
+beef8a4 test(search): the results window is told when the search ends
+561dee6 feat(search): a click in the results window reveals that hit
+ab62e5f feat(search): the main process owns the results window
+d76bf78 feat(search): the results window has a page and a bridge of its own
+9bdaf88 refactor(search): the highlighter moves to a module the list window can import
+f33962e docs: design for search results in their own window
+e58a288 Release 1.36.3
 ```
 
 The newest tag is on the topmost `Release` commit, so `main` is not left
@@ -3530,6 +3532,44 @@ bug shows. The general rule that follows: **a fixture must be the real shape,
 and a helper must not be able to turn a failure into a pass.** Compare against
 `true` and nothing else, and keep the "everything is load-bearing" case, which
 is what would have caught the unused condition.
+
+### The search results have a window of their own
+
+The in-conversation search found the hits and then threw the list away: the
+row under the thread header said `3 of 12`, and the only way through them was
+Enter, Shift+Enter or the two arrows. The ask was to collect the found
+sections into a dialog of their own and let a click scroll the conversation to
+one, with the dialog as a separate, draggable window.
+
+What was built:
+
+- **A real second window**, not a panel drawn over the thread: framed, movable,
+  resizable, always on top, off the taskbar, and a child of the main window so
+  it goes away with the app. It is shown with `showInactive()` on
+  `ready-to-show`, so opening it never takes the caret out of the composer
+  while a query is being typed.
+- **The list holds no state.** The rows are the search's own hits in the
+  search's own order, and the current row arrives as a push, so the list and
+  the counter cannot disagree. A click sends that hit's id to the main window,
+  which runs the reveal it already had: page back, fetch, scroll, mark current.
+  A hit that cannot be shown is said so in both places and the reader is not
+  moved.
+- **The highlighter moved** to `src/renderer/js/search-highlight.js`, which
+  imports nothing, so the list window marks the same words the thread marks
+  without dragging the thread's state and API bridge in with it.
+  `thread-search.js` re-exports it, so `check:threadsearch` and its red proof
+  are unchanged.
+- **The dialog's bridge is three entries** - `current`, `goto`, `onUpdate` -
+  and deliberately not `window.beeper`: this window has no business reaching
+  the chats, the messages or the settings.
+
+What proves it: `npm run check:searchresults` loads the real page with the real
+preload into a window that is never shown, drives the pushes and a real click,
+and asserts the main-process plumbing from source text - the window options,
+the remembered bounds, the `showInactive`, the relay in both directions - since
+opening the real window to measure it would put a window on the desktop. Its
+red proof, `npm run check:searchresultsredproof`, reintroduces each of those
+rules in the source and asserts the named case goes red.
 
 ## Still outstanding
 

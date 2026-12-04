@@ -46,6 +46,10 @@ The chat UI talks to Beeper's REST API and its live WebSocket event stream. Beep
 - Beeper-style bubbles: the timestamp sits inside the bubble at its trailing edge, and sender
   names are hidden in one-to-one chats because the header already says who you are talking to
 - Send, edit, delete, and emoji-react to messages
+- Searching inside a conversation opens a second window listing every match, oldest first. Clicking one
+  scrolls the conversation to that message; the counter, the arrows and Enter in the thread keep working
+  exactly as they did. It opens by itself as soon as a search has hits, never takes the focus, stays on
+  top, and closes with the search
 - Share a message with several people at once. Ticking a row picks a person and
   sends nothing; the Send button sends to everyone ticked, one after another,
   and says how many messages that will be - Beeper takes one file per message,
@@ -309,6 +313,9 @@ npm run check:paste     # a pasted or dropped file becomes an attachment; a text
 npm run check:threadopen # opening a chat keeps what the window already had, and focuses the composer
 npm run check:scrollanchor # a reader scrolled up keeps their place through redraws, reconnects and search, and a search result opens on its message
 npm run check:scrollanchorredproof # each of those rules is load-bearing: break one in the source and its case goes red
+npm run check:searchresults # the results window lists what the search found, and a click reveals that hit
+npm run check:searchresultsredproof # each of those rules is load-bearing: break one in the source and its case goes red
+npm run check:threadsearchredproof # each of those rules is load-bearing: break one in the source and its case goes red
 npm run check:notificationclick # a notification click opens that chat and puts the cursor in it
 npm run check:imagecopy # which image URLs may be copied, and how they map back to bytes
 npm run check:api       # the preload surface, the IPC handlers and the renderer agree
@@ -709,6 +716,15 @@ Each of these caused a real bug here.
   just been opened, and took its scroll-up hint away with it. The debounced call now carries
   the chat it was asked for and does nothing if that is not the chat that is open when the
   timer fires.
+- **A second window that opens by itself must not take the focus.** The results window is shown with
+  `showInactive()` on `ready-to-show`, never with `show()`: the query is being typed into the thread,
+  and a window that stole the caret would take the next keystroke out of it. `check:searchresults`
+  reads the window's own source for that, because opening the real window to see whether it took the
+  focus would put a window on the desktop.
+- **A list that keeps state of its own drifts from the counter it belongs to.** The results window
+  draws the payload it was given and nothing else: the rows are the search's own hits in the search's
+  own order, and the current row arrives as a push. It never counts, sorts or remembers anything, so
+  the list and the `3 of 12` in the thread cannot disagree about how many there are or which is which.
 
 - **A GIF in an `<img>` cannot be paused.** There is no way to stop a native animated GIF,
   and drawing one onto a canvas always gives frame 0, so the current frame cannot be
