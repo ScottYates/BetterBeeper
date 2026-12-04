@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'"
+    />
+    <title>Matches</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="search-results.css" />
+  </head>
+  <body>
+    <!--
+      The matches of one conversation's search, in a window of their own.
+      Everything drawn here comes from the payload the main process holds, and
+      every change arrives as a push, so this window cannot disagree with the
+      counter in the thread.
+    -->
+    <header class="results-header">
+      <h1 id="results-title">Matches</h1>
+      <p id="results-summary">Searching...</p>
+    </header>
+    <div id="results-list" class="results-list" role="list"></div>
+    <p id="results-note" class="results-note"></p>
+    <script type="module" src="js/search-results.js"></script>
+  </body>
+</html>

@@ -66,6 +66,7 @@
     "check:paste-live": "node tools/paste-live.js",
     "check:notificationclick": "electron tools/run-check.js tools/notification-click-check.js",
     "check:threadsearch": "electron tools/run-check.js tools/thread-search-check.js",
+    "check:searchresults": "electron tools/run-check.js tools/search-results-check.js",
     "check:api": "node tools/api-surface-check.js",
     "check:preview": "node tools/chat-preview-check.mjs",
     "check:markallread": "node tools/mark-all-read-check.mjs",
