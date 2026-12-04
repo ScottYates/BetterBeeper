@@ -296,7 +296,7 @@ async function main() {
               // Three hits, not two: with two of them, forward and backward
               // land on the same one, and an arrow that stepped the wrong
               // way could not be told apart from one that stepped right.
-              return envelope([
+              const found = [
                 { chatID: 'c-note', id: 'm1', text: 'the battery is flat', ts: 1000, senderID: 'a2', senderName: 'Them' },
                 { chatID: 'c-note', id: 'm2', text: 'a battery in the bag', ts: 2000, senderID: 'a2', senderName: 'Them' },
                 { chatID: 'c-note', id: 'm3', text: 'batt batt batt', ts: 3000, senderID: 'a1', senderName: 'Me' },
@@ -304,7 +304,11 @@ async function main() {
                 // it is the one that has to be said so rather than answered
                 // with a move somewhere else.
                 { chatID: 'c-note', id: 'm9', text: 'a battery nobody has', ts: 9000, senderID: 'a2', senderName: 'Them' },
-              ]);
+              ];
+              // The store answers with what it found, so a query that matches
+              // none of them comes back empty, as it would there.
+              const needle = String(query || '').toLowerCase();
+              return envelope(found.filter((hit) => hit.text.toLowerCase().includes(needle)));
             },
             status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),
             refresh: async (chatID) => {
@@ -628,6 +632,41 @@ async function main() {
             || ('drawn ' + (document.querySelector('[data-message-id="remote-2"]') !== null)
               + ', counter ' + document.getElementById('thread-search-count').textContent
               + ', state ' + JSON.stringify(last) + ', scrolled ' + scrolled.length);
+        });
+
+        // Clearing the query ends the search, and the list of hits that
+        // belonged to it goes with it. Nothing is sent in its place: the
+        // empty-query branch returns before the hits are handed over, so a
+        // window that is still open would be showing a search that no longer
+        // exists.
+        await add('clearing the query closes the results window', async () => {
+          const field = document.getElementById('thread-search-input');
+          field.value = 'batt';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(400);
+          const before = closes;
+          const shownBefore = shown.length;
+          field.value = '';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(400);
+          return (closes === before + 1 && shown.length === shownBefore)
+            || ('closes went from ' + before + ' to ' + closes
+              + ', shown went from ' + shownBefore + ' to ' + shown.length);
+        });
+
+        // A search that finds nothing still says so. The main process will
+        // not open a window for an empty list, but one that is already open
+        // has to be told, or it keeps showing the hits of a query that is no
+        // longer the one being asked.
+        await add('a search that finds nothing still tells the results window', async () => {
+          const field = document.getElementById('thread-search-input');
+          field.value = 'kettle';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(400);
+          const last = shown[shown.length - 1];
+          if (!last) return 'nothing was sent';
+          return (Array.isArray(last.hits) && last.hits.length === 0 && last.query === 'kettle')
+            || ('sent ' + JSON.stringify({ query: last.query, hits: last.hits }));
         });
 
         await add('closing the search closes the results window', async () => {
