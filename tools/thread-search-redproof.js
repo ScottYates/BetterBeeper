@@ -20,6 +20,8 @@ const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const FILES = {
   module: path.join(ROOT, 'src', 'renderer', 'js', 'thread-search.js'),
+  highlight: path.join(ROOT, 'src', 'renderer', 'js', 'search-highlight.js'),
+  nav: path.join(ROOT, 'src', 'renderer', 'js', 'search-nav.js'),
   thread: path.join(ROOT, 'src', 'renderer', 'js', 'thread.js'),
   main: path.join(ROOT, 'src', 'renderer', 'js', 'main.js'),
 };
@@ -62,7 +64,7 @@ function applyEdit(original, from, to) {
 const MUTATIONS = [
   {
     what: 'the matching rule accepts anything',
-    file: 'module',
+    file: 'highlight',
     from: '  return terms.every((term) => haystack.includes(term));',
     to: '  return true;',
     expect: 'a word that is not there does not match',
@@ -95,21 +97,21 @@ const MUTATIONS = [
   },
   {
     what: 'stepping past the last hit stops instead of wrapping',
-    file: 'module',
+    file: 'nav',
     from: '  if (next >= total) return 0;',
     to: '  if (next >= total) return total - 1;',
     expect: 'stepping past the end wraps to the first',
   },
   {
     what: 'only the first match in a message is marked',
-    file: 'module',
+    file: 'highlight',
     from: '    count += 1;\n    cursor = index + matched.length;',
     to: '    count += 1;\n    break;',
     expect: 'every match is marked, not only the first',
   },
   {
     what: 'clearing the search removes marks it did not make',
-    file: 'module',
+    file: 'highlight',
     // The line is in two places, so the loop under it is part of the anchor.
     from: '  const marks = [...root.querySelectorAll(`mark.${HIT_CLASS}`)];\n'
       + '  for (const mark of marks) {',
@@ -131,8 +133,8 @@ const MUTATIONS = [
   {
     what: 're-opening the conversation wipes the marks',
     file: 'thread',
-    from: '  // The thread rebuilds itself, so the search marks have to be put back.\n'
-      + '  applyThreadSearchHighlights();\n',
+    from: '    // The thread rebuilds itself, so the search marks have to be put back.\n'
+      + '    applyThreadSearchHighlights();\n',
     to: '',
     expect: 're-opening the same conversation keeps the marks',
   },
@@ -154,7 +156,7 @@ const MUTATIONS = [
   {
     // Not a bug. The same rule, written the other way round.
     what: 'TOLERATED: the match is compared against true',
-    file: 'module',
+    file: 'highlight',
     from: '  return terms.every((term) => haystack.includes(term));',
     to: '  return terms.every((term) => haystack.includes(term) === true);',
     expect: 'a fragment of a word matches',
