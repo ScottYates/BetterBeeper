@@ -9,7 +9,7 @@ import {
   setView, currentView, renderViewChrome, VIEWS,
   startChatFilter, clearChatFilter, hasChatFilter,
 } from './sidebar.js';
-import { initThread, openChat, applyMessageEvent, closeThread, markReadOnReturn } from './thread.js';
+import { initThread, openChat, refreshActiveChat, applyMessageEvent, closeThread, markReadOnReturn } from './thread.js';
 import { initJobs } from './jobs.js';
 import { openNewChat, openSettings, showToolsCatalog, applyTheme } from './modals.js';
 import { initLayout } from './layout.js';
@@ -200,8 +200,12 @@ function wireEvents() {
 
   window.beeper.on.eventsReady(() => {
     setLiveStatus('ready');
-    // A reconnect may have missed messages; re-read the open chat.
-    if (state.activeChatID) openChat(state.activeChatID);
+    // A reconnect may have missed messages, so the open chat is read again -
+    // in place. It is not opened: opening means "show me its newest message",
+    // and a socket coming back up is not the user asking for that. Re-opening
+    // here threw a reader back to the bottom of the conversation every time
+    // the socket reconnected, and took the caret with it.
+    if (state.activeChatID) refreshActiveChat();
     loadChats();
   });
 

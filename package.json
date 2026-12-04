@@ -90,6 +90,8 @@
     "check:history": "node tools/history-check.js",
     "check:historyrender": "electron tools/run-check.js tools/history-render-check.js",
     "check:threadopen": "electron tools/run-check.js tools/thread-open-check.js",
+    "check:scrollanchor": "electron tools/run-check.js tools/scroll-anchor-check.js",
+    "check:scrollanchorredproof": "node tools/scroll-anchor-redproof.js",
     "check:viewer": "electron tools/run-check.js tools/viewer-check.js",
     "check:sidebar": "electron tools/run-check.js tools/sidebar-check.js",
     "media:rename": "node tools/rename-media-ext.js",

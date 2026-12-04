@@ -1,0 +1,313 @@
+/**
+ * Red proof for check:scrollanchor.
+ *
+ * The bug: reading further up a conversation, the view kept jumping back to
+ * the newest message - on every socket reconnect, and on every step through a
+ * search hit the app had not loaded. The rules that stop it are small, and
+ * small rules rot quietly: a fallback that is reintroduced "just for now", a
+ * cap that is lowered, a place that is re-read from the screen instead of
+ * remembered, all look like nothing.
+ *
+ * Every mutation below breaks one of those rules in the source and asserts
+ * that the named case in check:scrollanchor fails. A mutation that leaves the
+ * suite green is reported as a hole, because it means that rule is not
+ * actually load-bearing.
+ *
+ * The last one is the other direction: a neutral rewrite that must stay
+ * green. The check measures the screen, so it has to survive the code
+ * changing shape.
+ *
+ * The baseline is asserted. A mutation "caught" against a case that was
+ * already red proves nothing, so the suite has to be green and every named
+ * case has to be PASS in it, or the proof refuses to run.
+ *
+ * Every file is restored in a finally, verified by content hash.
+ *
+ * Run with: node tools/scroll-anchor-redproof.js
+ */
+const path = require('node:path');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+const ELECTRON = require('electron');
+
+const FILES = {
+  thread: path.join(ROOT, 'src', 'renderer', 'js', 'thread.js'),
+  main: path.join(ROOT, 'src', 'renderer', 'js', 'main.js'),
+  search: path.join(ROOT, 'src', 'renderer', 'js', 'thread-search.js'),
+};
+
+const hash = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+/**
+ * Replace `from` with `to`, requiring it to appear exactly once.
+ *
+ * The repository is mostly LF with a few CRLF files, so a literal written with
+ * \n would silently not match a CRLF file, every mutation would report SKIP,
+ * and the suite would look green for the wrong reason.
+ */
+function applyEdit(original, from, to) {
+  for (const pattern of [from, from.replace(/\n/g, '\r\n')]) {
+    if (pattern !== from && !original.includes('\r\n')) continue;
+    const count = original.split(pattern).length - 1;
+    if (count === 1) return { ok: true, text: original.replace(pattern, to) };
+    if (count > 1) return { ok: false, why: 'pattern appears ' + count + ' times' };
+  }
+  return { ok: false, why: 'pattern not found' };
+}
+
+const MUTATIONS = [
+  {
+    // The bug the user reported, in the place it actually lived.
+    what: 'a reconnect opens the chat again instead of refreshing it in place',
+    file: 'main',
+    from: '    if (state.activeChatID) refreshActiveChat();',
+    to: '    if (state.activeChatID) openChat(state.activeChatID);',
+    expect: 'the reconnect handler refreshes the open chat in place rather than opening it',
+  },
+  {
+    // The same mistake one layer down: a refresh that pins the view.
+    what: 'refreshing the open chat opens it, which pins the view to the newest message',
+    file: 'thread',
+    from: '  onMessageUpserted();\n}\n\nexport function closeThread() {',
+    to: '  onMessageUpserted();\n  await openChat(chatID);\n}\n\nexport function closeThread() {',
+    expect: 'a reconnect leaves the reader where they were',
+  },
+  {
+    what: 'a reconnect takes the caret',
+    file: 'thread',
+    from: '  onMessageUpserted();\n}\n\nexport function closeThread() {',
+    to: '  onMessageUpserted();\n  focusComposer();\n}\n\nexport function closeThread() {',
+    expect: 'a reconnect does not take the caret',
+  },
+  {
+    // The hint is drawn by both render paths. Drawn by one, the content above
+    // the reader changes height on every redraw that goes through the other.
+    what: 'the redraw that follows a page load does not draw the scroll-up hint',
+    file: 'thread',
+    from: '  if (hasMore) {\n    rebuilt.push(el(\'div\', { class: \'search-loading\', text: \'Scroll up for earlier messages\' }));\n  }\n',
+    to: '',
+    expect: 'the scroll-up hint is still there after a page loads',
+  },
+  {
+    // Without this the hint coming back shifts the conversation under the
+    // reader by its own height.
+    what: 'the redraw that follows a change does not put the reader back',
+    file: 'thread',
+    from: '  const anchor = stick ? null : currentViewportAnchor();\n  const rebuilt = [];',
+    to: '  const anchor = null;\n  const rebuilt = [];',
+    expect: 'a reconnect that brings earlier history back leaves the reader where they were',
+  },
+  {
+    // Measured: 4.6px of drift over the sixty redraws of a deep search, one
+    // twelfth of a pixel at a time.
+    what: 'the reader\'s place is read from the screen on every redraw instead of remembered',
+    file: 'thread',
+    from: 'function currentViewportAnchor() {\n  if (!viewportAnchor) viewportAnchor = captureViewportAnchor();\n  return viewportAnchor;\n}',
+    to: 'function currentViewportAnchor() {\n  return captureViewportAnchor();\n}',
+    expect: 'a hit that cannot be reached says so rather than moving the reader',
+  },
+  {
+    // A search that pages back and then cannot draw the hit redraws the whole
+    // thread with the reader's row far above the viewport.
+    what: 'the full redraw does not put the reader back',
+    file: 'thread',
+    from: '  const anchor = stick ? null : currentViewportAnchor();\n  clear(listEl);',
+    to: '  const anchor = null;\n  clear(listEl);',
+    expect: 'a hit that cannot be reached says so rather than moving the reader',
+  },
+  {
+    // The arithmetic only cancelled out for a reader at the very top, where
+    // the row under the hint is the one the hint's height displaces.
+    what: 'paging back restores the scroll position with the old arithmetic',
+    file: 'thread',
+    from: '  onMessageUpserted();\n}\n\n/**\n * Page backwards until the window reaches a timestamp.',
+    to: '  const listEl = $(\'#message-list\');\n  const previousHeight = listEl.scrollHeight;\n  onMessageUpserted();\n  listEl.scrollTop = listEl.scrollHeight - previousHeight;\n}\n\n/**\n * Page backwards until the window reaches a timestamp.',
+    expect: 'paging back keeps the message the reader was on in the same place',
+  },
+  {
+    // The cap used to be twenty pages - a thousand messages - so a hit older
+    // than that was never drawn and every step through it went nowhere.
+    what: 'the search only pages back twenty pages',
+    file: 'thread',
+    from: 'export async function loadHistoryUntil(targetTs, maxPages = 400) {',
+    to: 'export async function loadHistoryUntil(targetTs, maxPages = 20) {',
+    expect: 'the search lands on the first hit even when it is far behind the window',
+  },
+  {
+    what: 'the search does not look for the hit again after paging back',
+    file: 'search',
+    from: '    await deps.loadHistoryUntil(hit.ts);\n    deps.renderAll();\n    node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);',
+    to: '    await deps.loadHistoryUntil(hit.ts);\n    deps.renderAll();',
+    expect: 'the search lands on the first hit even when it is far behind the window',
+  },
+  {
+    what: 'a hit that cannot be drawn is not said so',
+    file: 'search',
+    from: '    if (note()) note().textContent = \'This match is further back than this chat has loaded.\';',
+    to: '    if (note()) note().textContent = \'\';',
+    expect: 'a hit that cannot be reached says so rather than moving the reader',
+  },
+  {
+    // A jump to a hit used to leave the thread believing it was still at the
+    // bottom, so the next redraw pinned the reader there.
+    what: 'a jump to a message does not tell the thread where the reader now is',
+    file: 'thread',
+    from: '      viewportAnchor = captureViewportAnchor();\n      appScrollTop = listEl.scrollTop;\n      settleUntil = 0;\n      atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;',
+    to: '      viewportAnchor = captureViewportAnchor();\n      appScrollTop = listEl.scrollTop;',
+    expect: 'a message arriving right after a jump to a hit keeps the reader on the hit',
+  },
+  {
+    // scrollToBottom re-pins to the bottom on every frame while the list is
+    // still growing, so a jump inside that window has to close it. The re-pin
+    // only runs on a frame, and a window that is never shown draws frames
+    // slowly, so this needs the case that pumps them by hand.
+    what: 'a jump to a message leaves the re-pin running',
+    file: 'thread',
+    from: '      appScrollTop = listEl.scrollTop;\n      settleUntil = 0;\n      atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;',
+    to: '      appScrollTop = listEl.scrollTop;\n      atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;',
+    expect: 'a jump to a hit while the chat is still settling is not undone by the re-pin',
+  },
+  {
+    // With the hint drawn by this path, a chat that is empty but has older
+    // history has one node in it - so emptiness has to be read from the
+    // messages, not from what was built.
+    what: 'emptiness is decided from the nodes that were built',
+    file: 'thread',
+    from: '  if (!messages.length) {\n    listEl.append(el(\'div\', { class: \'empty-note\', text: \'No messages here yet.\' }));\n  }\n\n  // The list was just replaced',
+    to: '  if (!rebuilt.length) {\n    listEl.append(el(\'div\', { class: \'empty-note\', text: \'No messages here yet.\' }));\n  }\n\n  // The list was just replaced',
+    expect: 'a chat whose last drawn message is deleted still says it is empty',
+  },
+  {
+    // Not a bug. The same shift written in two statements, so this must stay
+    // green: the check measures the screen, not the shape of the code.
+    what: 'TOLERATED: the row is put back with the same shift in two statements',
+    file: 'thread',
+    from: '    listEl.scrollTop += (node.getBoundingClientRect().top - top) - anchor.offset;',
+    to: '    const shift = (node.getBoundingClientRect().top - top) - anchor.offset;\n    listEl.scrollTop = listEl.scrollTop + shift;',
+    expect: 'paging back keeps the message the reader was on in the same place',
+    expectGreen: true,
+  },
+];
+
+function runCheck() {
+  try {
+    const out = execFileSync(ELECTRON, ['tools/run-check.js', 'tools/scroll-anchor-check.js'], {
+      cwd: ROOT, encoding: 'utf8', timeout: 900000, windowsHide: true,
+    });
+    return { code: 0, out };
+  } catch (err) {
+    return {
+      code: typeof err.status === 'number' ? err.status : 1,
+      out: String(err.stdout || '') + String(err.stderr || ''),
+    };
+  }
+}
+
+/** The verdict for the one named check, ignoring every other line. */
+function verdictFor(out, name) {
+  for (const line of out.split(/\r?\n/)) {
+    const clean = line.replace(/\x1b\[[0-9;]*m/g, '').trim();
+    if (!clean.startsWith('PASS') && !clean.startsWith('FAIL')) continue;
+    const rest = clean.slice(5).trim();
+    const detail = rest.indexOf('  [');
+    const printed = detail === -1 ? rest : rest.slice(0, detail);
+    if (printed === name) return clean.startsWith('FAIL') ? 'FAIL' : 'PASS';
+  }
+  return null;
+}
+
+const before = {};
+for (const [k, p] of Object.entries(FILES)) before[k] = hash(p);
+
+const holes = [];
+
+// ---------------------------------------------------------------------------
+// The baseline
+// ---------------------------------------------------------------------------
+
+const baseline = runCheck();
+const counts = baseline.out.match(/(\d+)\/(\d+) checks passed/);
+if (!counts) {
+  console.log('BASELINE FAILED\n      the suite did not print a count');
+  process.exit(1);
+}
+if (baseline.code !== 0 || counts[1] !== counts[2]) {
+  console.log(`BASELINE FAILED\n      it printed ${counts[1]}/${counts[2]} checks passed`);
+  process.exit(1);
+}
+console.log(`baseline  ${counts[1]}/${counts[2]} checks passed`);
+
+for (const m of MUTATIONS) {
+  const verdict = verdictFor(baseline.out, m.expect);
+  if (verdict === 'PASS') continue;
+  const state = verdict === null ? 'not in the baseline' : 'already ' + verdict;
+  holes.push(`${m.what} -- "${m.expect}" is ${state}`);
+  console.log(`HOLE  ${m.what}\n      "${m.expect}" is ${state}`);
+}
+
+if (holes.length) {
+  console.log('\nThe baseline does not prove these mutations, so the proof cannot run.');
+  process.exit(1);
+}
+console.log('');
+
+let caught = 0;
+let tolerated = 0;
+const expected = MUTATIONS.filter((m) => !m.expectGreen).length;
+
+for (const m of MUTATIONS) {
+  const key = m.file;
+  const target = FILES[key];
+  const original = fs.readFileSync(target, 'utf8');
+  let applied = false;
+  try {
+    const edit = applyEdit(original, m.from, m.to);
+    if (!edit.ok) {
+      holes.push(`${m.what} -- ${edit.why}`);
+      console.log(`SKIP  ${m.what}\n      ${edit.why}`);
+      continue;
+    }
+    fs.writeFileSync(target, edit.text, 'utf8');
+    applied = true;
+
+    const { out } = runCheck();
+    const verdict = verdictFor(out, m.expect);
+    if (verdict === null) {
+      holes.push(`${m.what} -- "${m.expect}" never printed`);
+      console.log(`HOLE  ${m.what}\n      the named check never printed`);
+    } else if (m.expectGreen) {
+      if (verdict === 'PASS') {
+        tolerated++;
+        console.log(`TOLERATED  ${m.what}\n      stayed green, as it should`);
+      } else {
+        holes.push(`${m.what} -- went red on a neutral rewrite, so it is pinned to the code`);
+        console.log(`HOLE  ${m.what}\n      went red on a neutral rewrite`);
+      }
+    } else if (verdict === 'FAIL') {
+      caught++;
+      console.log(`RED   ${m.what}\n      "${m.expect}" failed as it should`);
+    } else {
+      holes.push(`${m.what} -- "${m.expect}" stayed green`);
+      console.log(`HOLE  ${m.what}\n      "${m.expect}" stayed green`);
+    }
+  } finally {
+    if (applied) fs.writeFileSync(target, original, 'utf8');
+    const now = hash(target);
+    if (now !== before[key]) {
+      console.log(`\nRESTORE FAILED for ${path.basename(target)}`);
+      process.exit(1);
+    }
+  }
+}
+
+console.log(`\n${caught}/${expected} mutations caught by the check they were written for`);
+console.log(`${tolerated}/${MUTATIONS.length - expected} neutral rewrites tolerated (not re-pinned)`);
+if (holes.length) {
+  console.log('\nHoles:');
+  for (const h of holes) console.log(`  - ${h}`);
+  process.exit(1);
+}
+process.exit(0);

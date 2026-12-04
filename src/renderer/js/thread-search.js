@@ -430,18 +430,34 @@ async function step(direction) {
  * A hit that is not on screen is brought into the window first: a hit only
  * Beeper knows about has to be fetched, and a hit the store holds but the
  * thread has not drawn has to be paged in.
+ *
+ * A hit that still cannot be drawn is said so rather than hidden. The old
+ * behaviour was to scroll to the newest message when the row was not there,
+ * so a match further back than the app had loaded looked like the search had
+ * gone to the bottom of the conversation instead of to the match.
  */
 async function goTo(index) {
   const hit = hits[index];
   if (!hit) return;
   if (counter()) counter().textContent = `${index + 1} of ${hits.length}`;
+  if (note()) note().textContent = '';
 
-  const node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);
+  let node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);
   if (!node && hit.source === 'remote') {
     await fetchRemoteHit(hit);
+    node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);
   } else if (!node) {
     await deps.loadHistoryUntil(hit.ts);
     deps.renderAll();
+    node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);
+  }
+
+  if (!node) {
+    // The reader is left where they are. Moving them somewhere else would be
+    // answering a question nobody asked.
+    if (note()) note().textContent = 'This match is further back than this chat has loaded.';
+    markCurrent(index);
+    return;
   }
 
   deps.scrollToMessage(hit.id);

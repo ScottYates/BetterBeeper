@@ -29,13 +29,14 @@ Thumbs.db
 
 # Generated from index.html by check:historyrender, check:sidebar,
 # check:threadopen, check:paste, check:notificationclick,
-# check:threadsearch and check:composeredit on every run
+# check:threadsearch, check:scrollanchor and check:composeredit on every run
 /tools/.history-render-harness.html
 /tools/.sidebar-check-harness.html
 /tools/.thread-open-harness.html
 /tools/.paste-harness.html
 /tools/.notification-click-harness.html
 /tools/.thread-search-harness.html
+/tools/.scroll-anchor-harness.html
 /tools/.composer-edit-harness.html
 
 # Copied in by tools/download-shot.js to render a real video; not part of the repo

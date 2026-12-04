@@ -90,6 +90,21 @@ let atBottom = true;
 // Timestamp until which scroll events are treated as our own re-pinning rather
 // than the user's. See the scroll handler in initThread().
 let settleUntil = 0;
+// The reader's place, remembered across redraws: the message at the top of
+// the viewport and its offset from the top of the list. See
+// captureViewportAnchor().
+//
+// It is read from the screen again whenever the reader moves, and kept
+// exactly as it is across redraws. Reading it back after every redraw does
+// not hold a reader still: the browser snaps a scroll position to whole
+// device pixels, so putting a row back lands a fraction of a pixel short of
+// where it was asked to go, and the next redraw starts from there. Sixty
+// redraws of a deep search measured a drift of 4.6px that way - one twelfth
+// of a pixel at a time.
+let viewportAnchor = null;
+// The scroll position the app itself last set. A scroll event that lands
+// there is the app's own move, not the reader moving.
+let appScrollTop = null;
 // "chatID/messageID" -> when marking it read last failed. Retried after a
 // while, because the bridge may recover, but not on every single re-render.
 const failedMarks = new Map();
@@ -370,6 +385,13 @@ export function initThread() {
     atBottom =
       messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 120;
     maybeLoadOlder();
+    // A scroll the app did not cause is the reader moving, so their place is
+    // read from the screen again. The app's own moves keep the place they were
+    // given, which is what stops a redraw creeping by a fraction of a pixel
+    // every time.
+    if (appScrollTop === null || Math.abs(messageList.scrollTop - appScrollTop) > 0.5) {
+      viewportAnchor = captureViewportAnchor();
+    }
   });
 
   // Real input ends the settle window immediately, so the guard can never
@@ -419,6 +441,9 @@ export async function openChat(chatID, { focusMessageID: focusId } = {}) {
   // survives chat switches, so without this a chat opened after scrolling up
   // in another one would inherit that false and never scroll.
   atBottom = true;
+  // The remembered place belongs to the conversation it was read in.
+  viewportAnchor = null;
+  appScrollTop = null;
 
   state.activeChatID = chatID;
   state.view = 'chat';
@@ -528,6 +553,42 @@ export async function openChat(chatID, { focusMessageID: focusId } = {}) {
   bus.emit('chat:activated', chatID);
 }
 
+/**
+ * Bring the open chat up to date without moving the reader.
+ *
+ * A socket that reconnected may have missed messages, so the store is read
+ * again - but a reconnect is not the user asking to see the newest message,
+ * and this is deliberately not openChat(). Opening a chat means "show me its
+ * newest message", which is what threw a reader back to the bottom of a
+ * conversation every time the socket came back up.
+ *
+ * So nothing here clears the thread, resets `hasMore`, pins the viewport or
+ * takes the caret: the pages the reader scrolled back through stay on screen,
+ * the composer keeps the cursor, and only a redraw that changes what is
+ * drawn happens at all.
+ */
+export async function refreshActiveChat() {
+  const chatID = state.activeChatID;
+  if (!chatID) return;
+
+  const page = await call(() => api.history.open(chatID), {
+    context: 'history',
+    fallback: null,
+  });
+  // The reader may have moved to another chat while this was in flight.
+  if (!page || state.activeChatID !== chatID) return;
+
+  // The opening page says whether there is anything older than itself, which
+  // is a narrower question than "is there anything older than the window on
+  // screen". The window is only ever widened here.
+  hasMore = hasMore || Boolean(page.hasMore);
+  upsertMessages(chatID, page.messages || []);
+
+  // Redraws only if the signature changed, and keeps the reader's place
+  // because it anchors on the message at the top of the viewport.
+  onMessageUpserted();
+}
+
 export function closeThread() {
   $('#thread').hidden = true;
   $('#thread-empty').hidden = false;
@@ -536,6 +597,8 @@ export function closeThread() {
   currentChat = null;
   renderedNodes.clear();
   lastThreadSignature = null;
+  viewportAnchor = null;
+  appScrollTop = null;
   clear($('#message-list'));
   renderChats();
 }
@@ -1095,6 +1158,10 @@ export function markReadOnReturn() {
 function renderAll() {
   const listEl = $('#message-list');
   const stick = atBottom;
+  // A redraw replaces every row, so the reader's place has to be remembered
+  // before it and put back after it. Someone reading further up is not
+  // asking to be moved.
+  const anchor = stick ? null : currentViewportAnchor();
   clear(listEl);
   renderedNodes.clear();
 
@@ -1132,6 +1199,7 @@ function renderAll() {
     applyThreadSearchHighlights();
 
     if (stick) scrollToBottom();
+    else restoreViewportAnchor(anchor);
   }
   // The thread has just been drawn, so the signature says what is on
   // screen. Leaving it stale made the next event that changed nothing
@@ -1274,9 +1342,21 @@ function onMessageUpserted() {
 
   const listEl = $('#message-list');
   const stick = atBottom;
+  // The reader's place is kept across the rebuild below. A message that
+  // arrives while somebody is reading further up must not move them, and the
+  // rebuild changes the height of everything above the viewport whenever the
+  // scroll-up hint appears or goes.
+  const anchor = stick ? null : currentViewportAnchor();
   const rebuilt = [];
   // One claim per attachment per pass; see the note above imageCache.
   resetImageClaims();
+
+  // The same hint renderAll draws. It used to be missing here, so the hint
+  // vanished the first time a page was loaded and the content above the
+  // reader shifted under them every time the thread redrew.
+  if (hasMore) {
+    rebuilt.push(el('div', { class: 'search-loading', text: 'Scroll up for earlier messages' }));
+  }
 
   let previous = null;
   for (const message of messages) {
@@ -1297,7 +1377,7 @@ function onMessageUpserted() {
   }
   // Every message here was deleted on this device. Say so, so an empty thread
   // reads as a choice rather than as a chat that failed to load.
-  if (!rebuilt.length) {
+  if (!messages.length) {
     listEl.append(el('div', { class: 'empty-note', text: 'No messages here yet.' }));
   }
 
@@ -1308,6 +1388,7 @@ function onMessageUpserted() {
   applyThreadSearchHighlights();
 
   if (stick) scrollToBottom();
+  else restoreViewportAnchor(anchor);
   if (window.document.hasFocus() && window.document.visibilityState === 'visible') markRead();
 }
 
@@ -2186,8 +2267,6 @@ async function loadOlder() {
   if (!oldest) return;
 
   loadingOlder = true;
-  const listEl = $('#message-list');
-  const previousHeight = listEl.scrollHeight;
 
   // Read from disk. No cursor round trip, so scrolling back stays instant
   // however far back it goes, and works with Beeper switched off.
@@ -2201,9 +2280,13 @@ async function loadOlder() {
   hasMore = Boolean(page.hasMore);
   upsertMessages(chatID, page.messages);
 
+  // The redraw below keeps the reader where they are: it anchors on the
+  // message at the top of the viewport, not on a pixel offset, so the
+  // scroll-up hint appearing or going cannot shift the conversation under
+  // them. The old arithmetic here - scrollHeight minus the height it had
+  // before - assumed the reader was at the very top, and lost the hint's
+  // height into the bargain.
   onMessageUpserted();
-  // Keep the viewport anchored to the message the user was looking at.
-  listEl.scrollTop = listEl.scrollHeight - previousHeight;
 }
 
 /**
@@ -2214,11 +2297,19 @@ async function loadOlder() {
  * preserved across these pages, because the user asked to be put on the
  * message rather than left where they were.
  *
- * The cap is a guard, not a policy: a chat with a very old hit needs more
- * pages than one with a recent hit, and a loop that never ends is worse than
- * a hit that is not reached.
+ * The cap is a guard against a loop that never ends, not a policy about how
+ * far back a search may reach. It used to be twenty pages - a thousand
+ * messages - and a hit older than that was never drawn, so every step
+ * through those hits fell back to scrolling to the newest message instead.
+ * The store itself says when there is nothing older, and that is the real
+ * end; the cap is only there for a store that keeps answering "yes, more".
+ *
+ * Returns true when the window reached the timestamp. The caller does not
+ * trust it: it looks for the row itself, because the row is what has to be on
+ * screen, and a hit that is still not drawn is said so rather than scrolled
+ * to.
  */
-export async function loadHistoryUntil(targetTs, maxPages = 20) {
+export async function loadHistoryUntil(targetTs, maxPages = 400) {
   const chatID = state.activeChatID;
   if (!chatID) return false;
 
@@ -2252,6 +2343,9 @@ function millisOf(value) {
 function scrollToBottom() {
   const listEl = $('#message-list');
   atBottom = true;
+  // There is no reader's place to keep at the bottom; the next one is read
+  // from the screen when they move.
+  viewportAnchor = null;
   // Images, avatars and fonts decode after this frame and grow the list, and
   // Chrome's scroll anchoring shifts scrollTop to compensate. Hold the settle
   // window open long enough to outlast that; real input closes it at once.
@@ -2262,6 +2356,7 @@ function scrollToBottom() {
   };
 
   pin();
+  appScrollTop = listEl.scrollTop;
 
   // Re-pin until the content height stops moving.
   let quiet = 0;
@@ -2289,18 +2384,108 @@ function scrollToBottom() {
   }
 }
 
+/**
+ * The message the reader is looking at, and where it sits in the viewport.
+ *
+ * A pixel offset is not enough to remember a reader's place. A redraw can
+ * change the height of everything above the viewport - the scroll-up hint
+ * appearing or going, an image that has not decoded yet - and the same offset
+ * then shows a different message. The message is what the reader is actually
+ * looking at, so the message is what is remembered.
+ *
+ * Returns null when there is nothing to anchor to, which is the case for an
+ * empty thread.
+ */
+function captureViewportAnchor() {
+  const listEl = $('#message-list');
+  if (!listEl) return null;
+  const top = listEl.getBoundingClientRect().top;
+  for (const node of listEl.querySelectorAll('[data-message-id]')) {
+    const box = node.getBoundingClientRect();
+    if (box.bottom > top + 1) {
+      return { id: node.dataset.messageId, offset: box.top - top };
+    }
+  }
+  return null;
+}
+
+/**
+ * The reader's place: the remembered one, or the screen's when there is none.
+ *
+ * This is what a redraw asks for. The remembered place is what the reader was
+ * last left at, so a redraw puts them back there rather than wherever the
+ * last redraw happened to leave them.
+ */
+function currentViewportAnchor() {
+  if (!viewportAnchor) viewportAnchor = captureViewportAnchor();
+  return viewportAnchor;
+}
+
+/**
+ * Put the remembered message back where it was.
+ *
+ * The message may have gone - it was deleted on this device, or the redraw
+ * dropped it - and then there is nothing to anchor to and the reader is left
+ * where the redraw put them. That is the honest answer: this restores a place
+ * it can see, and never invents one.
+ *
+ * The place stays remembered as it was asked for, not as the browser managed
+ * to put it. That is the whole difference between a reader who is still and a
+ * reader who slides a twelfth of a pixel with every redraw.
+ *
+ * The settle window is closed and `atBottom` is measured again, because this
+ * is the app moving the viewport on purpose. Leaving the window open would
+ * swallow the scroll event this causes, `atBottom` would stay true for a
+ * reader who is nowhere near the bottom, and the next redraw would pin them
+ * there.
+ */
+function restoreViewportAnchor(anchor) {
+  if (!anchor) return;
+  const listEl = $('#message-list');
+  if (!listEl) return;
+  const node = listEl.querySelector(`[data-message-id="${CSS.escape(anchor.id)}"]`);
+  if (node) {
+    const top = listEl.getBoundingClientRect().top;
+    listEl.scrollTop += (node.getBoundingClientRect().top - top) - anchor.offset;
+    viewportAnchor = anchor;
+  } else {
+    // The remembered message is gone, so there is nothing to put back. The
+    // reader is left where the redraw put them, and that becomes the place
+    // remembered from here.
+    viewportAnchor = captureViewportAnchor();
+  }
+  appScrollTop = listEl.scrollTop;
+  settleUntil = 0;
+  atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
+}
+
+/**
+ * Scroll to a message, if it is drawn.
+ *
+ * A message that is not on screen is not a reason to go anywhere else. The
+ * old fallback scrolled to the newest message instead, so a search hit the
+ * app could not reach threw the reader to the bottom of the conversation -
+ * and so did every step through hits further back than the app had loaded.
+ */
 function scrollToMessage(messageID) {
   requestAnimationFrame(() => {
     const node = document.querySelector(`[data-message-id="${CSS.escape(messageID)}"]`);
-    if (node) {
-      node.scrollIntoView({ block: 'center' });
-      node.animate(
-        [{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }],
-        { duration: 1200 },
-      );
-    } else {
-      scrollToBottom();
+    if (!node) return;
+    node.scrollIntoView({ block: 'center' });
+    // The same rule as the anchor above: this moved the viewport on purpose,
+    // so the scroll event it causes has to be read rather than swallowed, and
+    // where it put the reader is the place remembered from here.
+    const listEl = $('#message-list');
+    if (listEl) {
+      viewportAnchor = captureViewportAnchor();
+      appScrollTop = listEl.scrollTop;
+      settleUntil = 0;
+      atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
     }
+    node.animate(
+      [{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }],
+      { duration: 1200 },
+    );
   });
 }
 

@@ -307,6 +307,8 @@ npm run check:layout    # message bubbles use the full width of the chat pane
 npm run check:composer  # the composer placeholder names one person and stays one line
 npm run check:paste     # a pasted or dropped file becomes an attachment; a text paste is not swallowed
 npm run check:threadopen # opening a chat keeps what the window already had, and focuses the composer
+npm run check:scrollanchor # a reader scrolled up keeps their place through redraws, reconnects and search (new)
+npm run check:scrollanchorredproof # each of those rules is load-bearing: break one in the source and its case goes red
 npm run check:notificationclick # a notification click opens that chat and puts the cursor in it
 npm run check:imagecopy # which image URLs may be copied, and how they map back to bytes
 npm run check:api       # the preload surface, the IPC handlers and the renderer agree
@@ -663,6 +665,35 @@ Each of these caused a real bug here.
 - **A rebuild that looks identical is not free.** It is easy to assume re-rendering the same
   rows is harmless. Measured on this app, ten updates that changed nothing on screen produced
   220 DOM mutations, and the same ten produce none now.
+
+- **A socket reconnecting is not the user asking to see the newest message.** The live event
+  socket reconnects on its own, and the handler used to re-open the open chat to catch up on
+  what it had missed - which pins the view to the newest message and takes the caret with it.
+  A reader halfway up a long conversation was thrown to the bottom every time. The chat is
+  now re-read in place, and `openChat` keeps its own meaning: show me its newest message.
+- **"I could not put you where you asked" is never answered with "here is the newest
+  message".** A search hit further back than the thread had drawn used to fall back to
+  scrolling to the bottom, so stepping through hits looked like the search had gone to the
+  newest message instead of to the match. The search now pages back until the hit is drawn,
+  and a hit that still cannot be drawn is said so in the search note and leaves the reader
+  where they were.
+- **A reader's place is a message and its offset, remembered - not read back from the
+  screen.** A redraw changes the height of everything above the viewport (the scroll-up hint
+  appearing or going, an image that has not decoded yet), so a pixel offset alone shows a
+  different message afterwards. The anchor is the message at the top of the viewport and
+  where it sits, and it is kept across redraws: the browser snaps scroll positions, so
+  putting a row back lands a fraction of a pixel short, and re-reading the screen let that
+  error accumulate - measured at 4.6px over the sixty redraws of a deep search, one twelfth
+  of a pixel at a time. `check:scrollanchor` measures a named row's offset before and after,
+  because "the scroll position did not change" and "the reader is looking at the same
+  message" are different claims, and only the second one matters.
+- **A jump to a hit has to close the window `scrollToBottom` leaves open.** For 1.5s after a
+  chat opens, the thread re-pins the view to the newest message on every frame while images
+  decode, and treats the scroll events that causes as its own. A jump to a search hit inside
+  that window closes it, or the next frame puts the reader back at the newest message.
+  `check:scrollanchor` pumps those frames by hand instead of waiting in milliseconds: a window
+  that is never shown draws them slowly - about one a second, and none at all with 3000 rows
+  drawn - so a case that waits on the clock cannot see the re-pin at all.
 
 - **A GIF in an `<img>` cannot be paused.** There is no way to stop a native animated GIF,
   and drawing one onto a canvas always gives frame 0, so the current frame cannot be

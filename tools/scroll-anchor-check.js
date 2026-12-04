@@ -1,0 +1,511 @@
+/**
+ * check:scrollanchor - the reader's place in a conversation is theirs.
+ *
+ * Three things used to take the viewport away from somebody who was reading
+ * further up, and all three are the same mistake: "I could not put you where
+ * you asked" was answered with "here is the newest message".
+ *
+ *   1. The live socket reconnecting re-opened the chat, which pins the view
+ *      to the newest message and takes the caret with it.
+ *   2. Paging back restored the scroll position with arithmetic that assumed
+ *      the reader was at the very top, and the scroll-up hint was drawn by
+ *      one render path and not the other - so the conversation shifted under
+ *      them every time a page landed.
+ *   3. Scrolling to a message that was not drawn fell back to the bottom, so
+ *      a search hit further back than the app had loaded looked like the
+ *      search had gone to the newest message instead of to the match.
+ *
+ * The rules are measured, not reasoned about: a named row's offset in the
+ * viewport is read before and after, because "the scroll position did not
+ * change" and "the reader is looking at the same message" are different
+ * claims and only the second one matters.
+ *
+ * One case takes the frames away from the clock. A jump to a search hit has
+ * to land while the chat is still settling after it opens, and the re-pin
+ * that would undo it only runs on a frame - and a window that is never shown
+ * draws frames slowly, so that case pumps them by hand and says so if the
+ * re-pin was not running when the jump landed.
+ *
+ * The wiring in main.js cannot be loaded here - it boots the app - so it is
+ * read out of the source, the same way check:chatfilter does it.
+ *
+ * Run with `npm run check:scrollanchor`.
+ */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const harnessGuard = require('./harness-guard');
+
+const ROOT = path.join(__dirname, '..');
+const js = (name) => pathToFileURL(path.join(ROOT, 'src', 'renderer', 'js', name)).href;
+const INDEX_HTML = path.join(ROOT, 'src', 'renderer', 'index.html');
+const MAIN_JS = path.join(ROOT, 'src', 'renderer', 'js', 'main.js');
+const HARNESS = path.join(__dirname, '.scroll-anchor-harness.html');
+
+/** Real markup, real stylesheet, no app scripts. */
+function buildHarness() {
+  const html = fs.readFileSync(INDEX_HTML, 'utf8');
+  const stripped = html
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/href="styles\.css"/g, 'href="../src/renderer/styles.css"')
+    .replace(/(href|src)="\.\//g, '$1="../src/renderer/');
+  fs.writeFileSync(HARNESS, stripped);
+}
+
+/** The reconnect handler in main.js, as source text. */
+function reconnectHandler() {
+  const src = fs.readFileSync(MAIN_JS, 'utf8');
+  const start = src.indexOf('on.eventsReady(');
+  const end = start < 0 ? -1 : src.indexOf('on.eventsFrame(', start);
+  return {
+    src,
+    handler: start >= 0 && end > start ? src.slice(start, end) : '',
+  };
+}
+
+async function main() {
+  const { app, BrowserWindow } = require('electron');
+  app.setPath('userData', path.join(os.tmpdir(), 'bb-scroll-anchor-profile'));
+  buildHarness();
+
+  const harness = String.raw`
+  (async () => {
+    const cases = [];
+    const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+    const add = (name, ok, detail) => cases.push([name, ok === true, ok === true ? '' : String(detail || '')]);
+    const waitFor = async (fn, ms = 10000) => {
+      const end = Date.now() + ms;
+      for (;;) {
+        if (fn()) return true;
+        if (Date.now() >= end) return false;
+        await settle(40);
+      }
+    };
+
+    try {
+      const S = await import(${JSON.stringify(js('state.js'))});
+      const T = await import(${JSON.stringify(js('thread.js'))});
+      const TS = await import(${JSON.stringify(js('thread-search.js'))});
+      const envelope = (data) => ({ ok: true, data });
+      const mk = (n, chatID = 'c1') => ({
+        id: 'm' + n, chatID, timestamp: 1000 + n, text: 'message ' + n,
+        senderID: 's', senderName: 'Someone', type: 'TEXT', attachments: [],
+      });
+
+      // A deep store: the drawn window is the 20 newest of 3000, so a search
+      // hit can sit far behind it.
+      const TOTAL = 3000;
+      const all = [];
+      for (let i = 0; i < TOTAL; i += 1) {
+        all.push({ ...mk(i), text: 'message ' + i + (i % 500 === 0 ? ' batt' : '') });
+      }
+      const opening = all.slice(-20);
+      // A small chat for the case that has to land inside the settle window:
+      // every message is drawn, so a jump needs no paging, and the list stays
+      // small. Its ids are its own so nothing here can be confused with c1.
+      const small = [];
+      for (let i = 0; i < 40; i += 1) small.push({ ...mk(i, 'c4'), id: 's' + i });
+
+      // What the store says when a chat is read. Mutable, because a reconnect
+      // brings a message the window missed, and because the store can learn
+      // that there is more history behind what the reader has.
+      const openPages = {
+        c1: { messages: opening, complete: false, hasMore: true },
+        c2: { messages: [mk(1, 'c2')], complete: false, hasMore: true },
+        c3: { messages: opening.map((m) => ({ ...m, chatID: 'c3' })), complete: false, hasMore: true },
+        c4: { messages: small, complete: true, hasMore: false },
+      };
+      let searchImpl = (chatID, query) => all
+        .filter((m) => m.text.includes(query))
+        .map((m) => ({ chatID, id: m.id, text: m.text, ts: m.timestamp }));
+      let pageCalls = 0;
+
+      window.beeper = {
+        on: () => {},
+        assets: { resolve: async () => envelope({ url: null }) },
+        images: {},
+        shell: { openExternal: async () => envelope(true) },
+        chats: {
+          list: async () => envelope([]),
+          get: async (chatID) => envelope({ id: chatID, title: 'A chat' }),
+          markRead: async () => envelope(true),
+        },
+        messages: {
+          list: async () => envelope({ items: [], hasMore: false }),
+          search: async () => envelope({ items: [] }),
+          get: async (chatID, messageID) => envelope({ ...mk(0, chatID), id: messageID }),
+        },
+        settings: { get: async () => envelope({}), set: async () => envelope({}) },
+        events: { subscribe: async () => envelope({ subscribed: 0 }) },
+        history: {
+          open: async (chatID) => envelope(openPages[chatID] || { messages: [], complete: false, hasMore: false }),
+          page: async (chatID) => {
+            pageCalls += 1;
+            if (chatID === 'c2') return envelope({ messages: [], hasMore: false, complete: true });
+            const oldest = S.state.messages.get(chatID)?.[0];
+            const at = all.findIndex((m) => m.id === oldest?.id);
+            if (at <= 0) return envelope({ messages: [], hasMore: false, complete: true });
+            const start = Math.max(0, at - 50);
+            return envelope({
+              messages: all.slice(start, at).map((m) => ({ ...m, chatID })),
+              hasMore: start > 0,
+              complete: false,
+            });
+          },
+          upsert: async () => envelope({ written: 1 }),
+          search: async () => envelope([]),
+          searchInChat: async (chatID, query) => envelope(searchImpl(chatID, query)),
+          status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),
+          refresh: async () => envelope({ queued: true }),
+          jobs: async () => envelope({ jobs: [] }),
+        },
+      };
+
+      // The app shell starts hidden and nothing lays out, so a list with no
+      // height cannot scroll and every measurement would be zero.
+      document.getElementById('app').hidden = false;
+      for (const id of ['c1', 'c2', 'c3', 'c4']) {
+        S.state.chats.set(id, {
+          id, title: 'Chat ' + id, type: 'single',
+          participants: { items: [{ isSelf: true }, { isSelf: false }] },
+        });
+      }
+
+      T.initThread();
+      await T.openChat('c1');
+      await settle(1800); // the settle window after scrollToBottom
+
+      const listEl = document.getElementById('message-list');
+      const noteEl = document.getElementById('thread-search-note');
+      const field = document.getElementById('thread-search-input');
+      const offsetOf = (id) => {
+        const node = listEl.querySelector('[data-message-id="' + id + '"]');
+        if (!node) return null;
+        return node.getBoundingClientRect().top - listEl.getBoundingClientRect().top;
+      };
+      // A row can only be put back to within half a device pixel: the browser
+      // snaps scroll positions. So the rule is "within a pixel", which is far
+      // tighter than the drift that breaks it - a redraw that reads the
+      // screen again instead of remembering the place measured a twelfth of a
+      // pixel per redraw, and 4.6px over the sixty redraws of a deep search.
+      const samePlace = (before, after) =>
+        before !== null && after !== null && Math.abs(after - before) <= 1;
+      const fmt = (value) => (value === null ? 'gone' : value.toFixed(2) + 'px');
+      // The row the reader is actually looking at: the first one whose bottom
+      // is still below the top of the viewport.
+      const firstVisible = () => {
+        const top = listEl.getBoundingClientRect().top;
+        for (const node of listEl.querySelectorAll('[data-message-id]')) {
+          if (node.getBoundingClientRect().bottom > top + 1) return node.dataset.messageId;
+        }
+        return null;
+      };
+      const scrollTop = () => Math.round(listEl.scrollTop);
+      const atBottomNow = () => listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
+      const hint = () => listEl.querySelector('.search-loading');
+      const currentHitRow = () => {
+        const mark = listEl.querySelector('mark.ts-hit.is-current');
+        return mark ? mark.closest('[data-message-id]') : null;
+      };
+      const onScreen = (node) => {
+        if (!node) return false;
+        const box = node.getBoundingClientRect();
+        const pane = listEl.getBoundingClientRect();
+        return box.bottom > pane.top && box.top < pane.bottom;
+      };
+
+      add('the chat opens at its newest message', atBottomNow(), 'scrollTop ' + scrollTop());
+
+      // --- paging back keeps the reader's message where it was --------------
+      // Not the very top: the old arithmetic cancelled out there, because the
+      // row under the hint is the one the hint's own height displaces. A
+      // reader who has scrolled up a little is the case that moved.
+      listEl.scrollTop = 120;
+      listEl.dispatchEvent(new Event('scroll'));
+      const pageRow = firstVisible();
+      const before = offsetOf(pageRow);
+      await settle(900);
+      const after = offsetOf(pageRow);
+      add('paging back keeps the message the reader was on in the same place',
+        pageRow !== null && samePlace(before, after),
+        'the row ' + pageRow + ' moved from ' + fmt(before) + ' to ' + fmt(after));
+
+      add('the scroll-up hint is still there after a page loads',
+        Boolean(hint()),
+        'the hint went, so the content above the reader shifted');
+
+      add('paging back does not put the reader at the newest message',
+        !atBottomNow(),
+        'scrollTop ' + scrollTop() + ' of ' + Math.round(listEl.scrollHeight));
+
+      // --- a reconnect does not move the reader ------------------------------
+      listEl.scrollTop = Math.round(listEl.scrollHeight / 2);
+      listEl.dispatchEvent(new Event('scroll'));
+      await settle(400);
+      const midRow = firstVisible();
+      const midOffset = offsetOf(midRow);
+      const midTop = scrollTop();
+      // The socket came back up, and the store has a message this window
+      // missed while it was down.
+      openPages.c1 = {
+        messages: [...opening, { ...mk(9000), id: 'missed-1', text: 'a message that arrived while the socket was down' }],
+        complete: false,
+        hasMore: true,
+      };
+      await T.refreshActiveChat();
+      await settle(700);
+      add('a reconnect leaves the reader where they were',
+        samePlace(offsetOf(midRow), midOffset) && scrollTop() === midTop && !atBottomNow(),
+        'the row ' + midRow + ' moved from ' + fmt(midOffset) + ' to ' + fmt(offsetOf(midRow)) + ', scrollTop ' + midTop + ' -> ' + scrollTop());
+
+      // --- a reconnect does not take the caret -------------------------------
+      TS.openThreadSearch();
+      field.focus();
+      const focusedBefore = document.activeElement === field;
+      await T.refreshActiveChat();
+      await settle(500);
+      add('a reconnect does not take the caret',
+        focusedBefore && document.activeElement === field,
+        'focus was on ' + (document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : 'nothing'));
+
+      // --- a message arriving while scrolled up ------------------------------
+      const liveRow = firstVisible();
+      const liveOffset = offsetOf(liveRow);
+      S.upsertMessage('c1', { ...mk(9100), id: 'live-1', text: 'a message that just arrived' });
+      S.bus.emit('messages:changed', { chatID: 'c1' });
+      await settle(500);
+      add('a message arriving while scrolled up leaves the reader where they were',
+        samePlace(offsetOf(liveRow), liveOffset) && !atBottomNow(),
+        'the row ' + liveRow + ' moved from ' + fmt(liveOffset) + ' to ' + fmt(offsetOf(liveRow)));
+
+      // --- the search reaches a hit far behind the drawn window --------------
+      field.value = 'batt';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      const landed = await waitFor(() => {
+        const row = currentHitRow();
+        return Boolean(row) && row.dataset.messageId === 'm0' && onScreen(row);
+      });
+      add('the search lands on the first hit even when it is far behind the window',
+        landed && TS.threadSearchState().index === 0,
+        'index ' + TS.threadSearchState().index + ', pages asked ' + pageCalls);
+
+      const expected = ['m500', 'm1000', 'm1500'];
+      const reached = [];
+      for (let i = 0; i < expected.length; i += 1) {
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await waitFor(() => {
+          const row = currentHitRow();
+          return Boolean(row) && row.dataset.messageId === expected[i] && onScreen(row);
+        }, 8000);
+        const row = currentHitRow();
+        reached.push({
+          want: expected[i],
+          got: row ? row.dataset.messageId : null,
+          index: TS.threadSearchState().index,
+          onScreen: onScreen(row),
+        });
+      }
+      add('Enter steps to the next hit and puts it on screen',
+        reached.every((r, i) => r.got === expected[i] && r.index === i + 1 && r.onScreen),
+        JSON.stringify(reached));
+
+      add('stepping never drops the reader at the newest message',
+        !atBottomNow(),
+        'scrollTop ' + scrollTop() + ' of ' + Math.round(listEl.scrollHeight));
+
+      // --- a hit the store does not hold -------------------------------------
+      // The search pages back to the beginning of the conversation and still
+      // cannot draw it, so the list grows above the reader and the answer is
+      // a sentence rather than a move.
+      await T.openChat('c3');
+      await settle(1800);
+      // The reader has to be genuinely scrolled up. The middle of a window of
+      // twenty messages is not: it is still inside the distance the thread
+      // treats as "at the bottom", and a redraw then pins the view on purpose.
+      listEl.scrollTop = 150;
+      listEl.dispatchEvent(new Event('scroll'));
+      await settle(900); // a page lands, and the reader is well clear of the bottom
+      const ghostRow = firstVisible();
+      const ghostOffset = offsetOf(ghostRow);
+      const ghostAway = !atBottomNow();
+      searchImpl = () => [{ chatID: 'c3', id: 'ghost', text: 'batt in a message this app has never seen', ts: 1 }];
+      TS.openThreadSearch();
+      field.value = 'batt';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      const said = await waitFor(() => /further back/.test(noteEl.textContent || ''));
+      add('a hit that cannot be reached says so rather than moving the reader',
+        ghostAway && said && samePlace(offsetOf(ghostRow), ghostOffset) && !atBottomNow(),
+        'scrolled up to begin with ' + ghostAway + ', note ' + JSON.stringify(noteEl.textContent || '') + ', the row ' + ghostRow + ' moved from ' + fmt(ghostOffset) + ' to ' + fmt(offsetOf(ghostRow)));
+
+      // --- a reconnect that brings earlier history back ----------------------
+      // The reader is at the beginning of what the store held, so there is no
+      // hint. The socket comes back and the store now knows there is more
+      // behind it: the hint reappears above the reader, and that must not
+      // shift the conversation under them.
+      listEl.scrollTop = Math.round(listEl.scrollHeight / 2);
+      listEl.dispatchEvent(new Event('scroll'));
+      await settle(400);
+      const backRow = firstVisible();
+      const backOffset = offsetOf(backRow);
+      const hintWasGone = !hint();
+      openPages.c3 = {
+        messages: [...opening.map((m) => ({ ...m, chatID: 'c3' })), { ...mk(9300, 'c3'), id: 'missed-3', text: 'a message that arrived while the socket was down' }],
+        complete: false,
+        hasMore: true,
+      };
+      await T.refreshActiveChat();
+      await settle(600);
+      add('a reconnect that brings earlier history back leaves the reader where they were',
+        hintWasGone && Boolean(hint()) && samePlace(offsetOf(backRow), backOffset) && !atBottomNow(),
+        'hint gone first ' + hintWasGone + ', hint back ' + Boolean(hint()) + ', the row ' + backRow + ' moved from ' + fmt(backOffset) + ' to ' + fmt(offsetOf(backRow)));
+
+      // --- a jump to a hit while the chat is still settling ------------------
+      // scrollToBottom leaves a window in which the thread ignores scroll
+      // events it did not cause. A jump to a hit inside that window is the
+      // app moving the viewport on purpose, and a message arriving
+      // afterwards must not find the thread still believing it is at the
+      // bottom.
+      searchImpl = () => [{ chatID: 'c1', id: 'm1500', text: 'batt in the middle of the conversation', ts: 2500 }];
+      await T.openChat('c1');
+      TS.openThreadSearch();
+      field.value = 'batt';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      const jumped = await waitFor(() => {
+        const row = currentHitRow();
+        return Boolean(row) && row.dataset.messageId === 'm1500' && onScreen(row) && !atBottomNow();
+      }, 3000);
+      S.upsertMessage('c1', { ...mk(9400), id: 'live-2', text: 'a message that arrived right after the jump' });
+      S.bus.emit('messages:changed', { chatID: 'c1' });
+      await settle(500);
+      const still = currentHitRow();
+      add('a message arriving right after a jump to a hit keeps the reader on the hit',
+        jumped && Boolean(still) && still.dataset.messageId === 'm1500' && onScreen(still) && !atBottomNow(),
+        'jumped ' + jumped + ', on the hit ' + (still ? still.dataset.messageId : 'nothing') + ', at the bottom ' + atBottomNow());
+
+      // --- a jump while the chat is still settling and the list is growing ----
+      // scrollToBottom re-pins to the bottom on every frame while the list is
+      // still growing - images decoding do exactly that. A jump to a hit
+      // inside that window has to stop the re-pin, or the next frame puts the
+      // reader back at the newest message.
+      //
+      // Frames are taken away from the clock here. The re-pin only runs on a
+      // frame, and a window that is never shown draws them slowly - measured:
+      // about one a second while the app's own loops run, and none at all in
+      // a second with 3000 rows drawn - so a case that waits in milliseconds
+      // cannot tell a jump that held from a jump that was undone and then
+      // left alone. Pumping them by hand puts the jump, and the frames that
+      // follow it, inside the 1.5s window. The case also says so if the
+      // re-pin was not running when the jump landed, so it cannot quietly
+      // stop proving anything.
+      searchImpl = (chatID, query) => small
+        .filter((m) => m.text.includes(query))
+        .map((m) => ({ chatID, id: m.id, text: m.text, ts: m.timestamp }));
+      const realFrames = window.requestAnimationFrame;
+      const queued = [];
+      window.requestAnimationFrame = (cb) => { queued.push(cb); return queued.length; };
+      const pump = (n) => {
+        for (let i = 0; i < n; i += 1) {
+          const batch = queued.splice(0, queued.length);
+          for (const cb of batch) cb(performance.now());
+        }
+      };
+      // The list grows by a spacer before every frame, the way decoding
+      // images make it grow: that is what keeps the re-pin loop running. A
+      // plain div is not enough - the list is a flex column, so an empty one
+      // shrinks to nothing and only its gap is left.
+      const pumpGrowing = (n) => {
+        for (let i = 0; i < n; i += 1) {
+          const spacer = document.createElement('div');
+          spacer.style.cssText = 'flex: 0 0 40px; height: 40px;';
+          listEl.append(spacer);
+          pump(1);
+        }
+      };
+      const pinnedNow = () => scrollTop() >= Math.round(listEl.scrollHeight - listEl.clientHeight) - 1;
+
+      let repinLive = false;
+      let answeredMs = -1;
+      let held = null;
+      try {
+        const openedAt = performance.now();
+        await T.openChat('c4');
+        // Is the re-pin really running? Grow the list a lot and see whether
+        // the next frames follow it to the bottom.
+        const tall = document.createElement('div');
+        tall.style.cssText = 'flex: 0 0 300px; height: 300px;';
+        listEl.append(tall);
+        pumpGrowing(3);
+        repinLive = pinnedNow();
+
+        TS.openThreadSearch();
+        field.value = '20';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => TS.threadSearchState().hits.length > 0, 3000);
+        answeredMs = Math.round(performance.now() - openedAt);
+        pump(2); // the frame the jump asked for
+        pumpGrowing(10); // and the frames after it, the list still growing
+        held = currentHitRow();
+      } finally {
+        window.requestAnimationFrame = realFrames;
+      }
+      add('a jump to a hit while the chat is still settling is not undone by the re-pin',
+        repinLive && answeredMs >= 0 && answeredMs < 1200
+          && Boolean(held) && held.dataset.messageId === 's20' && onScreen(held) && !atBottomNow(),
+        'the re-pin was running ' + repinLive + ', the jump landed ' + answeredMs
+          + 'ms into a 1500ms window, on the hit ' + (held ? held.dataset.messageId : 'nothing')
+          + ', at the bottom ' + atBottomNow());
+
+      // --- a chat whose last drawn message is deleted ------------------------
+      // Older history is still in the store, so the scroll-up hint is drawn
+      // - and the thread is still empty, which has to be said.
+      await T.openChat('c2');
+      await settle(1800);
+      S.setMessageDeleted('m1', true);
+      S.bus.emit('messages:changed', { chatID: 'c2' });
+      await settle(400);
+      add('a chat whose last drawn message is deleted still says it is empty',
+        Boolean(listEl.querySelector('.empty-note')) && Boolean(hint()),
+        'note ' + Boolean(listEl.querySelector('.empty-note')) + ', hint ' + Boolean(hint()));
+    } catch (e) {
+      add('the harness ran to completion', false, e && (e.stack || e.message));
+    }
+
+    return JSON.stringify(cases);
+  })()
+  `;
+
+  await app.whenReady();
+  harnessGuard(app, { label: 'check:scrollanchor' });
+  const win = new BrowserWindow({ show: false, width: 845, height: 656 });
+  win.webContents.setZoomFactor(1.15);
+  await win.loadFile(HARNESS);
+  const result = await win.webContents.executeJavaScript(harness, true);
+  app.exit(0);
+
+  const cases = JSON.parse(result);
+
+  // The wiring, which cannot be loaded here.
+  const { src, handler } = reconnectHandler();
+  const wired = handler.includes('refreshActiveChat()')
+    && !handler.includes('openChat(')
+    && /import\s*\{[^}]*\brefreshActiveChat\b[^}]*\}\s*from\s*'\.\/thread\.js'/.test(src);
+  cases.push([
+    'the reconnect handler refreshes the open chat in place rather than opening it',
+    wired,
+    'handler: ' + JSON.stringify(handler.slice(0, 200)),
+  ]);
+
+  let failed = 0;
+  for (const [name, ok, detail] of cases) {
+    if (!ok) failed++;
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  [${detail}]`}`);
+  }
+  console.log(`\n${cases.length - failed}/${cases.length} checks passed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error('failed:', err.message);
+  process.exit(1);
+});

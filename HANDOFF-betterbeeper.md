@@ -3188,8 +3188,155 @@ is deleted. The 108 MB is still on the disk, and it goes away when the app
 is restarted and the prune is run again - the check no longer claims
 otherwise.
 
+## Work done 2026-12-04
+
+### Reading further up no longer jumps back to the newest message
+
+Reported as "i scroll back in a chat so far and it pops me back to current,
+over and over", and "search does not seem to move to the next found item when
+you press enter after finding the first one". Both were measured in a hidden
+Electron window running the real thread code before anything was changed, and
+both turn out to be the same mistake: "I could not put you where you asked"
+was answered with "here is the newest message".
+
+Three mechanisms, each measured rather than read:
+
+1. **The reconnect.** `eventsReady` called `openChat(state.activeChatID)`, and
+   opening a chat means "show me its newest message": it sets `atBottom`,
+   redraws, pins the view to the bottom and focuses the composer. Measured: a
+   reader at `m54` of 148 was at `m148` after one re-open. The socket
+   reconnects on its own (1s to 30s backoff), so this happened over and over -
+   which is the "over and over" in the report.
+2. **The search.** `goTo` asked `loadHistoryUntil` for a hit, and the cap was
+   twenty pages - a thousand messages. A hit older than that was never drawn,
+   and `scrollToMessage` answered a missing row with `scrollToBottom()`.
+   Measured: `{"step":"after-search","index":0,"counter":"1 of 6","current":null,
+   "scrollTop":39805,"pagesAsked":20}`, and Enter from there the same.
+3. **The settle window.** `scrollToBottom()` leaves a 1.5s window in which
+   scroll events are treated as its own. The app's own deliberate moves -
+   putting a reader back where they were, jumping to a search hit - happened
+   inside that window, so their scroll events were swallowed, `atBottom` stayed
+   true for a reader nowhere near the bottom, and the next redraw pinned them
+   there.
+
+What changed:
+
+- **`refreshActiveChat()`** (new, exported from `thread.js`): re-reads the open
+  chat in place. It never clears the thread, never narrows `hasMore`, never
+  pins the view and never takes the caret. `eventsReady` calls it; `openChat`
+  keeps its meaning.
+- **`captureViewportAnchor()` / `restoreViewportAnchor()`**: a redraw remembers
+  the message at the top of the viewport and its offset, and puts it back. Both
+  render paths do it, and the scroll-up hint is drawn by both - it used to be
+  drawn by `renderAll` only, so it vanished the first time a page loaded and
+  the content above the reader shifted under them.
+- **`loadOlder`** no longer does `scrollTop = scrollHeight - previousHeight`.
+  That arithmetic assumed the reader was at the very top.
+- **`loadHistoryUntil(targetTs, maxPages = 400)`**, and `scrollToMessage` has no
+  bottom fallback at all. `goTo` looks for the hit again after fetching or
+  paging, and when it still is not drawn it writes "This match is further back
+  than this chat has loaded." and leaves the reader where they are.
+
+Measured afterwards: paging keeps the anchored row at exactly 137px before and
+after; a reconnect leaves `m53` at `scrollTop 4198` (it was `m148` at the
+bottom); a live message leaves the same; and the search steps land on `m0`,
+`m500`, `m1000`, `m1500`, `m2000` with every hit on screen and none of them at
+the bottom.
+
+### The drift the probe found: a reader's place has to be remembered, not re-read
+
+The first version read the reader's place from the screen on every redraw. It
+held a row still for one redraw and slid for sixty. The browser snaps scroll
+positions, so putting a row back lands a fraction of a pixel short of where it
+was asked to go, and the next redraw started from there. Measured over the
+sixty redraws of a deep search: 58 of the 60 moved the row by exactly 1/12 px,
+4.6px in total.
+
+Correcting the residual after the adjustment changed the numbers not at all,
+which is what identified the cause: the browser will not move the list by less
+than its snap step, so there is nothing to correct - the target has to stop
+moving instead. The place is now remembered: `viewportAnchor` is read from the
+screen when the reader moves (a scroll event whose position is not the one the
+app last set) and kept as it is across redraws. The same measurement afterwards:
+0.08px over sixty redraws, wobbling within half a pixel and never accumulating.
+
+Chrome's own scroll anchoring is not involved: the same probe with it switched
+off gives identical numbers.
+
+### What it took to make the check able to fail
+
+`check:scrollanchor` is 16 cases, and four of them were wrong at first. Each
+was found by running the check against the committed code or by measuring, not
+by reading:
+
+- The first paging case measured a reader at exactly the top of the list, where
+  the old arithmetic cancels out - the row under the hint is the one the hint's
+  own height displaces - so it passed on the code with the bug. It now measures
+  a reader 120px down.
+- The "unreachable hit" and "hint comes back" cases put the reader in the middle
+  of a window of twenty messages. That is still inside the 120px the thread
+  treats as "at the bottom", so the thread pinned the view on purpose and the
+  case reported a failure that was its own setup. A reader has to be genuinely
+  scrolled up.
+- The wiring in `main.js` cannot be loaded in a harness - it boots the app - so
+  the reconnect handler is read out of the source, the way `check:chatfilter`
+  does it.
+- The case for the settle window could not fail, and the first fix for it did
+  not help. It waited 400ms after a jump for a re-pin that only runs on a
+  frame, and a window that is never shown draws frames slowly - measured at
+  about one a second while the app's own loops run, and none at all in a second
+  with 3000 rows drawn - so the mutation had no frame in which to undo the
+  jump. It now queues `requestAnimationFrame` and pumps the frames by hand, so
+  the jump and the frames after it are inside the window, and it says so if the
+  re-pin was not running when the jump landed.
+
+**The proof.** `npm run check:scrollanchorredproof` breaks each rule in the
+source and asserts that the named case goes red: fourteen mutations, plus one
+neutral rewrite that must stay green. Every file is put back byte for byte and
+checked by hash.
+
+Its first run found a hole of mine, and the fix I wrote for it did not close
+it. Removing only the settle-window close in `scrollToMessage` left the suite
+green; keeping the list growing for the length of that window, the way decoding
+images do, was not enough, and the second run reported the same hole. A probe
+that trapped every scroll the app caused, and the jump itself, showed why: the
+jump lands well inside the window, but the re-pin only runs on a frame, and the
+400ms the case waited after the jump contained none. With the frames pumped by
+hand the mutation goes red - the reader is put on the hit and thrown back to
+the newest message in the same frame - and with the line in place there is not
+one re-pin after the jump.
+
+The third run: 14/14 mutations caught, 1/1 neutral rewrite tolerated, every
+file put back and verified by hash.
+
+### Not fixed: clicking a search result for a message deeper than the loaded window
+
+`openChat(chatID, { focusMessageID })` draws the newest page and then asks
+`scrollToMessage` for the hit. When the hit is deeper than that page - the usual
+case for a search result - nothing is said and the chat opens at its newest
+message. The committed code reached the same place through its bottom fallback,
+so this work did not change it; what changed is that the fallback is gone, and
+that the search inside a conversation no longer depends on it.
+
+Fixing it means paging the thread back on open, which is a behaviour change with
+its own questions (how far back to page, what to show while it pages, what to
+say when the hit cannot be reached at all). It is recorded here rather than
+quietly folded into a fix for two other bugs.
+
+### Not measured: a scrollbar drag inside the settle window
+
+The settle window ignores scroll events for 1.5s after a chat opens, because
+`scrollToBottom` re-pins on every frame while images decode and those events
+are not the reader's. Wheel, touch and key input close the window at once. A
+scrollbar drag may not: whether a pointer press on a scrollbar reaches the
+list has not been measured here. If it does not, then dragging the scrollbar in
+that second moves the view but leaves the thread believing it is at the bottom,
+and the next redraw pins it - the same defect in a very narrow window, and one
+that predates this work. It is written down rather than guessed at.
+
 ## Verification status
-`npm run check:all` sweeps **70 suites**. The suite count was 69 before
+`npm run check:all` sweeps **72 suites**. The suite count was 70 before
+`check:scrollanchor` and `check:scrollanchorredproof` were added, 69 before
 `check:releasedlock` was added, and 69 before `check:chatfilter` and
 `check:chatfilterredproof` were added. It was 67 before
 `check:sharelistredproof` was added. It was 64 before `check:sharequeue` and
@@ -3424,6 +3571,14 @@ keeping:
    the helper only inspects the pin and never writes to the pinned folder, and
    the 1.32.5 install left exactly one Start Menu shortcut behind - no
    "(2)" this time.
+10. **Clicking a search result for a message deeper than the loaded window
+   opens the chat at its newest message.** `openChat(chatID,
+   { focusMessageID })` draws the newest page and asks `scrollToMessage` for
+   the hit; a hit further back than that page is never drawn, and nothing says
+   so. See "Not fixed: clicking a search result for a message deeper than the
+   loaded window" above. It is the same defect as the in-conversation search
+   stepping fixed on 2026-12-04, one door along: fixing it means paging the
+   thread back on open, which has not been designed yet.
 
 Not outstanding any more, but still true and easy to trip over: the updater
 asks GitHub for a **Release**, not for a commit. It calls `releases/latest` and
