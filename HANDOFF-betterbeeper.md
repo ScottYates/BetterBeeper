@@ -303,7 +303,9 @@ reference all render resolved.
 
 `npm run release`, which publishes without installing so the in-app update path
 keeps something newer to offer. The tag sits on the commit that carries the
-version, so `main` is not left ahead of its own tag.
+version, so `main` was not left ahead of its own tag at the time. It is ahead
+now: `main` is one commit past `v1.36.3`, the design spec for the search
+results window, and it is neither pushed nor released.
 
 The published asset was fetched back and hashed against the file that was built,
 because a CLI reporting success is not evidence that 90 MB arrived intact. For
@@ -3557,8 +3559,10 @@ What was built:
 - **The highlighter moved** to `src/renderer/js/search-highlight.js`, which
   imports nothing, so the list window marks the same words the thread marks
   without dragging the thread's state and API bridge in with it.
-  `thread-search.js` re-exports it, so `check:threadsearch` and its red proof
-  are unchanged.
+  `thread-search.js` re-exports it, so `check:threadsearch` keeps working.
+  The check itself did not stand still: it grew by fourteen cases, and its red
+  proof grew by eight mutations, a baseline gate that refuses to run against a
+  suite that is not green, and a `--dry-run`.
 - **The dialog's bridge is three entries** - `current`, `goto`, `onUpdate` -
   and deliberately not `window.beeper`: this window has no business reaching
   the chats, the messages or the settings.

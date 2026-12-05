@@ -27,6 +27,7 @@ const FILES = {
 };
 
 const hash = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 /**
  * Replace `from` with `to`, requiring it to appear exactly once.
@@ -252,8 +253,46 @@ function verdictFor(out, name) {
   return null;
 }
 
+// The files as they were, and their hashes. The hashes are how a restore is
+// checked; the text is how a proof that was killed puts them back.
+const originals = {};
+for (const [k, p] of Object.entries(FILES)) originals[k] = fs.readFileSync(p, 'utf8');
 const before = {};
-for (const [k, p] of Object.entries(FILES)) before[k] = hash(p);
+for (const [k, text] of Object.entries(originals)) before[k] = hashOf(text);
+
+// ---------------------------------------------------------------------------
+// A killed proof still puts the files back
+// ---------------------------------------------------------------------------
+// The restore in the loop is in a finally, and a finally does not run when the
+// process is killed. This branch already paid for that: a proof left running
+// by a timed-out suite kept rewriting a source file for about 25 minutes. So
+// the files are held as they were, and a SIGINT or a SIGTERM puts them back
+// before the process goes.
+//
+// A signal that arrives while a check is running is handled as soon as that
+// check returns: the run of a check is synchronous, so the event loop that
+// runs this handler is busy until it is done.
+
+function putFilesBack() {
+  for (const [k, p] of Object.entries(FILES)) {
+    try {
+      fs.writeFileSync(p, originals[k], 'utf8');
+    } catch {
+      /* the file is gone or locked; there is nothing to put back */
+    }
+  }
+}
+
+let puttingBack = false;
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    if (puttingBack) return;
+    puttingBack = true;
+    console.log(`\n${signal} - the files are put back before the proof goes`);
+    putFilesBack();
+    process.exit(1);
+  });
+}
 
 const holes = [];
 

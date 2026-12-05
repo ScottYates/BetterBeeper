@@ -723,8 +723,9 @@ Each of these caused a real bug here.
   focus would put a window on the desktop.
 - **A list that keeps state of its own drifts from the counter it belongs to.** The results window
   draws the payload it was given and nothing else: the rows are the search's own hits in the search's
-  own order, and the current row arrives as a push. It never counts, sorts or remembers anything, so
-  the list and the `3 of 12` in the thread cannot disagree about how many there are or which is which.
+  own order, and the current row arrives as a push. It keeps no count of its own - the number in its
+  summary is the payload's own hit count, and the rows are in the order the payload gave them - so the
+  list and the `3 of 12` in the thread cannot disagree about how many there are or which is which.
 
 - **A GIF in an `<img>` cannot be paused.** There is no way to stop a native animated GIF,
   and drawing one onto a canvas always gives frame 0, so the current frame cannot be

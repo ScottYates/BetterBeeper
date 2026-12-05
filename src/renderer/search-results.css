@@ -38,7 +38,14 @@ body {
 
 .result-row:hover { background: var(--bg-hover); }
 
-.result-row.is-current { background: var(--accent-soft); }
+/* The row the conversation is showing. The thread marks its current hit with
+   solid accent, so this uses the same tokens: the soft wash behind the row and
+   a solid accent edge down its side. The edge is an inset shadow rather than a
+   border, so a row does not change width when it becomes the current one. */
+.result-row.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 
 .result-meta {
   display: flex;

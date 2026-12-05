@@ -1365,7 +1365,7 @@ npm run check:searchresults --silent
 npm run check:viewer --silent
 ```
 
-Expected: syntax OK; `check:settings` green (the new key is in `DEFAULTS`, so a fresh read carries it); `check:api` green; `check:windowbounds` green; `check:nowindow` green; `check:searchresults` prints `41/41 checks passed` (26 from Task 2 plus 15 source cases); `check:viewer` unchanged and green.
+Expected: syntax OK; `check:settings` green (the new key is in `DEFAULTS`, so a fresh read carries it); `check:api` green; `check:windowbounds` green; `check:nowindow` green; `check:searchresults` prints `45/45 checks passed` (26 from Task 2 plus 19 source cases); `check:viewer` unchanged and green.
 
 - [x] **Step 6: Commit**
 
@@ -2369,7 +2369,7 @@ node tools/thread-search-redproof.js
 node tools/search-results-redproof.js
 ```
 
-Expected: the thread-search proof reports `18/18 mutations caught` and `2/2 neutral rewrites tolerated` (12 existing, of which one is tolerated, plus the 8 added, of which one is tolerated); the results proof reports `10/10 mutations caught` and `1/1 neutral rewrites tolerated`. Both exit 0, and `git status --short` afterwards shows only the files this task added.
+Expected: the thread-search proof reports `18/18 mutations caught` and `2/2 neutral rewrites tolerated` (12 existing, of which one is tolerated, plus the 8 added, of which one is tolerated); the results proof reports `14/14 mutations caught` and `1/1 neutral rewrites tolerated`. Both exit 0, and `git status --short` afterwards shows only the files this task added.
 
 - [x] **Step 7: Commit**
 
@@ -2420,7 +2420,7 @@ In `specs/2026-12-04-search-results-window-design.md`:
 | `search:results:state` | main window to main | `{ chatID, currentID, failedID }` | Relayed to the dialog as a state push. `failedID` is null unless the last reveal attempt failed. |
 | `search:results:close` | main window to main | none | Close the dialog: the search closed, or the chat changed. |
 | `search:results:current` | dialog to main | none | The payload the dialog missed, asked for on load and on reload. |
-| `search:results:goto` | dialog to main | `{ id }` | Relayed to the main window as `search:results:reveal`. |
+| `search:results:goto` | dialog to main | the hit id, as a string | Relayed to the main window as `search:results:reveal`. |
 | `search:results:reveal` | main to main window (push) | `{ chatID, id }` | The main window reveals that hit. |
 | `search:results:update` | main to dialog (push) | `{ kind: 'payload', ... }` or `{ kind: 'state', ... }` | One channel for both, so the dialog's preload stays at three entries. |
 ```
@@ -2509,8 +2509,9 @@ add:
   focus would put a window on the desktop.
 - **A list that keeps state of its own drifts from the counter it belongs to.** The results window
   draws the payload it was given and nothing else: the rows are the search's own hits in the search's
-  own order, and the current row arrives as a push. It never counts, sorts or remembers anything, so
-  the list and the `3 of 12` in the thread cannot disagree about how many there are or which is which.
+  own order, and the current row arrives as a push. It keeps no count of its own - the number in its
+  summary is the payload's own hit count, and the rows are in the order the payload gave them - so the
+  list and the `3 of 12` in the thread cannot disagree about how many there are or which is which.
 ```
 
 - [x] **Step 3: HANDOFF**
@@ -2556,8 +2557,10 @@ What was built:
 - **The highlighter moved** to `src/renderer/js/search-highlight.js`, which
   imports nothing, so the list window marks the same words the thread marks
   without dragging the thread's state and API bridge in with it.
-  `thread-search.js` re-exports it, so `check:threadsearch` and its red proof
-  are unchanged.
+  `thread-search.js` re-exports it, so `check:threadsearch` keeps working.
+  The check itself did not stand still: it grew by fourteen cases, and its red
+  proof grew by eight mutations, a baseline gate that refuses to run against a
+  suite that is not green, and a `--dry-run`.
 - **The dialog's bridge is three entries** - `current`, `goto`, `onUpdate` -
   and deliberately not `window.beeper`: this window has no business reaching
   the chats, the messages or the settings.
@@ -2614,7 +2617,7 @@ the branch rather than about the search results:
   and `tools/prune-redproof.js` gives up when the baseline is not green.
 - `check:scrollanchorredproof` needs longer than the sweep allows one suite.
   `tools/run-all-checks.js` gives a suite 900 seconds, and this one runs the
-  whole scroll-anchor check once per mutation - 24 of them - so it is still
+  whole scroll-anchor check once per mutation - 22 of them - so it is still
   working when the runner gives up on it. It is slow, not broken: its
   baseline is green and every mutation it reached was caught. Give that one
   suite a run of its own.
@@ -2667,3 +2670,62 @@ verdicts, and the git state as it actually is: `main` is ahead of
 and this plan's commits sit on the branch `feature/search-results-window`, so
 `npm run check:released` will be red until Scott asks for a release. Do not
 run `check:released` to find that out: a release is his call.
+
+---
+
+### The fix wave after the whole-branch review
+
+The review of the whole branch found seven things. This is what changed, and
+what it now says. The code listings above are the plan as it was written; the
+files that changed after it are the ones named here.
+
+**The message shape between the two processes was not pinned.** The main
+process builds the state push (`kind: 'state'`, `currentID`, `failedID`) and
+gates the window on `resultsPayload.hits`, and every `kind` in the check was a
+hand-made fixture driving the page directly. Renaming the channel in
+`src/main/main.js` left `check:searchresults` green while the dialog ignored
+every push. `tools/search-results-check.js` now reads the state push out of
+the main process's own source and asserts four things about it: the `kind`
+discriminator, the current id, the failed id, and the `resultsPayload.hits`
+gate. `tools/search-results-redproof.js` carries a mutation for each of the
+four.
+
+**The spec documented a wire format that does not exist.** `search:results:goto`
+carries the hit id as a string, not `{ id }`: the preload sends
+`String(id ?? '')` and the main process relays `{ chatID, id }`. The channel
+table in the spec, and in Task 6 above, now says so.
+
+**The documents said things that were not true.**
+
+- The scroll-anchor proof has 22 mutations, not 24. The 24 was the number of
+  cases in its check.
+- The thread red proof did not stand still: it gained eight mutations, a
+  baseline gate and a `--dry-run`, and `check:threadsearch` gained fourteen
+  cases. The handoff and the spec said "unchanged"; they now say what changed.
+- The handoff said `main` is not left ahead of its own tag. It is: one commit
+  past `v1.36.3`, the design spec, neither pushed nor released.
+- The README said the results window "never counts, sorts or remembers
+  anything". It counts the hits in the payload to write the summary; the
+  sentence now says that it keeps no count of its own.
+
+**The current row was nearly invisible.** It was drawn with `--accent-soft`,
+the same wash as a marked word in the thread, while the thread marks its
+current hit with solid `--accent`. It now carries a solid accent edge down its
+side, drawn with an inset shadow so the row does not change width, on the same
+tokens in both themes.
+
+**A killed proof left the files alone.** Both proofs restored in a `finally`,
+which does not run when the process is killed, and this branch already paid
+for that: a timed-out suite left an orphaned proof rewriting a source file for
+about 25 minutes. Both now hold the files as they were and put them back on a
+SIGINT or a SIGTERM, then exit non-zero.
+
+**The check decided its exit code early.** `tools/search-results-check.js`
+called `app.exit(0)` before the verdict was computed. It was harmless, but it
+read as though the exit code was decided there. It is gone, and the exit code
+is the verdict.
+
+The counts after this wave: `check:searchresults` prints `45/45 checks passed`
+(26 from Task 2 plus 19 source cases), the results red proof reports `14/14
+mutations caught` and `1/1 neutral rewrites tolerated`, and the thread red
+proof is unchanged at `18/18` and `2/2`.

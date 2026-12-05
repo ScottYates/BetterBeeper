@@ -107,7 +107,7 @@ thread. The main process owns the window and relays between the two.
 | `search:results:state` | main window to main | `{ chatID, currentID, failedID }` | Relayed to the dialog as a state push. `failedID` is null unless the last reveal attempt failed. |
 | `search:results:close` | main window to main | none | Close the dialog: the search closed, or the chat changed. |
 | `search:results:current` | dialog to main | none | The payload the dialog missed, asked for on load and on reload. |
-| `search:results:goto` | dialog to main | `{ id }` | Relayed to the main window as `search:results:reveal`. |
+| `search:results:goto` | dialog to main | the hit id, as a string | Relayed to the main window as `search:results:reveal`. |
 | `search:results:reveal` | main to main window (push) | `{ chatID, id }` | The main window reveals that hit. |
 | `search:results:update` | main to dialog (push) | `{ kind: 'payload', ... }` or `{ kind: 'state', ... }` | One channel for both, so the dialog's preload stays at three entries. |
 
@@ -161,8 +161,10 @@ implementation. `thread-search.js` imports `api.js` and `state.js`, which a
 list window has no use for, so the pure parts move to a module of their own,
 `src/renderer/js/search-highlight.js`: `termsOf`, `matchesQuery`,
 `highlightIn`, `clearHighlights` and the hit class. `thread-search.js`
-re-exports them, so `check:threadsearch` and its red proof keep working
-unchanged, and the dialog imports the new module.
+re-exports them, so `check:threadsearch` keeps working, and the dialog
+imports the new module. The check itself did not stand still: it grew by
+fourteen cases, and its red proof grew by eight mutations, a baseline gate
+that refuses to run against a suite that is not green, and a `--dry-run`.
 
 ## Failure handling
 

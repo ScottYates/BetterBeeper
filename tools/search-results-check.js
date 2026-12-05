@@ -227,6 +227,13 @@ function sourceCases() {
   const end = mainSrc.indexOf('function createWindow()');
   const resultsSrc = start === -1 || end === -1 || end < start ? '' : mainSrc.slice(start, end);
 
+  // The state push the main process sends to the dialog, read as one block.
+  // The shape of that message is the contract between the two processes: the
+  // dialog matches on its kind and reads the two ids out of it, so a rename
+  // on this side leaves the dialog ignoring every push while the page itself
+  // is still driven green by hand-made fixtures.
+  const statePush = (resultsSrc.match(/return pushResultsUpdate\(\{[\s\S]*?\}\);/) || [''])[0];
+
   const dialogChannels = [...preloadSrc.matchAll(/invoke\('([^']+)'/g)].map((m) => m[1]).sort();
   const handledChannels = ['search:results:current', 'search:results:goto']
     .filter((channel) => ipcSrc.includes("ipcMain.handle('" + channel + "'"))
@@ -235,6 +242,9 @@ function sourceCases() {
   return [
     ['the results window is a real second window',
       /new BrowserWindow\(\{[\s\S]*?frame: true[\s\S]*?movable: true[\s\S]*?resizable: true[\s\S]*?alwaysOnTop: true[\s\S]*?skipTaskbar: true[\s\S]*?show: false/.test(resultsSrc)],
+    ['a search with no hits opens no window',
+      /if \(!\(resultsPayload\.hits \|\| \[\]\)\.length\) return false;/.test(resultsSrc),
+      'the slice reads ' + ((resultsSrc.match(/if \(!\(resultsPayload\.hits[^\n]*/) || [])[0] || 'no hits gate at all')],
     ['it belongs to the main window and has a preload of its own',
       /parent: mainWindow/.test(resultsSrc)
         && /preload: path\.join\(__dirname, '\.\.', 'preload', 'search-results\.js'\)/.test(resultsSrc)
@@ -256,6 +266,15 @@ function sourceCases() {
       /webContents\.send\('search:results:reveal',/.test(resultsSrc)],
     ['and the pushes reach the dialog',
       /webContents\.send\('search:results:update',/.test(resultsSrc)],
+    ['the state push says what kind of push it is',
+      /kind: 'state',/.test(statePush),
+      'the state push reads ' + ((statePush.match(/kind: '[a-z0-9]+'/) || [])[0] || 'no kind at all')],
+    ['the state push carries the current hit',
+      /currentID: payload\.currentID \?\? null,/.test(statePush),
+      'the state push reads ' + ((statePush.match(/currentID: [^\n,]*/) || [])[0] || 'no currentID at all')],
+    ['the state push carries the failed hit',
+      /failedID: payload\.failedID \?\? null,/.test(statePush),
+      'the state push reads ' + ((statePush.match(/failedID: [^\n,]*/) || [])[0] || 'no failedID at all')],
     ['the payload carries the theme',
       /theme: services\?\.settings\?\.read\(\)\.theme/.test(resultsSrc)],
     ['the dialog goes when the main window closes',
@@ -320,8 +339,6 @@ async function main() {
     calls.goto.length === 1 && calls.goto[0] === 'm2',
     'it sent ' + JSON.stringify(calls.goto),
   ]);
-
-  app.exit(0);
 
   for (const [name, ok, detail] of sourceCases()) cases.push([name, ok, detail]);
 
