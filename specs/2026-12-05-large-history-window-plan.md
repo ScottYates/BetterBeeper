@@ -1086,10 +1086,17 @@ Add to the harness body, after the Task 4 cases:
 
 The comparison is of the elements themselves, not of their ids: a redraw replaces every row with a new element carrying the same id.
 
+Add a second case after it, named exactly `a quoted message edited outside the window redraws the quote`. The body is written against the harness as it stands, and it must do all of this:
+
+- open `c-big` and settle, so the window sits on the newest rows;
+- pick a drawn row as the reply and the oldest message in `state.messages.get('c-big')` as the message it quotes, and return `the quoted message is inside the drawn window, so the case proves nothing` when that message's row is in the document;
+- give the reply a `linkedMessageID` naming the quoted message, call `onMessageUpserted()`, read `#message-list .reply-quote` and require it to carry the quoted message's text - `replyQuoteNode()` looks the message up by `message.chatID`, so the reply has to carry one;
+- set the quoted message's `text` to `edited while it was quoted`, call `onMessageUpserted()` again, and require the quote on screen to carry the new text; otherwise return `the quote still shows the text the quoted message had before it was edited`.
+
 - [ ] **Step 2: run it and watch it fail**
 
 Run: `npm run check:threadwindow --silent`
-Expected: the new case FAILS, because `onMessageUpserted()` signs the whole conversation, so an edit above the window redraws.
+Expected: the first case FAILS, because `onMessageUpserted()` signs the whole conversation, so an edit above the window redraws. The second case PASSES here, and that is correct: the whole-conversation signature covers the quoted message's text. It goes red the moment the signature is narrowed to the slice, which is what the second part in Step 3 is for.
 
 - [ ] **Step 3: make the signature cover the window**
 
@@ -1101,7 +1108,29 @@ Three places, all in `src/renderer/js/thread.js`:
 
 And one part inside `threadSignature()` itself: the scroll-up hint is drawn above the rows when `drawn.start > 0 || hasMore`, and it is not one of the rows, so signing the rows alone leaves it out. The store can learn that there is more behind the conversation while the rows on screen stay the same ones, and the hint has to appear anyway. Add `drawn.start > 0 || hasMore ? 'hint' : '',` to `parts`.
 
-Apart from that one part, `threadSignature()` does not change. It takes the list it is handed, and every caller now hands it the drawn slice. The range is deliberately not added to `parts`: the slice already changes whenever the window moves, so the range would sign nothing the slice does not already carry.
+The reply quote is the other field `messageNode()` reads from outside the slice. `replyQuoteNode()` builds it from the store's copy of the message a reply quotes (`text`, `type`, `senderName`), and that message is normally older than the window; the signature signs only the link id. So a quoted message edited outside the window leaves stale text on screen: the signature over the slice does not change, and the rebuild is skipped. Add a second part, as one entry in the per-message parts array, written exactly as `      quotedSignature(m, lookups),`:
+
+```js
+// The message a reply quotes, as the quote on screen is built from it. One map
+// of the conversation per chat per call: a find() per reply would cost
+// O(drawn x conversation) on every event, and this task exists to make each
+// event cheap.
+function quotedSignature(message, lookups) {
+  if (!message.linkedMessageID) return '';
+  const list = state.messages.get(message.chatID) || [];
+  let byID = lookups.get(message.chatID);
+  if (!byID) {
+    byID = new Map(list.map((m) => [m.id, m]));
+    lookups.set(message.chatID, byID);
+  }
+  const original = byID.get(message.linkedMessageID);
+  return original ? [original.text || '', original.type || '', original.senderName || ''].join('~') : '';
+}
+```
+
+`lookups` is a `new Map()` created once per `threadSignature()` call, above the loop. The map is built from the same array `replyQuoteNode()` reads, and only when a message handed in carries a `linkedMessageID`.
+
+Apart from those two parts, `threadSignature()` does not change. It takes the list it is handed, and every caller now hands it the drawn slice. The range is deliberately not added to `parts`: the slice already changes whenever the window moves, so the range would sign nothing the slice does not already carry.
 
 - [ ] **Step 4: run the checks**
 
@@ -1217,6 +1246,15 @@ const MUTATIONS = [
     expect: 'a change outside the drawn window does not redraw',
   },
   {
+    what: 'the signature does not cover the message a reply quotes',
+    file: 'thread',
+    // The one entry in the per-message parts array that signs the quoted
+    // message, as Task 5 wrote it.
+    from: '      quotedSignature(m, lookups),\n',
+    to: '',
+    expect: 'a quoted message edited outside the window redraws the quote',
+  },
+  {
     what: 'the results window waits for the thread to be moved',
     file: 'search',
     from: '  showResults();\n  if (hits.length) await goTo(0);',
@@ -1255,12 +1293,12 @@ Task 2 reshaped `renderAll()`, `drawnWindow()` and `onMessageUpserted()`, so rea
 - [ ] **Step 2: check the patterns before running anything**
 
 Run: `node tools/thread-window-redproof.js --dry-run`
-Expected: `13 mutation patterns match the source exactly once`, exit 0. A `PATTERNS FAILED` line means an anchor does not match the file: read the file and correct the anchor, never loosen the mutation.
+Expected: `14 mutation patterns match the source exactly once`, exit 0. A `PATTERNS FAILED` line means an anchor does not match the file: read the file and correct the anchor, never loosen the mutation.
 
 - [ ] **Step 3: run the proof**
 
 Run: `node tools/thread-window-redproof.js`
-Expected: `12/12 mutations caught by the check they were written for` and `1/1 neutral rewrites tolerated`, exit 0.
+Expected: `13/13 mutations caught by the check they were written for` and `1/1 neutral rewrites tolerated`, exit 0.
 
 - [ ] **Step 4: add the script and the docs**
 
@@ -1325,6 +1363,12 @@ Expected: every suite green. `check:released` is expected red until a release ex
 
 Run: `node tools/scroll-anchor-redproof.js`
 Expected: exit 0, every mutation caught. This is the mechanism eviction leans on, so a red here blocks the work. It takes 45 to 60 minutes; do not run it through the sweep.
+
+Then the second slow proof. Task 5 re-pointed two anchors in `tools/composer-edit-redproof.js` when the signature moved onto the drawn window, and that proof has never been run end to end, so its per-mutation expectations are unproven. Read its `MUTATIONS` against the source as it stands, re-point any anchor that no longer matches exactly once the way the paragraph above says, and run:
+
+`node tools/composer-edit-redproof.js`
+
+Expected: exit 0, every mutation caught. It is not wired to a `check:` script and stays that way; do not add it to `check:all`.
 
 - [ ] **Step 4: the search window**
 
