@@ -67,6 +67,7 @@
     "check:notificationclick": "electron tools/run-check.js tools/notification-click-check.js",
     "check:threadsearch": "electron tools/run-check.js tools/thread-search-check.js",
     "check:threadsearchredproof": "node tools/thread-search-redproof.js",
+    "check:threadwindow": "electron tools/run-check.js tools/thread-window-check.js",
     "check:searchresults": "electron tools/run-check.js tools/search-results-check.js",
     "check:searchresultsredproof": "node tools/search-results-redproof.js",
     "check:api": "node tools/api-surface-check.js",
