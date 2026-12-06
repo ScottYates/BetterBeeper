@@ -1430,7 +1430,7 @@ export function renderAll() {
   // screen. Leaving it stale made the next event that changed nothing
   // visible rebuild the whole thread again, which detaches every image in
   // it and restarts an animated GIF.
-  lastThreadSignature = threadSignature(all);
+  lastThreadSignature = threadSignature(messages);
 }
 
 /**
@@ -1457,7 +1457,7 @@ export function markEditing(messageID) {
   // typing indicator, a read receipt - computes a different signature,
   // rebuilds the whole thread, and restarts the GIFs all over again: the
   // same bug through a different door.
-  lastThreadSignature = threadSignature(renderableMessages(state.activeChatID));
+  lastThreadSignature = threadSignature(drawnWindow().messages);
 }
 
 /**
@@ -1481,7 +1481,7 @@ export function markNotEditable(messageID) {
     if (id === messageID) wrap.classList.add('is-not-editable');
     else wrap.classList.remove('is-not-editable');
   }
-  lastThreadSignature = threadSignature(renderableMessages(state.activeChatID));
+  lastThreadSignature = threadSignature(drawnWindow().messages);
 }
 
 /**
@@ -1499,6 +1499,12 @@ export function threadSignature(messages) {
     state.editing || '',
     state.notEditable || '',
     String(atBottom),
+    // The scroll-up hint is drawn above the rows when there is more behind
+    // them, and it is not one of those rows: signing the rows alone left it
+    // out. The store can learn that there is more behind the conversation
+    // while the rows on screen stay the same ones, and the hint has to
+    // appear anyway, so what it depends on is signed here too.
+    drawn.start > 0 || hasMore ? 'hint' : '',
   ];
   // The ids that are me, worked out once for the whole thread.
   const self = selfReaderIds(currentChat, null);
@@ -1561,7 +1567,11 @@ export function onMessageUpserted() {
   // Deleting a message changes the set itself, so a deleted message drops out of
   // the list and the signature changes with it. That is the rebuild this relies
   // on: there is no tombstone left behind to re-render.
-  const signature = threadSignature(all);
+  //
+  // The signature covers the rows that are drawn, not the whole conversation:
+  // a change to a message nobody can see has nothing to redraw, and signing
+  // every message made each event a reason to rebuild the thread.
+  const signature = threadSignature(messages);
   if (signature === lastThreadSignature) return;
   lastThreadSignature = signature;
 

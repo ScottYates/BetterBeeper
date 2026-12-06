@@ -390,7 +390,11 @@ async function harnessCases() {
           // every index after it moves along by one.
           S.upsertMessages('c-big', [{ ...bubble(0), id: 'm-older', timestamp: 900 }]);
           T.onMessageUpserted();
-          await settle(200);
+          // The rows are read straight after the upsert, with nothing waited
+          // for in between. A scroll the thread did not cause can move the
+          // window, and it is delivered on a later turn of the loop: waiting
+          // for it would measure the window moving rather than the message
+          // arriving in front of it.
           const after = new Set([...document.querySelectorAll('#message-list [data-message-id]')]
             .map((row) => row.dataset.messageId));
           const lost = before.filter((id) => !after.has(id));
@@ -499,6 +503,21 @@ async function harnessCases() {
           const held = S.state.messages.get('c-far').some((m) => m.id === 'f100');
           return (Boolean(row) && held && order.includes('around'))
             || ('row ' + Boolean(row) + ', in state ' + held + ', order ' + order.join(','));
+        });
+
+        await add('a change outside the drawn window does not redraw', async () => {
+          await T.openChat('c-big');
+          await settle(250);
+          const before = document.querySelector('#message-list [data-message-id]');
+          // A message far above the window, edited where it lies. The rows on
+          // screen are the same rows, so nothing has to be drawn again.
+          const far = S.state.messages.get('c-big')[0];
+          far.text = 'edited far above the window';
+          T.onMessageUpserted();
+          await settle(150);
+          const after = document.querySelector('#message-list [data-message-id]');
+          return (before !== null && before === after)
+            || 'the thread redrew for a change nobody can see';
         });
       }
     })()
