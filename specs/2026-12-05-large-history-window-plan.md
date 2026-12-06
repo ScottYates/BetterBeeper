@@ -119,6 +119,14 @@ async function main() {
     return W.shouldMoveWindow(wanted, wanted, 5000, 5020) === false || 'it moved anyway';
   });
 
+  await add('a window that already matches does not move at the top edge', () => {
+    // The reader is within the margin of the top of the window, so the edge
+    // tests on their own would move it. Only the "already matches" rule stops
+    // that, which is what makes that rule load-bearing.
+    const wanted = W.windowRange(10000, 50, 70);
+    return W.shouldMoveWindow(wanted, wanted, 50, 70) === false || 'it moved anyway';
+  });
+
   await add('the window moves when the reader nears its top edge', () => {
     const current = { start: 4750, end: 5171 };
     const wanted = W.windowRange(10000, 4800, 4820);
@@ -193,6 +201,9 @@ export const WINDOW_MARGIN = 60;
  * `first` and `last` are indices into the whole conversation and `total` is
  * its length. The range always contains both, and never more than the
  * conversation holds.
+ *
+ * `start` is inclusive and `end` is exclusive, so the caller draws
+ * `all.slice(start, end)`.
  */
 export function windowRange(total, first, last, above = WINDOW_ABOVE, below = WINDOW_BELOW) {
   const n = Math.max(0, Math.floor(Number(total) || 0));
@@ -211,6 +222,10 @@ export function windowRange(total, first, last, above = WINDOW_ABOVE, below = WI
  * Moving the window redraws every drawn row, so it is only worth doing when
  * the reader is close enough to an edge that the next rows would run out, or
  * when the drawn range has grown well past the window the rule asks for.
+ *
+ * `nearBottom` compares the exclusive `end` with the last visible row, so it
+ * is one row more generous than the rows actually below the reader. The
+ * margin is a threshold, not a count.
  */
 export function shouldMoveWindow(current, wanted, first, last, margin = WINDOW_MARGIN) {
   if (!current) return true;
@@ -225,7 +240,7 @@ export function shouldMoveWindow(current, wanted, first, last, margin = WINDOW_M
 - [ ] **Step 4: run the check again**
 
 Run: `npm run check:syntax --silent` then `electron tools/run-check.js tools/thread-window-check.js`
-Expected: `11/11 checks passed`, exit 0.
+Expected: `12/12 checks passed`, exit 0.
 
 - [ ] **Step 5: add the npm script**
 
@@ -236,7 +251,7 @@ In `package.json` (LF, do not reformat the file), add after `"check:threadsearch
 ```
 
 Run: `npm run check:threadwindow --silent`
-Expected: `11/11 checks passed`.
+Expected: `12/12 checks passed`.
 
 - [ ] **Step 6: commit**
 
@@ -1032,7 +1047,7 @@ const MUTATIONS = [
     file: 'window',
     from: '  if (current.start === wanted.start && current.end === wanted.end) return false;\n',
     to: '',
-    expect: 'a window that already matches does not move',
+    expect: 'a window that already matches does not move at the top edge',
   },
   {
     what: 'the thread draws the whole conversation',
