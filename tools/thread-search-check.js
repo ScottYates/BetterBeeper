@@ -289,6 +289,25 @@ async function main() {
               hasMore: false,
               complete: true,
             }),
+            // The rows either side of a timestamp. A read of the store that is
+            // bounded, rather than a walk back through every older page.
+            around: async (chatID, ts, opts) => {
+              const before = opts?.before ?? 100;
+              const after = opts?.after ?? 100;
+              const known = [
+                bubble('m0', 500, 'the oldest battery', 'a2'),
+                bubble('m1', 1000, 'the battery is flat', 'a2'),
+                bubble('m2', 2000, 'a battery in the bag', 'a2'),
+                bubble('m3', 3000, 'batt batt batt', 'a1'),
+              ];
+              return envelope({
+                messages: known.filter(
+                  (m) => m.timestamp >= ts - before && m.timestamp <= ts + after,
+                ),
+                hasBefore: true,
+                hasAfter: true,
+              });
+            },
             upsert: async () => envelope({ written: 1 }),
             search: async () => envelope([]),
             searchInChat: async (chatID, query) => {
@@ -512,8 +531,8 @@ async function main() {
             || ('the refresh was not queued for ' + JSON.stringify(refreshCalls));
         });
 
-        await add('a hit older than the window is paged into view', async () => {
-          const reached = await T.loadHistoryUntil(500);
+        await add('a hit older than the drawn window is reached', async () => {
+          const reached = await T.centreOn(500);
           await settle(200);
           const list = document.getElementById('message-list');
           return (reached === true && list.querySelector('[data-message-id="m0"]') !== null)
@@ -521,9 +540,9 @@ async function main() {
               + Boolean(list.querySelector('[data-message-id="m0"]')));
         });
 
-        await add('CONTROL: paging to a hit that is already on screen does nothing', async () => {
-          const reached = await T.loadHistoryUntil(9000);
-          return reached === true || ('reached ' + reached);
+        await add('CONTROL: a timestamp the conversation does not hold is not reached', async () => {
+          const reached = await T.centreOn(9000);
+          return reached === false || ('reached ' + reached);
         });
 
         // --- the results window -------------------------------------------

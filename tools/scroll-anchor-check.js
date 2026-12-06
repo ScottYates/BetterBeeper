@@ -190,6 +190,18 @@ async function main() {
             });
           },
           upsert: async () => envelope({ written: 1 }),
+          around: async (chatID, ts, opts) => {
+            const before = opts?.before ?? 100;
+            const after = opts?.after ?? 100;
+            const source = chatID === 'c4' || chatID === 'c6' ? small : all;
+            return envelope({
+              messages: source
+                .filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after)
+                .map((m) => ({ ...m, chatID })),
+              hasBefore: true,
+              hasAfter: true,
+            });
+          },
           search: async () => envelope([]),
           searchInChat: async (chatID, query) => envelope(searchImpl(chatID, query)),
           status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),

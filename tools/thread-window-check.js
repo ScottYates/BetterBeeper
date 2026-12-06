@@ -171,6 +171,12 @@ async function harnessCases() {
           ...bubble(i), id: 's' + i, chatID: 'c-small',
         }));
         let pageCalls = 0;
+        // The order the app asked for things in. A search hands its list of
+        // matches over before it moves the thread onto one of them: moving
+        // the thread reads from the store, and on a long conversation the
+        // reader should not wait for that to see what was found.
+        const order = [];
+        const shown = [];
 
         window.beeper = {
           on: { searchResultsReveal: () => {} },
@@ -186,7 +192,7 @@ async function harnessCases() {
             get: async () => envelope(null),
           },
           search: {
-            resultsShow: async () => envelope(true),
+            resultsShow: async (payload) => { order.push('show'); shown.push(payload); return envelope(true); },
             resultsState: async () => envelope(true),
             resultsClose: async () => envelope(true),
           },
@@ -196,9 +202,23 @@ async function harnessCases() {
               pageCalls += 1;
               return envelope({ messages: [], hasMore: false, complete: true });
             },
+            around: async (chatID, ts, opts) => {
+              order.push('around');
+              const before = opts?.before ?? 100;
+              const after = opts?.after ?? 100;
+              return envelope({
+                messages: BIG.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
+                hasBefore: true,
+                hasAfter: true,
+              });
+            },
             upsert: async () => envelope({ written: 1 }),
             search: async () => envelope([]),
-            searchInChat: async () => envelope([]),
+            searchInChat: async (chatID, query) => envelope(
+              String(query || '').trim() === 'message 100'
+                ? [{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }]
+                : [],
+            ),
             status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),
             refresh: async () => envelope({ queued: true }),
             jobs: async () => envelope({ jobs: [] }),
@@ -423,6 +443,30 @@ async function harnessCases() {
         await add('CONTROL: a timestamp after every message is not drawn on', () =>
           T.drawWindowOn(null, Number.MAX_SAFE_INTEGER) === false
           || 'it claimed to reach a message that is not there');
+
+        // --- a search hit re-centres the drawn window ----------------------
+
+        await T.openChat('c-big');
+        await settle(250);
+
+        await add('a hit further back than the drawn window is reached', async () => {
+          order.length = 0;
+          const field = document.getElementById('thread-search-input');
+          document.getElementById('btn-thread-search').click();
+          field.value = 'message 100';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(500);
+          const row = document.querySelector('[data-message-id="m100"]');
+          const marks = document.querySelectorAll('#message-list mark.ts-hit').length;
+          return (Boolean(row) && marks > 0) || ('row ' + Boolean(row) + ', marks ' + marks);
+        });
+
+        await add('the results window is asked for before the thread is moved', () =>
+          (order[0] === 'show' && order.includes('around'))
+          || ('order was ' + order.join(',')));
+
+        await add('CONTROL: reaching it did not draw the whole conversation', () =>
+          drawnRows() <= maxRows || ('drew ' + drawnRows()));
       }
     })()
   `;

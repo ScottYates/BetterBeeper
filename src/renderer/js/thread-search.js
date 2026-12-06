@@ -111,7 +111,7 @@ let deps = {
   renderAll: () => {},
   focusComposer: () => {},
   scrollToMessage: () => {},
-  loadHistoryUntil: async () => false,
+  centreOn: async () => false,
 };
 
 let activeQuery = '';
@@ -271,8 +271,11 @@ async function runSearch() {
     counter().textContent = hits.length ? `1 of ${hits.length}` : 'No matches';
   }
   applyThreadSearchHighlights();
-  if (hits.length) await goTo(0);
+  // The list of matches is handed over before the thread is moved onto one of
+  // them. Moving the thread reads from the store, and on a long conversation
+  // the reader should not wait for that to see what was found.
   showResults();
+  if (hits.length) await goTo(0);
 }
 
 /**
@@ -333,7 +336,7 @@ async function step(direction) {
  *
  * A hit that is not on screen is brought into the window first: a hit only
  * Beeper knows about has to be fetched, and a hit the store holds but the
- * thread has not drawn has to be paged in.
+ * thread has not drawn has to have the window moved onto it.
  *
  * A hit that still cannot be drawn is said so rather than hidden. The old
  * behaviour was to scroll to the newest message when the row was not there,
@@ -351,8 +354,9 @@ async function goTo(index) {
     await fetchRemoteHit(hit);
     node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);
   } else if (!node) {
-    await deps.loadHistoryUntil(hit.ts);
-    deps.renderAll();
+    // The hit is in the store but not in the drawn window, so the window is
+    // moved onto it rather than the conversation being paged back to it.
+    await deps.centreOn(hit.ts);
     node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);
   }
 

@@ -210,7 +210,7 @@ export function initThread() {
     renderAll: () => renderAll(),
     focusComposer: () => focusComposer(),
     scrollToMessage: (id) => scrollToMessage(id),
-    loadHistoryUntil: (ts) => loadHistoryUntil(ts),
+    centreOn: (ts) => centreOn(ts),
   });
 
   // The edit session: the up arrow opens the last message that can be
@@ -628,10 +628,9 @@ async function focusMessageOnOpen() {
 
   let node = find();
   if (!node && ts) {
-    await loadHistoryUntil(ts);
-    // The reader may have moved to another chat while this paged.
+    await centreOn(ts);
+    // The reader may have moved to another chat while this read.
     if (state.activeChatID !== chatID) return;
-    renderAll();
     node = find();
   }
 
@@ -2516,54 +2515,37 @@ async function loadOlder() {
 }
 
 /**
- * Page backwards until the window reaches a timestamp.
+ * Put the drawn window on a timestamp, reading only the rows around it.
  *
- * A search can find a message that is in the store but not on screen, and
- * scrolling to it means drawing it first. The scroll position is not
- * preserved across these pages, because the user asked to be put on the
- * message rather than left where they were.
+ * A search can land anywhere in a conversation of tens of thousands of
+ * messages. Paging backwards from the newest message to get there read
+ * thousands of rows into memory and drew every one of them; this reads the
+ * neighbourhood of the timestamp and moves the window onto it.
  *
- * The cap is a guard against a loop that never ends, not a policy about how
- * far back a search may reach. It used to be twenty pages - a thousand
- * messages - and a hit older than that was never drawn, so every step
- * through those hits fell back to scrolling to the newest message instead.
- * The store itself says when there is nothing older, and that is the real
- * end; the cap is only there for a store that keeps answering "yes, more".
+ * The reader is being put on a message on purpose, so their old place is not
+ * preserved: the caller scrolls to the row afterwards.
  *
- * Returns true when the window reached the timestamp. The caller does not
- * trust it: it looks for the row itself, because the row is what has to be on
- * screen, and a hit that is still not drawn is said so rather than scrolled
- * to.
+ * Returns true when the window was moved onto the timestamp.
  */
-export async function loadHistoryUntil(targetTs, maxPages = 400) {
+export async function centreOn(targetTs) {
   const chatID = state.activeChatID;
   if (!chatID) return false;
 
-  for (let page = 0; page < maxPages; page += 1) {
-    const oldest = renderableMessages(chatID)[0];
-    if (!oldest) return false;
-    // The oldest drawn message is already older than the hit, so the window
-    // reaches it.
-    if (millisOf(oldest.timestamp) <= Number(targetTs)) {
-      // The store holds it now, so the window can go there. Without this the
-      // message is in the store and not on the screen, and the reader cannot
-      // be put on it.
-      drawWindowOn(null, Number(targetTs));
-      return true;
-    }
+  const result = await call(
+    () => api.history.around(chatID, targetTs, { before: WINDOW_ABOVE, after: WINDOW_BELOW }),
+    { context: 'older messages' },
+  );
+  if (!result || state.activeChatID !== chatID) return false;
 
-    const result = await call(
-      () => api.history.page(chatID, { before: oldest.id, limit: 50 }),
-      { context: 'older messages' },
-    );
-    if (!result || state.activeChatID !== chatID) return false;
-    const items = result.messages || [];
-    if (!items.length) return false;
-
-    upsertMessages(chatID, items);
-    hasMore = Boolean(result.hasMore);
-  }
-  return false;
+  upsertMessages(chatID, result.messages || []);
+  // The window is put on the timestamp by the rule Task 2 built, so its edges
+  // follow their own messages when anything else arrives. It says so when the
+  // timestamp is not in the conversation at all: a window put on the newest
+  // message would answer a question nobody asked.
+  if (!drawWindowOn(null, Number(targetTs))) return false;
+  viewportAnchor = null;
+  renderAll();
+  return true;
 }
 
 /** Epoch millis from a timestamp in any of Beeper's shapes. */
