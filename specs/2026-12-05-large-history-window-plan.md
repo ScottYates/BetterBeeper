@@ -269,10 +269,11 @@ Message: `feat(thread): the rule for which rows of a conversation are drawn`
 **Files:**
 - Modify: `src/renderer/js/thread.js`
 - Modify: `tools/thread-window-check.js`
+- Modify: `tools/scroll-anchor-check.js`
 
 **Interfaces:**
 - Consumes: `windowRange`, `shouldMoveWindow`, `WINDOW_ABOVE`, `WINDOW_BELOW` from `./thread-window.js`.
-- Produces: module state `drawn` (`{ start, end }`); internal `drawnWindow()` returning `{ all, messages }`; exported `threadWindow()` returning `{ start, end, total }`; exported `onMessageUpserted()`; internal `visibleRange()` returning `{ first, last }` or `null`; internal `moveWindowIfNeeded()`.
+- Produces: module state `drawn` (`{ start, end }`); internal `drawnWindow()` returning `{ all, messages }`; exported `threadWindow()` returning `{ start, end, total }`; exported `onMessageUpserted()`; exported `renderAll()`; exported `drawWindowOn(messageID, ts)` returning false when the message is not in the conversation; internal `visibleRange()` returning `{ first, last }` or `null`; internal `moveWindowIfNeeded()`.
 
 - [ ] **Step 1: write the failing cases**
 
@@ -424,6 +425,58 @@ async function body() {
       || ('paged ' + (pageCalls - before) + ' times, start is '
         + T.threadWindow().start);
   });
+
+  await add('a message arriving in front of the window drops none of its rows', async () => {
+    await T.openChat('c-big');
+    await settle(250);
+    T.drawWindowOn('m5000');
+    T.renderAll();
+    await settle(200);
+    const before = [...document.querySelectorAll('#message-list [data-message-id]')]
+      .map((row) => row.dataset.messageId);
+    // An older message lands in front of everything the window covers, so
+    // every index after it moves along by one.
+    S.upsertMessages('c-big', [{ ...bubble(0), id: 'm-older', timestamp: 900 }]);
+    T.onMessageUpserted();
+    await settle(200);
+    const after = new Set([...document.querySelectorAll('#message-list [data-message-id]')]
+      .map((row) => row.dataset.messageId));
+    const lost = before.filter((id) => !after.has(id));
+    return lost.length === 0 || ('dropped ' + lost.join(','));
+  });
+
+  await add('a message arriving inside the window drops none of its rows', async () => {
+    await T.openChat('c-big');
+    await settle(250);
+    T.drawWindowOn('m5000');
+    T.renderAll();
+    await settle(200);
+    const before = [...document.querySelectorAll('#message-list [data-message-id]')]
+      .map((row) => row.dataset.messageId);
+    // Between two drawn rows, so the rows after it move along by one.
+    S.upsertMessages('c-big', [{ ...bubble(5000), id: 'm-inside', timestamp: 6000.5 }]);
+    T.onMessageUpserted();
+    await settle(200);
+    const after = new Set([...document.querySelectorAll('#message-list [data-message-id]')]
+      .map((row) => row.dataset.messageId));
+    const lost = before.filter((id) => !after.has(id));
+    return lost.length === 0 || ('dropped ' + lost.join(','));
+  });
+
+  await add('a message outside the drawn window can be drawn on', async () => {
+    await T.openChat('c-big');
+    await settle(250);
+    const reached = T.drawWindowOn('m100');
+    T.renderAll();
+    await settle(200);
+    const row = document.querySelector('[data-message-id="m100"]');
+    return (reached === true && Boolean(row) && drawnRows() <= maxRows)
+      || ('reached ' + reached + ', row ' + Boolean(row) + ', drew ' + drawnRows());
+  });
+
+  await add('CONTROL: a timestamp after every message is not drawn on', () =>
+    T.drawWindowOn(null, Number.MAX_SAFE_INTEGER) === false
+    || 'it claimed to reach a message that is not there');
 }
 ```
 
@@ -496,6 +549,8 @@ In `onMessageUpserted()`:
 - Change the hint condition `if (hasMore) {` to `if (drawn.start > 0 || hasMore) {`.
 
 The rebuild below it already loops over `messages`, so it now draws the window without any other change.
+
+`renderAll()` and `drawWindowOn()` are exported as well, so a check can put the window on a message and draw it. `drawWindowOn()` returns false when the message is not in the conversation: it does not fall back to the newest message, because a caller told the window reached a timestamp it never reached would scroll the reader somewhere they did not ask for.
 
 Add beside `captureViewportAnchor()`:
 
@@ -571,15 +626,21 @@ In `openChat()`, beside `hasMore = false;`, add:
 Run: `npm run check:syntax --silent` then `npm run check:threadwindow --silent`
 Expected: all cases PASS. The paging case reads `pageCalls`, which counts the stubbed `history.page`; the stubbed `history.open` already answers `hasMore: true`, so the short conversation offers scroll-back.
 
-- [ ] **Step 5: run the neighbouring checks**
+- [ ] **Step 5: re-point the reconnect case in `tools/scroll-anchor-check.js`**
+
+The case `a reconnect that brings earlier history back leaves the reader where they were` asserts `hintWasGone && Boolean(hint()) && samePlace(...) && !atBottomNow()`. Its premise - no hint on screen before the reconnect - only held when every message was drawn; under the window the hint is on screen whenever there is anything above the window. Keep the case's name, the substance of its comment and its assertion, and make the premise true: before the reconnect the reader is at the top of the conversation, the window starts at 0, and the store holds nothing older, so no hint is drawn; the reconnect then brings earlier history back, so the hint appears above the reader and must not shift them.
+
+Then prove the case still bites: break `onMessageUpserted()`'s anchor line (`const anchor = stick ? null : currentViewportAnchor();` to `const anchor = null;`), run `npm run check:scrollanchor --silent`, expect that case to FAIL, restore the file in a `finally` and verify the restore by content hash. `tools/scroll-anchor-redproof.js` names this case, so a case that no longer fails under that break would leave the proof with a hole.
+
+- [ ] **Step 6: run the neighbouring checks**
 
 Run: `npm run check:threadsearch --silent`, `npm run check:scrollanchor --silent`, `npm run check:threadopen --silent`, `npm run check:api --silent`
 Expected: all green. `check:threadsearch` drives the real `thread.js`, so a window that broke the search wiring fails here.
 
-- [ ] **Step 6: commit**
+- [ ] **Step 7: commit**
 
 ```bash
-git add src/renderer/js/thread.js tools/thread-window-check.js
+git add src/renderer/js/thread.js tools/thread-window-check.js tools/scroll-anchor-check.js
 git commit -F <message file>
 ```
 
@@ -786,8 +847,8 @@ Message: `feat(history): read the rows around a timestamp instead of walking bac
 - Modify: `tools/thread-window-check.js`
 
 **Interfaces:**
-- Consumes: `api.history.around` from Task 3; `windowRange`, `WINDOW_ABOVE`, `WINDOW_BELOW` from Task 1; `drawn` from Task 2.
-- Produces: exported `centreOn(targetTs)` returning a boolean; the `deps.centreOn` entry handed to `initThreadSearch`; `loadHistoryUntil` removed.
+- Consumes: `api.history.around` from Task 3; `WINDOW_ABOVE`, `WINDOW_BELOW` from Task 1; `drawWindowOn()`, `renderAll()` and `drawn` from Task 2.
+- Produces: exported `centreOn(targetTs)` returning a boolean - true when the window was put on the timestamp, false when the conversation does not hold it; the `deps.centreOn` entry handed to `initThreadSearch`; `loadHistoryUntil` removed.
 
 - [ ] **Step 1: write the failing cases**
 
@@ -877,13 +938,11 @@ export async function centreOn(targetTs) {
   if (!result || state.activeChatID !== chatID) return false;
 
   upsertMessages(chatID, result.messages || []);
-  const all = renderableMessages(chatID);
-  const target = Number(targetTs);
-  let index = all.findIndex((m) => millisOf(m.timestamp) >= target);
-  if (index < 0) index = Math.max(0, all.length - 1);
-
-  drawn = windowRange(all.length, index, index);
-  atBottom = false;
+  // The window is put on the timestamp by the rule Task 2 built, so its edges
+  // follow their own messages when anything else arrives. It says so when the
+  // timestamp is not in the conversation at all: a window put on the newest
+  // message would answer a question nobody asked.
+  if (!drawWindowOn(null, Number(targetTs))) return false;
   viewportAnchor = null;
   renderAll();
   return true;
@@ -1052,18 +1111,40 @@ const MUTATIONS = [
   {
     what: 'the thread draws the whole conversation',
     file: 'thread',
-    from: '  const messages = all.slice(drawn.start, drawn.end);',
-    to: '  const messages = all;',
+    from: '  return { all, messages: all.slice(drawn.start, drawn.end) };',
+    to: '  return { all, messages: all };',
     expect: 'a ten-thousand-message conversation draws at most the window',
   },
   {
     what: 'the reader is not anchored when rows are dropped',
     file: 'thread',
-    // Two lines, because the same anchor line is written in onMessageUpserted()
-    // as well; `clear(listEl);` is what follows it in renderAll() only.
-    from: '  const anchor = stick ? null : currentViewportAnchor();\n  clear(listEl);',
-    to: '  const anchor = null;\n  clear(listEl);',
+    // The anchor line is written in onMessageUpserted() as well, so the anchor
+    // carries the line that follows it in renderAll() only.
+    from: '  const anchor = stick ? null : currentViewportAnchor();\n  // The window is worked out before the list is emptied, because it is\n  // worked out from the rows the reader can see.\n  const { all, messages } = drawnWindow();',
+    to: '  const anchor = null;\n  // The window is worked out before the list is emptied, because it is\n  // worked out from the rows the reader can see.\n  const { all, messages } = drawnWindow();',
     expect: 'rows dropped above the reader leave them where they were',
+  },
+  {
+    what: 'a message arriving in front of the window moves it off its messages',
+    file: 'thread',
+    // The id lookup that keeps the window's top edge on the message it was on.
+    from: '      const at = all.findIndex((m) => m.id === drawnFrom);\n      if (at >= 0) drawn.start = at;\n',
+    to: '',
+    expect: 'a message arriving in front of the window drops none of its rows',
+  },
+  {
+    what: 'a message outside the drawn window cannot be drawn on',
+    file: 'thread',
+    from: '  drawn = windowRange(all.length, at, at);',
+    to: '  return false;',
+    expect: 'a message outside the drawn window can be drawn on',
+  },
+  {
+    what: 'a timestamp the conversation does not hold falls back to the newest message',
+    file: 'thread',
+    from: '  if (at < 0) return false;',
+    to: '  if (at < 0) at = all.length - 1;',
+    expect: 'CONTROL: a timestamp after every message is not drawn on',
   },
   {
     what: 'the store is never paged at the top of the drawn window',
@@ -1113,15 +1194,17 @@ const MUTATIONS = [
 ];
 ```
 
+Task 2 reshaped `renderAll()`, `drawnWindow()` and `onMessageUpserted()`, so read the source as it stands when this task runs and write every anchor against it. An anchor that does not match exactly once is a hole; correct the anchor, never loosen the mutation.
+
 - [ ] **Step 2: check the patterns before running anything**
 
 Run: `node tools/thread-window-redproof.js --dry-run`
-Expected: `10 mutation patterns match the source exactly once`, exit 0. A `PATTERNS FAILED` line means an anchor does not match the file: read the file and correct the anchor, never loosen the mutation.
+Expected: `13 mutation patterns match the source exactly once`, exit 0. A `PATTERNS FAILED` line means an anchor does not match the file: read the file and correct the anchor, never loosen the mutation.
 
 - [ ] **Step 3: run the proof**
 
 Run: `node tools/thread-window-redproof.js`
-Expected: `9/9 mutations caught by the check they were written for` and `1/1 neutral rewrites tolerated`, exit 0.
+Expected: `12/12 mutations caught by the check they were written for` and `1/1 neutral rewrites tolerated`, exit 0.
 
 - [ ] **Step 4: add the script and the docs**
 
@@ -1172,6 +1255,8 @@ Run every `check:*` script in `package.json` except `check:live`, `check:paste-l
 Expected: every suite green. `check:released` is expected red until a release exists; report it rather than fixing it.
 
 - [ ] **Step 2: the slow scroll-anchor proof**
+
+`tools/scroll-anchor-redproof.js` breaks rules by exact text, and Task 2 changed some of that text: the scroll-up hint condition in `onMessageUpserted()` is now `if (drawn.start > 0 || hasMore) {`, and `renderAll()` works the window out before it clears the list. Read the proof's `MUTATIONS` against the source as it stands and re-point every anchor that no longer matches exactly once. A mutation that reports SKIP is a hole and a non-zero exit: correct the anchor, never loosen the mutation, and do not change what a mutation breaks.
 
 Run: `node tools/scroll-anchor-redproof.js`
 Expected: exit 0, every mutation caught. This is the mechanism eviction leans on, so a red here blocks the work. It takes 45 to 60 minutes; do not run it through the sweep.
