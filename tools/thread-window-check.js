@@ -5,15 +5,41 @@
  * window. The cases that need a real thread are added by the tasks that
  * change it.
  *
+ * The second half drives the real thread against the real markup, so a
+ * window the thread draws wrongly fails here rather than in a conversation
+ * nobody opened. The DOM is generated from the real index.html, so the check
+ * cannot drift from the app, and the API boundary is stubbed so no account
+ * and no network are needed.
+ *
  * Run with `npm run check:threadwindow`.
  */
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const harnessGuard = require('./harness-guard');
 
 const ROOT = path.join(__dirname, '..');
 const js = (name) => pathToFileURL(path.join(ROOT, 'src', 'renderer', 'js', name)).href;
+const INDEX_HTML = path.join(ROOT, 'src', 'renderer', 'index.html');
+const HARNESS = path.join(__dirname, '.thread-window-harness.html');
 
-async function main() {
+/** Real markup, real stylesheet, no app scripts. */
+function buildHarness() {
+  const html = fs.readFileSync(INDEX_HTML, 'utf8');
+  const stripped = html
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/href="styles\.css"/g, 'href="../src/renderer/styles.css"')
+    .replace(/(href|src)="\.\//g, '$1="../src/renderer/');
+  fs.writeFileSync(HARNESS, stripped);
+}
+
+/**
+ * The rule on its own, with no thread and no window.
+ *
+ * These cases cannot tell whether the thread draws the window, only whether
+ * the rule the thread asks for is the rule that was asked for.
+ */
+async function pureCases() {
   const W = await import(js('thread-window.js'));
   const cases = [];
   const add = (name, fn) => {
@@ -91,6 +117,255 @@ async function main() {
   await add('CONTROL: nothing drawn yet always moves', () =>
     W.shouldMoveWindow(null, W.windowRange(10, 0, 0), 0, 0) === true || 'it stayed put');
 
+  return cases;
+}
+
+/**
+ * The thread itself: what it draws, and what it does when the reader moves.
+ *
+ * A conversation of ten thousand messages is the case that matters, because
+ * that is the one where drawing everything costs everything.
+ */
+async function harnessCases() {
+  const { app, BrowserWindow } = require('electron');
+  const os = require('os');
+  app.setPath('userData', path.join(os.tmpdir(), 'bb-thread-window-profile'));
+  buildHarness();
+
+  const harness = String.raw`
+    (async () => {
+      const cases = [];
+      const add = async (name, fn) => {
+        let ok = false;
+        let detail = '';
+        try { const r = await fn(); ok = r === true; if (r !== true) detail = String(r); }
+        catch (e) { ok = false; detail = e.message; }
+        cases.push([name, ok, detail]);
+      };
+      const settle = (ms) => new Promise((r) => setTimeout(r, ms || 60));
+
+      // A throw anywhere in the body must not take the cases collected so
+      // far with it: a harness that dies reports one failure and hides the
+      // rest, which is how a broken check looks like a passing one.
+      try {
+        await body();
+      } catch (e) {
+        cases.push(['the harness ran to the end', false, e && (e.stack || e.message)]);
+      }
+      return JSON.stringify(cases);
+
+      async function body() {
+        const W = await import(${JSON.stringify(js('thread-window.js'))});
+        const S = await import(${JSON.stringify(js('state.js'))});
+        const T = await import(${JSON.stringify(js('thread.js'))});
+        const envelope = (data) => ({ ok: true, data });
+        const bubble = (i) => ({
+          id: 'm' + i, chatID: 'c-big', accountID: 'a1', senderID: 'a2',
+          senderName: 'Them', text: 'message ' + i, timestamp: 1000 + i,
+          isSender: false, type: 'TEXT',
+        });
+        const BIG = Array.from({ length: 10000 }, (_, i) => bubble(i));
+        // A second, short conversation. Its window already starts at 0, which is the
+        // only state in which the thread asks the store for more.
+        const SMALL = Array.from({ length: 300 }, (_, i) => ({
+          ...bubble(i), id: 's' + i, chatID: 'c-small',
+        }));
+        let pageCalls = 0;
+
+        window.beeper = {
+          on: { searchResultsReveal: () => {} },
+          chats: {
+            list: async () => envelope([]), get: async () => envelope(null),
+            patch: async () => envelope({}), markRead: async () => envelope(true),
+            markUnread: async () => envelope(true), archive: async () => envelope(true),
+            create: async () => envelope({}),
+          },
+          messages: {
+            list: async () => envelope({ items: [], hasMore: false }),
+            search: async () => envelope({ items: [] }),
+            get: async () => envelope(null),
+          },
+          search: {
+            resultsShow: async () => envelope(true),
+            resultsState: async () => envelope(true),
+            resultsClose: async () => envelope(true),
+          },
+          history: {
+            open: async () => envelope({ messages: [], hasMore: true, complete: false }),
+            page: async () => {
+              pageCalls += 1;
+              return envelope({ messages: [], hasMore: false, complete: true });
+            },
+            upsert: async () => envelope({ written: 1 }),
+            search: async () => envelope([]),
+            searchInChat: async () => envelope([]),
+            status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),
+            refresh: async () => envelope({ queued: true }),
+            jobs: async () => envelope({ jobs: [] }),
+          },
+        };
+
+        // The app shell is hidden until the app boots, and the harness does
+        // not run main.js. Without the shell shown the message list has no
+        // height, so nothing in it can be measured and every case about
+        // where a row sits would be about a row that is nowhere.
+        document.getElementById('app').hidden = false;
+
+        T.initThread();
+        S.state.chats.set('c-big', {
+          id: 'c-big', accountID: 'a1', title: 'A long conversation', type: 'single',
+          participants: { items: [{ isSelf: true }, { isSelf: false }] },
+        });
+        S.state.accounts.push({ accountID: 'a1', user: { id: 'a1' } });
+        S.upsertMessages('c-big', BIG);
+        await T.openChat('c-big');
+        await settle(200);
+
+        const drawnRows = () => document.querySelectorAll('#message-list [data-message-id]').length;
+        const maxRows = W.WINDOW_ABOVE + W.WINDOW_BELOW;
+        // The rows the reader can see. The window covers the reader as well
+        // as the rows kept above and below, so once the window has moved the
+        // drawn rows are the two halves and a screenful, not the two halves
+        // on their own.
+        const screenful = () => {
+          const list = document.getElementById('message-list');
+          const box = list.getBoundingClientRect();
+          return [...list.querySelectorAll('[data-message-id]')].filter((row) => {
+            const rect = row.getBoundingClientRect();
+            return rect.bottom > box.top + 1 && rect.top < box.bottom;
+          }).length;
+        };
+        const maxDrawn = () => maxRows + screenful();
+
+        // A reader's scroll comes with the input that caused it. The app
+        // ignores the scroll events it caused itself for a moment after it
+        // scrolls the list, and real input closes that window at once, so a
+        // scroll without it is swallowed and the list is pinned back to the
+        // bottom instead of moving.
+        const readerScrolls = (list, top) => {
+          list.dispatchEvent(new Event('wheel'));
+          list.scrollTop = top;
+          list.dispatchEvent(new Event('scroll'));
+        };
+
+        await add('a ten-thousand-message conversation draws at most the window', () =>
+          (drawnRows() > 0 && drawnRows() <= maxRows) || ('drew ' + drawnRows()));
+
+        await add('the newest message is drawn when the chat opens', () => {
+          const rows = document.querySelectorAll('#message-list [data-message-id]');
+          return rows[rows.length - 1].dataset.messageId === 'm9999' || 'the newest row is missing';
+        });
+
+        await add('CONTROL: the store still holds every message', () =>
+          S.state.messages.get('c-big').length === 10000
+          || ('state holds ' + S.state.messages.get('c-big').length));
+
+        await add('the window is reported for a check to read', () => {
+          const w = T.threadWindow();
+          return (w.total === 10000 && w.end === 10000 && w.end - w.start <= maxRows)
+            || ('got ' + JSON.stringify(w));
+        });
+
+        await add('scrolling to the top of the drawn window moves it up', async () => {
+          const before = T.threadWindow().start;
+          const list = document.getElementById('message-list');
+          readerScrolls(list, 0);
+          await settle(250);
+          const after = T.threadWindow().start;
+          return (after < before && drawnRows() <= maxDrawn())
+            || ('before ' + before + ', after ' + after + ', drew ' + drawnRows());
+        });
+
+        await add('rows dropped above the reader leave them where they were', async () => {
+          // The reader scrolls up until the window drops the rows above them
+          // and draws the ones out of reach. The place they were looking at
+          // has to survive that: the thread redraws every row it draws, and
+          // the reader's row must land back where it was.
+          const list = document.getElementById('message-list');
+          const top = list.getBoundingClientRect().top;
+          const firstVisible = () => [...list.querySelectorAll('[data-message-id]')]
+            .find((row) => row.getBoundingClientRect().bottom > top + 1);
+
+          const start = T.threadWindow().start;
+          for (let step = 0; step < 100; step += 1) {
+            // The reader's place, read before the step that drops the rows
+            // above them.
+            const row = firstVisible();
+            if (!row) return 'there is no row on screen';
+            const id = row.dataset.messageId;
+            const offset = row.getBoundingClientRect().top - top;
+
+            // How far the reader actually moves. The rows they were looking
+            // at move down by this much, and the window that moves with them
+            // must not move them any further.
+            const delta = Math.min(200, list.scrollTop);
+            readerScrolls(list, Math.max(0, list.scrollTop - 200));
+            await settle(20);
+
+            // The window has not reached the reader yet, so nothing has been
+            // dropped and there is nothing to say about it.
+            if (T.threadWindow().start === start) continue;
+
+            const now = document.querySelector('[data-message-id="' + id + '"]');
+            if (!now) return 'the message the reader was looking at is no longer drawn';
+            const moved = Math.abs((now.getBoundingClientRect().top - top) - (offset + delta));
+            return moved < 2 || ('it moved ' + moved.toFixed(1) + 'px');
+          }
+          return 'the window never moved';
+        });
+
+        await add('a message arriving in the conversation draws at most the window', async () => {
+          // The other way the thread draws itself. A message that arrives while the
+          // reader is further up must not rebuild ten thousand rows either.
+          S.upsertMessages('c-big', [bubble(10000)]);
+          T.onMessageUpserted();
+          await settle(250);
+          return (drawnRows() > 0 && drawnRows() <= maxDrawn()
+            && S.state.messages.get('c-big').length === 10001)
+            || ('drew ' + drawnRows() + ', state holds '
+              + S.state.messages.get('c-big').length);
+        });
+
+        await add('reaching the top of the drawn window pages the store', async () => {
+          // A conversation short enough that the window already starts at 0. On the
+          // long one the reader is a window away from the start, so this is the only
+          // state in which the store is asked for more.
+          S.state.chats.set('c-small', {
+            id: 'c-small', accountID: 'a1', title: 'A short conversation', type: 'single',
+            participants: { items: [{ isSelf: true }, { isSelf: false }] },
+          });
+          S.upsertMessages('c-small', SMALL);
+          await T.openChat('c-small');
+          await settle(250);
+          const before = pageCalls;
+          const list = document.getElementById('message-list');
+          readerScrolls(list, 0);
+          await settle(500);
+          return (pageCalls > before && T.threadWindow().start === 0)
+            || ('paged ' + (pageCalls - before) + ' times, start is '
+              + T.threadWindow().start);
+        });
+      }
+    })()
+  `;
+
+  await app.whenReady();
+  harnessGuard(app, { label: 'check:threadwindow', ms: 120000 });
+  const win = new BrowserWindow({ show: false });
+  await win.loadFile(HARNESS);
+  let cases;
+  try {
+    const result = await win.webContents.executeJavaScript(harness, true);
+    cases = JSON.parse(result);
+  } catch (err) {
+    cases = [['the browser harness ran to the end', false, err.message]];
+  }
+  app.exit(0);
+  return cases;
+}
+
+async function main() {
+  const cases = (await pureCases()).concat(await harnessCases());
   let failed = 0;
   for (const [name, ok, detail] of cases) {
     if (!ok) failed++;

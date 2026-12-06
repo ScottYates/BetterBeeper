@@ -22,6 +22,7 @@ import {
   deliveryText,
 } from './read-receipts.js';
 import { initThreadSearch, applyThreadSearchHighlights, closeThreadSearch, toMillis } from './thread-search.js';
+import { windowRange, shouldMoveWindow, WINDOW_ABOVE, WINDOW_BELOW } from './thread-window.js';
 import { shouldMarkOnTyping } from './type-read.js';
 import {
   initComposerEdit,
@@ -127,6 +128,23 @@ let focusMessageID = null;
 let focusMessageTs = null;
 let lastThreadSignature = null;
 const renderedNodes = new Map();
+// The rows of the conversation that are drawn. The store keeps every message;
+// this is how many of them are in the DOM. See thread-window.js for the rule.
+let drawn = { start: 0, end: 0 };
+// The message the drawn window starts at. Older messages arriving in front of
+// the window push every index along, so the window follows this message
+// rather than the number it started at.
+let drawnFrom = null;
+// The message the drawn window ends at, for the same reason: a message that
+// arrives in the middle of the conversation pushes the rows after it along, and
+// a window that kept its numbers would drop the newest message off the end.
+let drawnTo = null;
+// Whether the window has just been set: by the reader scrolling, or by the
+// reader being put on a message. The window is worked out from the rows the
+// reader can see, and those are the rows the window drew: after the window
+// has been set they are the wrong ones, and the window would be pulled
+// straight back to where it was.
+let windowSet = false;
 
 /**
  * React to the backfill queue.
@@ -382,7 +400,7 @@ export function initThread() {
   // never theirs.
   const maybeLoadOlder = debounce((chatID) => {
     if (chatID !== state.activeChatID) return;
-    if (messageList.scrollTop < 200 && hasMore && !loadingOlder) loadOlder();
+    if (drawn.start === 0 && messageList.scrollTop < 200 && hasMore && !loadingOlder) loadOlder();
   }, 140);
 
   messageList.addEventListener('scroll', () => {
@@ -399,9 +417,15 @@ export function initThread() {
     // read from the screen again. The app's own moves keep the place they were
     // given, which is what stops a redraw creeping by a fraction of a pixel
     // every time.
+    //
+    // This is read before the window moves, not after: the window is drawn
+    // again when it moves, and the redraw puts the remembered place back, so
+    // a place read after the move would be the one the move has already
+    // disturbed.
     if (appScrollTop === null || Math.abs(messageList.scrollTop - appScrollTop) > 0.5) {
       viewportAnchor = captureViewportAnchor();
     }
+    moveWindowIfNeeded();
   });
 
   // Real input ends the settle window immediately, so the guard can never
@@ -498,6 +522,9 @@ export async function openChat(chatID, { focusMessageID: focusId, focusMessageTs
   // first. This chat's scroll-back is whatever the store says below; until
   // then the header belongs to no chat rather than to the last one.
   hasMore = false;
+  drawn = { start: 0, end: 0 };
+  drawnFrom = null;
+  drawnTo = null;
   const cached = renderableMessages(chatID);
   if (cached.length) {
     renderAll();
@@ -613,6 +640,13 @@ async function focusMessageOnOpen() {
       if (state.activeChatID !== chatID) return;
       renderAll();
       node = find();
+      if (!node) {
+        // The store holds it now, but the window is not on it. The window
+        // moves onto it, so the row can be drawn.
+        drawWindowOn(message.id, millisOf(message.timestamp));
+        renderAll();
+        node = find();
+      }
     }
   }
 
@@ -1227,6 +1261,98 @@ export function markReadOnReturn() {
 // Rendering messages
 // ---------------------------------------------------------------------------
 
+/**
+ * The rows to draw: the whole conversation, and the window of it.
+ *
+ * A reader at the bottom is following the newest messages, so the window
+ * follows them too. Anywhere else the window is worked out from the rows the
+ * reader can see, so it keeps the room above and below them that the rule
+ * asks for, and it is moved when the reader scrolls or is put on a message.
+ */
+function drawnWindow() {
+  const all = renderableMessages(state.activeChatID);
+  const total = all.length;
+  const placed = windowSet;
+  windowSet = false;
+  if (atBottom) {
+    drawn = { start: Math.max(0, total - (WINDOW_ABOVE + WINDOW_BELOW)), end: total };
+  } else {
+    // The window stays on the messages it was on. A message arriving in front
+    // of it pushes every index along, and a message arriving in the middle of
+    // it pushes the rows after it along, so both edges are found by id rather
+    // than by the number they had. Without this the window would still cover
+    // the right number of rows, and they would be the wrong ones: the
+    // reader's own messages would drop off the screen the moment a page
+    // landed, and the newest message would drop off the end of the window the
+    // moment anything landed in the middle of the conversation.
+    if (drawnFrom) {
+      const at = all.findIndex((m) => m.id === drawnFrom);
+      if (at >= 0) drawn.start = at;
+    }
+    if (drawnTo) {
+      const at = all.findIndex((m) => m.id === drawnTo);
+      if (at >= 0) drawn.end = at + 1;
+    }
+    // The window cannot reach past the end of the conversation, and a window
+    // with nothing in it has no place to keep, so it falls back to the newest
+    // messages: the reader is somewhere, and these are the rows that are
+    // certainly there.
+    if (drawn.end > total) drawn = { start: Math.min(drawn.start, total), end: total };
+    if (drawn.end <= drawn.start) {
+      drawn = { start: Math.max(0, total - (WINDOW_ABOVE + WINDOW_BELOW)), end: total };
+    }
+    // The window is the rule worked out from the reader: the rows above them
+    // and the rows below. It is worked out again on every draw, because a
+    // window that is the wrong size leaves the reader with no room below them
+    // and their place cannot be kept, and because the conversation grows while
+    // they read: a window that does not reach the end of it never draws the
+    // messages that came after it.
+    //
+    // Not straight after the window has been put on a message, though. The
+    // rows on the screen are still the ones the window was on before, and the
+    // window would be pulled straight back to them.
+    const visible = visibleRange();
+    if (visible && !placed) drawn = windowRange(total, visible.first, visible.last);
+  }
+  drawnFrom = all[drawn.start]?.id || null;
+  drawnTo = all[drawn.end - 1]?.id || null;
+  return { all, messages: all.slice(drawn.start, drawn.end) };
+}
+
+/**
+ * Put the drawn window on a message, so a message the store holds but the
+ * window does not cover can be drawn.
+ *
+ * The window is what is drawn, so a message outside it is not on the screen
+ * however much the store holds it. A search hit further back than the
+ * window is the case: the reader cannot be put on a row that is not there.
+ *
+ * The message is named by its id, or by the time it was sent when the id is
+ * not known yet.
+ */
+function drawWindowOn(messageID, ts) {
+  const all = renderableMessages(state.activeChatID);
+  if (!all.length) return false;
+  let at = -1;
+  if (messageID) at = all.findIndex((m) => m.id === messageID);
+  if (at < 0 && ts !== undefined && ts !== null) {
+    at = all.findIndex((m) => millisOf(m.timestamp) >= ts);
+    if (at < 0) at = all.length - 1;
+  }
+  if (at < 0) return false;
+  drawn = windowRange(all.length, at, at);
+  // The messages the window starts and ends at, not the one it was put on:
+  // the window follows its own edges when messages arrive around it.
+  drawnFrom = all[drawn.start]?.id || null;
+  drawnTo = all[drawn.end - 1]?.id || null;
+  // The window has been put on a message, so the next draw uses it as it is
+  // rather than working it out from the rows that are on the screen now.
+  windowSet = true;
+  // The reader has been put on a message, not on the newest one.
+  atBottom = false;
+  return true;
+}
+
 function renderAll() {
   const listEl = $('#message-list');
   const stick = atBottom;
@@ -1234,10 +1360,15 @@ function renderAll() {
   // before it and put back after it. Someone reading further up is not
   // asking to be moved.
   const anchor = stick ? null : currentViewportAnchor();
+  // The window is worked out before the list is emptied, because it is
+  // worked out from the rows the reader can see.
+  const { all, messages } = drawnWindow();
   clear(listEl);
   renderedNodes.clear();
 
-  if (hasMore) {
+  // Anything above the drawn window is reachable by scrolling, whether it is
+  // in memory or still in the store.
+  if (drawn.start > 0 || hasMore) {
     listEl.append(
       el('div', {
         class: 'search-loading',
@@ -1246,7 +1377,6 @@ function renderAll() {
     );
   }
 
-  const messages = renderableMessages(state.activeChatID);
   if (!messages.length) {
     listEl.append(el('div', { class: 'empty-note', text: 'No messages here yet.' }));
   } else {
@@ -1277,7 +1407,7 @@ function renderAll() {
   // screen. Leaving it stale made the next event that changed nothing
   // visible rebuild the whole thread again, which detaches every image in
   // it and restarts an animated GIF.
-  lastThreadSignature = threadSignature(messages);
+  lastThreadSignature = threadSignature(all);
 }
 
 /**
@@ -1387,12 +1517,12 @@ export function threadSignature(messages) {
   return parts.join('|');
 }
 
-function onMessageUpserted() {
+export function onMessageUpserted() {
   // Deleting the last message in a chat is a real state to draw: the list has
   // to be cleared, not left showing what was just removed. So the empty case
   // falls through to the rebuild below, and only a closed thread is ignored.
   if (!state.activeChatID) return;
-  const messages = renderableMessages(state.activeChatID);
+  const { all, messages } = drawnWindow();
 
   // Almost every incoming event changes nothing the thread shows. A typing
   // indicator, a read receipt or a presence update re-renders the same bubbles
@@ -1408,7 +1538,7 @@ function onMessageUpserted() {
   // Deleting a message changes the set itself, so a deleted message drops out of
   // the list and the signature changes with it. That is the rebuild this relies
   // on: there is no tombstone left behind to re-render.
-  const signature = threadSignature(messages);
+  const signature = threadSignature(all);
   if (signature === lastThreadSignature) return;
   lastThreadSignature = signature;
 
@@ -1426,7 +1556,7 @@ function onMessageUpserted() {
   // The same hint renderAll draws. It used to be missing here, so the hint
   // vanished the first time a page was loaded and the content above the
   // reader shifted under them every time the thread redrew.
-  if (hasMore) {
+  if (drawn.start > 0 || hasMore) {
     rebuilt.push(el('div', { class: 'search-loading', text: 'Scroll up for earlier messages' }));
   }
 
@@ -2390,7 +2520,13 @@ export async function loadHistoryUntil(targetTs, maxPages = 400) {
     if (!oldest) return false;
     // The oldest drawn message is already older than the hit, so the window
     // reaches it.
-    if (millisOf(oldest.timestamp) <= Number(targetTs)) return true;
+    if (millisOf(oldest.timestamp) <= Number(targetTs)) {
+      // The store holds it now, so the window can go there. Without this the
+      // message is in the store and not on the screen, and the reader cannot
+      // be put on it.
+      drawWindowOn(null, Number(targetTs));
+      return true;
+    }
 
     const result = await call(
       () => api.history.page(chatID, { before: oldest.id, limit: 50 }),
@@ -2482,6 +2618,66 @@ function captureViewportAnchor() {
 }
 
 /**
+ * The first and last row the reader can see, as indices into the whole
+ * conversation.
+ *
+ * Only the drawn rows are measured, so the cost is the window rather than the
+ * conversation. That is the whole point: the old walk measured every row of a
+ * ten-thousand-message chat on every redraw.
+ */
+function visibleRange() {
+  const listEl = $('#message-list');
+  if (!listEl) return null;
+  const box = listEl.getBoundingClientRect();
+  const rows = [...listEl.querySelectorAll('[data-message-id]')];
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < rows.length; i += 1) {
+    const rect = rows[i].getBoundingClientRect();
+    if (first === -1 && rect.bottom > box.top + 1) first = i;
+    if (rect.top < box.bottom) last = i;
+  }
+  if (first === -1) return null;
+  return { first: drawn.start + first, last: drawn.start + last };
+}
+
+/**
+ * Move the drawn window when the reader has reached an edge of it.
+ *
+ * This is what keeps a long conversation cheap: rows far above and below the
+ * reader are dropped, and the rows just out of reach are drawn before the
+ * reader gets to them. The reader's place survives because renderAll() puts
+ * the anchor message back at the same offset.
+ */
+function moveWindowIfNeeded() {
+  const all = renderableMessages(state.activeChatID);
+  const total = all.length;
+  const visible = visibleRange();
+  if (!visible) return;
+  const wanted = windowRange(total, visible.first, visible.last);
+  if (!shouldMoveWindow(drawn, wanted, visible.first, visible.last)) return;
+  drawn = wanted;
+  // The window has moved onto other messages, so its edges are named again:
+  // the next draw finds the window by these, and without them it would put
+  // the window back where it was.
+  drawnFrom = all[drawn.start]?.id || null;
+  drawnTo = all[drawn.end - 1]?.id || null;
+  // The window has been set, so the draw that follows uses it as it is: the
+  // rows on the screen are still the ones it was on before.
+  windowSet = true;
+  renderAll();
+}
+
+/** What the thread is drawing, for a check to read. */
+export function threadWindow() {
+  return {
+    start: drawn.start,
+    end: drawn.end,
+    total: renderableMessages(state.activeChatID).length,
+  };
+}
+
+/**
  * The reader's place: the remembered one, or the screen's when there is none.
  *
  * This is what a redraw asks for. The remembered place is what the reader was
@@ -2541,8 +2737,15 @@ function restoreViewportAnchor(anchor) {
  */
 function scrollToMessage(messageID) {
   requestAnimationFrame(() => {
-    const node = document.querySelector(`[data-message-id="${CSS.escape(messageID)}"]`);
-    if (!node) return;
+    let node = document.querySelector(`[data-message-id="${CSS.escape(messageID)}"]`);
+    if (!node) {
+      // The window is not on it. The window moves onto the message and the
+      // row is drawn, or the reader is left where they are.
+      if (!drawWindowOn(messageID)) return;
+      renderAll();
+      node = document.querySelector(`[data-message-id="${CSS.escape(messageID)}"]`);
+      if (!node) return;
+    }
     node.scrollIntoView({ block: 'center' });
     // The same rule as the anchor above: this moved the viewport on purpose,
     // so the scroll event it causes has to be read rather than swallowed, and

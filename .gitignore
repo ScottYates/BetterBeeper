@@ -29,7 +29,8 @@ Thumbs.db
 
 # Generated from index.html by check:historyrender, check:sidebar,
 # check:threadopen, check:paste, check:notificationclick,
-# check:threadsearch, check:scrollanchor and check:composeredit on every run
+# check:threadsearch, check:scrollanchor, check:composeredit and
+# check:threadwindow on every run
 /tools/.history-render-harness.html
 /tools/.sidebar-check-harness.html
 /tools/.thread-open-harness.html
@@ -38,6 +39,7 @@ Thumbs.db
 /tools/.thread-search-harness.html
 /tools/.scroll-anchor-harness.html
 /tools/.composer-edit-harness.html
+/tools/.thread-window-harness.html
 
 # Copied in by tools/download-shot.js to render a real video; not part of the repo
 /tools/.shot-video.mp4
