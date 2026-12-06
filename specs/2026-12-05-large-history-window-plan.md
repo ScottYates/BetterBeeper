@@ -892,6 +892,30 @@ Add to the harness body of `tools/thread-window-check.js`, after the existing ca
 
   await add('CONTROL: reaching it did not draw the whole conversation', () =>
     drawnRows() <= maxRows || ('drew ' + drawnRows()));
+
+  await add('a hit the renderer does not hold is read from the store and drawn', async () => {
+    // A second conversation whose renderer holds only its newest messages. The
+    // hit is far behind them, so the only way it can be drawn is the bounded
+    // read around its timestamp. The long conversation above cannot show this:
+    // its harness seeds every message into the renderer.
+    S.state.chats.set('c-far', {
+      id: 'c-far', accountID: 'a1', title: 'A conversation the renderer only partly holds',
+      type: 'single', participants: { items: [{ isSelf: true }, { isSelf: false }] },
+    });
+    S.upsertMessages('c-far', FAR_TAIL);
+    await T.openChat('c-far');
+    await settle(250);
+    order.length = 0;
+    const field = document.getElementById('thread-search-input');
+    document.getElementById('btn-thread-search').click();
+    field.value = 'far hit';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle(600);
+    const row = document.querySelector('[data-message-id="f100"]');
+    const held = S.state.messages.get('c-far').some((m) => m.id === 'f100');
+    return (Boolean(row) && held && order.includes('around'))
+      || ('row ' + Boolean(row) + ', in state ' + held + ', order ' + order.join(','));
+  });
 ```
 
 Three stub changes come with those cases, all in the `window.beeper` block of the harness:
@@ -901,24 +925,38 @@ Three stub changes come with those cases, all in the `window.beeper` block of th
 ```
 
 - `search.resultsShow` becomes `async (payload) => { order.push('show'); shown.push(payload); return envelope(true); }`, with `const shown = [];` beside `order`.
-- `history.around` is added:
+- `history.around` is added, and answers per chat:
 
 ```js
       around: async (chatID, ts, opts) => {
         order.push('around');
         const before = opts?.before ?? 100;
         const after = opts?.after ?? 100;
+        const source = chatID === 'c-far' ? FAR_HEAD : BIG;
         return envelope({
-          messages: BIG.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
+          messages: source.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
           hasBefore: true,
           hasAfter: true,
         });
       },
 ```
 
-- `history.searchInChat` answers `[{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }]` for that query.
+- `history.searchInChat` answers per chat: `c-big` gets `[{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }]` and `c-far` gets `[{ chatID: 'c-far', id: 'f100', text: 'far hit', ts: 1100, senderID: 'a2', senderName: 'Them' }]`.
 
-The order case is the search window itself: on a long conversation the move reads from the store, and the list of matches must not wait behind it.
+Beside `SMALL` in the harness body, the two lists the new case needs:
+
+```js
+  // The messages only the store holds, and the newest ones the renderer holds,
+  // of a conversation whose hit is far behind what the renderer has.
+  const FAR_HEAD = Array.from({ length: 150 }, (_, i) => ({
+    ...bubble(i), id: 'f' + i, chatID: 'c-far',
+  }));
+  const FAR_TAIL = Array.from({ length: 300 }, (_, i) => ({
+    ...bubble(i), id: 'f' + (700 + i), chatID: 'c-far', timestamp: 1000 + 700 + i,
+  }));
+```
+
+The order case is the search window itself: on a long conversation the move reads from the store, and the list of matches must not wait behind it. The far case is the bounded read itself: it fails when `centreOn()` does not put the rows it read into the renderer.
 
 - [ ] **Step 2: run it and watch it fail**
 
@@ -1196,7 +1234,7 @@ const MUTATIONS = [
     from: '        ...older.slice(0, before).reverse().map((row) => safeParse(row.payload)),\n'
       + '        ...newer.slice(0, after).map((row) => safeParse(row.payload)),',
     to: '        ...[],\n        ...[],',
-    expect: 'a hit further back than the drawn window is reached',
+    expect: 'a hit the renderer does not hold is read from the store and drawn',
   },
   {
     // Not a bug. The same comparison, bracketed.
