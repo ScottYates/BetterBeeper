@@ -316,6 +316,8 @@ npm run check:scrollanchorredproof # each of those rules is load-bearing: break 
 npm run check:searchresults # the results window lists what the search found, and a click reveals that hit
 npm run check:searchresultsredproof # each of those rules is load-bearing: break one in the source and its case goes red
 npm run check:threadsearchredproof # each of those rules is load-bearing: break one in the source and its case goes red
+npm run check:threadwindow # a ten-thousand-message conversation draws a window of rows, and the reader keeps their place
+npm run check:threadwindowredproof # each of those rules is load-bearing: break one in the source and its case goes red
 npm run check:notificationclick # a notification click opens that chat and puts the cursor in it
 npm run check:imagecopy # which image URLs may be copied, and how they map back to bytes
 npm run check:api       # the preload surface, the IPC handlers and the renderer agree

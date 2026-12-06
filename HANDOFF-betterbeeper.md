@@ -3380,8 +3380,68 @@ that second moves the view but leaves the thread believing it is at the bottom,
 and the next redraw pins it - the same defect in a very narrow window, and one
 that predates this work. It is written down rather than guessed at.
 
+## Work done 2026-12-05
+
+### A long conversation draws a window of rows, not all of them
+
+A conversation can hold tens of thousands of messages. Drawing all of them
+costs a rebuild of every row on every redraw and a layout read per row for the
+reader's place, and a search could page twenty thousand rows into the DOM to
+reach one hit.
+
+What changed:
+
+- **The store keeps every message.** The local store is the record of the
+  conversation and it holds all of it, not a page of it, so nothing has to be
+  fetched again to reach a message this machine already has. The read a
+  search uses is bounded: `around()` reads the rows either side of a
+  timestamp and stops, using the indexed `(chatID, ts, id)` columns, rather
+  than walking back from the newest message thousands of rows at a time.
+- **The thread draws a window of it.** `src/renderer/js/thread-window.js`
+  holds the rule, and the rule is pure, so a check can drive it without a
+  thread, a store or a window. `windowRange()` works out which rows to draw
+  from the reader's place: 250 rows above them and 150 below, never past
+  either end of the conversation. `shouldMoveWindow()` says whether the
+  window has to move, and says no when the drawn range already matches,
+  because moving the window redraws every row in it.
+- **The window is named by its messages, not by its numbers.** A message that
+  lands in front of the window pushes every index along by one, and one that
+  lands in the middle pushes the rows after it along. So the window finds its
+  two edges by the ids of the messages at them and follows them.
+- **A search re-centres the window rather than paging back.** A hit further
+  back than the window is drawn is reached by reading the rows around its
+  timestamp and moving the window onto it. Nothing is paged in over the
+  network, and nothing the store already holds is fetched again. A hit the
+  conversation does not hold at all is said so, and the reader is left where
+  they are.
+- **The redraw signature covers the drawn slice, not the conversation.** A
+  change to a message nobody can see has nothing to redraw, and signing every
+  message made every event a reason to rebuild the thread. The signature
+  covers the rows on screen, plus the scroll-up hint and the message a reply
+  quotes, which is drawn from a message that is usually older than the window.
+
+### The proof, and the one case that could not see the store
+
+`npm run check:threadwindowredproof` breaks each of those rules in the source
+and asserts that the named case goes red: fourteen mutations, thirteen of them
+real and one neutral rewrite that has to stay green. Every file is put back
+byte for byte and checked by hash, and a killed proof puts them back too.
+
+The first run found one hole, and the hole was in the plan rather than in the
+code. The mutation that empties the store's read around a timestamp was
+witnessed by "a hit the renderer does not hold is read from the store and
+drawn", which is a harness case: the harness stubs
+`window.beeper.history.around`, so that case never reaches the store at all,
+and it stayed green with the read emptied. The case that does reach it is "the
+read around a timestamp returns the rows either side of it", which calls the
+real store and goes red when the read returns nothing. The mutation itself is
+unchanged; only the case named as its witness was corrected. The second run
+reported 13/13 mutations caught and 1/1 neutral rewrite tolerated.
+
 ## Verification status
-`npm run check:all` sweeps **72 suites**. The suite count was 70 before
+`npm run check:all` sweeps **77 suites**. It was 76 before
+`check:threadwindowredproof` was added, and 75 before `check:threadwindow`
+was. The suite count was 70 before
 `check:scrollanchor` and `check:scrollanchorredproof` were added, 69 before
 `check:releasedlock` was added, and 69 before `check:chatfilter` and
 `check:chatfilterredproof` were added. It was 67 before
@@ -3461,6 +3521,8 @@ working, not a defect, and it is why a docs-only push still gets a release.
 | `tools/thread-open-redproof.js` | 13/13 mutations caught, no holes |
 | `check:appicon` | 20/20 checks passed, with the artwork redrawn and compared byte for byte (new) |
 | `tools/app-icon-redproof.js` | 6/6 mutations caught, no holes (new) |
+| `check:threadwindow` | 39/39 checks passed, with a conversation of ten thousand messages drawn as a window of rows, and the reader's place kept through the redraws (new) |
+| `tools/thread-window-redproof.js` | 13/13 mutations caught, 1/1 neutral rewrite tolerated, with an asserted baseline (new) |
 
 Individually measured: `check:entity` 0 failing across 31 cases,
 `check:rich` 27/27, `check:preview` 0 failing across 18 cases,
