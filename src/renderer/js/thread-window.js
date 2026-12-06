@@ -26,6 +26,9 @@ export const WINDOW_MARGIN = 60;
  * `first` and `last` are indices into the whole conversation and `total` is
  * its length. The range always contains both, and never more than the
  * conversation holds.
+ *
+ * `start` is inclusive and `end` is exclusive, so the caller draws
+ * `all.slice(start, end)`.
  */
 export function windowRange(total, first, last, above = WINDOW_ABOVE, below = WINDOW_BELOW) {
   const n = Math.max(0, Math.floor(Number(total) || 0));
@@ -44,6 +47,10 @@ export function windowRange(total, first, last, above = WINDOW_ABOVE, below = WI
  * Moving the window redraws every drawn row, so it is only worth doing when
  * the reader is close enough to an edge that the next rows would run out, or
  * when the drawn range has grown well past the window the rule asks for.
+ *
+ * `nearBottom` compares the exclusive `end` with the last visible row, so it
+ * is one row more generous than the rows actually below the reader. The
+ * margin is a threshold, not a count.
  */
 export function shouldMoveWindow(current, wanted, first, last, margin = WINDOW_MARGIN) {
   if (!current) return true;

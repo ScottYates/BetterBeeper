@@ -62,6 +62,14 @@ async function main() {
     return W.shouldMoveWindow(wanted, wanted, 5000, 5020) === false || 'it moved anyway';
   });
 
+  await add('a window that already matches does not move at the top edge', () => {
+    // The reader is within the margin of the top of the window, so the edge
+    // tests on their own would move it. Only the "already matches" rule stops
+    // that, which is what makes that rule load-bearing.
+    const wanted = W.windowRange(10000, 50, 70);
+    return W.shouldMoveWindow(wanted, wanted, 50, 70) === false || 'it moved anyway';
+  });
+
   await add('the window moves when the reader nears its top edge', () => {
     const current = { start: 4750, end: 5171 };
     const wanted = W.windowRange(10000, 4800, 4820);
