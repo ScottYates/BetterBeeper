@@ -246,9 +246,12 @@ const MUTATIONS = [
     // the "this one cannot be edited" marker. Removing either one on its own
     // is masked by the other, because startEdit clears the second marker
     // right after it moves the first.
+    //
+    // The signature covers the rows that are drawn, so the anchor names the
+    // drawn window rather than the whole conversation.
     from: [
-      "  // same bug through a different door.\n  lastThreadSignature = threadSignature(renderableMessages(state.activeChatID));",
-      "    else wrap.classList.remove('is-not-editable');\n  }\n  lastThreadSignature = threadSignature(renderableMessages(state.activeChatID));",
+      "  // same bug through a different door.\n  lastThreadSignature = threadSignature(drawnWindow().messages);",
+      "    else wrap.classList.remove('is-not-editable');\n  }\n  lastThreadSignature = threadSignature(drawnWindow().messages);",
     ],
     to: [
       "  // same bug through a different door.",
