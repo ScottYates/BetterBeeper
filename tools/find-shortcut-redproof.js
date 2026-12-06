@@ -133,6 +133,27 @@ const MUTATIONS = [
     expect: 'the list search row is on screen, not collapsed',
   },
   {
+    what: 'escape in the list box only clears the text',
+    file: 'sidebar',
+    from: "      event.preventDefault();\n      cancelSearch();\n      return;\n",
+    to: "      input.value = '';\n      state.searchQuery = '';\n      runSearch();\n",
+    expect: 'escape in the list box cancels the search',
+  },
+  {
+    what: 'the global Escape handler leaves the list search running',
+    file: 'renderer',
+    from: "      if (hasSearch()) {\n        event.preventDefault();\n        cancelSearch();\n        return;\n      }\n",
+    to: '',
+    expect: 'the global Escape handler cancels a running list search',
+  },
+  {
+    what: 'the global Escape handler leaves the conversation search open',
+    file: 'renderer',
+    from: "      if (isThreadSearchOpen()) {\n        event.preventDefault();\n        closeThreadSearch();\n        return;\n      }\n",
+    to: '',
+    expect: 'the global Escape handler cancels an open conversation search',
+  },
+  {
     // Not a bug. The same call, with the id passed explicitly.
     what: 'TOLERATED: the open conversation is passed to the rule',
     file: 'find',

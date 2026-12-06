@@ -64,9 +64,9 @@ export function initSidebar(handlers) {
   input.addEventListener('input', run);
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      input.value = '';
-      state.searchQuery = '';
-      runSearch();
+      event.preventDefault();
+      cancelSearch();
+      return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
@@ -139,6 +139,28 @@ export function focusSearch() {
   const input = $('#search-input');
   input.focus();
   input.select();
+}
+
+/** Is the list's search on screen or running right now? */
+export function hasSearch() {
+  return Boolean(state.searchQuery) || Boolean($('#search-row')?.classList.contains('is-open'));
+}
+
+/**
+ * Take the search off: no query, no row, no cursor in the box.
+ *
+ * The cursor matters as much as the row. A box that keeps the focus after the
+ * row has gone swallows every keystroke into something nobody can see.
+ */
+export function cancelSearch() {
+  const input = $('#search-input');
+  if (input) {
+    input.value = '';
+    input.blur();
+  }
+  state.searchQuery = '';
+  $('#search-row')?.classList.remove('is-open');
+  runSearch();
 }
 
 // ---------------------------------------------------------------------------

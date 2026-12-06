@@ -91,6 +91,10 @@ async function main() {
         const F = await import(${JSON.stringify(js('find-shortcut.js'))});
         const S = await import(${JSON.stringify(js('state.js'))});
         const TS = await import(${JSON.stringify(js('thread-search.js'))});
+        // The list's own key handling, so Escape is driven through the box
+        // rather than through a function nobody presses.
+        const SB = await import(${JSON.stringify(js('sidebar.js'))});
+        SB.initSidebar({});
 
         const openConversation = () => { S.state.activeChatID = 'c-note'; thread.hidden = false; };
         const closeConversation = () => { S.state.activeChatID = null; thread.hidden = true; };
@@ -193,6 +197,32 @@ async function main() {
             || ('target ' + target + ', focus on ' + focusID() + ', row hidden ' + row.hidden
               + ', list row on screen ' + onScreen(listRow));
         });
+
+        // --- Escape takes a search back --------------------------------------
+
+        await add('escape in the list box cancels the search', async () => {
+          // A search that is running, with the cursor in the box, which is
+          // where Ctrl-K and Ctrl-F leave it.
+          S.state.searchQuery = 'kettle';
+          listBox.value = 'kettle';
+          SB.focusSearch();
+          // The row collapses with a transition, and a transition does not
+          // advance in a window that is never shown. Turning it off measures
+          // the rule rather than the animation.
+          listRow.style.transition = 'none';
+          try {
+            listBox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            await settle(60);
+            return (SB.hasSearch() === false
+              && listBox.value === ''
+              && document.activeElement !== listBox
+              && !onScreen(listRow))
+              || ('hasSearch ' + SB.hasSearch() + ', box "' + listBox.value + '", focus on '
+                + focusID() + ', row on screen ' + onScreen(listRow));
+          } finally {
+            listRow.style.transition = '';
+          }
+        });
       }
     })()
   `;
@@ -215,6 +245,7 @@ async function main() {
   const mainProcessSrc = read('src/main/main.js');
   const preloadSrc = read('src/preload/preload.js');
   const rendererSrc = read('src/renderer/js/main.js');
+  const sidebarSrc = read('src/renderer/js/sidebar.js');
 
   const menuChannel = (mainProcessSrc.match(/accelerator: 'CmdOrCtrl\+F',\s*click: send\('([^']+)'\)/) || [])[1];
   const preloadChannel = (preloadSrc.match(/menuFind: \(fn\) => on\('([^']+)', fn\)/) || [])[1];
@@ -237,6 +268,16 @@ async function main() {
       /event\.key === 'k'\)\s*\{\s*event\.preventDefault\(\);\s*focusSearch\(\);/.test(rendererSrc)],
     ['the menu label is still Search',
       /label: 'Search',\s*accelerator: 'CmdOrCtrl\+F'/.test(mainProcessSrc)],
+    ['the list box cancels its own search on Escape',
+      /if \(event\.key === 'Escape'\) \{\s*event\.preventDefault\(\);\s*cancelSearch\(\);/.test(sidebarSrc)],
+    ['the global Escape handler cancels an open conversation search',
+      /if \(isThreadSearchOpen\(\)\) \{\s*event\.preventDefault\(\);\s*closeThreadSearch\(\);/.test(rendererSrc)],
+    ['the global Escape handler cancels a running list search',
+      /if \(hasSearch\(\)\) \{\s*event\.preventDefault\(\);\s*cancelSearch\(\);/.test(rendererSrc)],
+    ['and it takes the search back before it closes the chat',
+      rendererSrc.indexOf('if (hasSearch())') !== -1
+        && rendererSrc.indexOf('if (hasSearch())') < rendererSrc.indexOf('closeActiveChat();'),
+      'the search is not undone before the chat is closed'],
   ].map(([name, ok, detail]) => [name, ok, detail || '']);
 
   const cases = harnessCases.concat(sourceCases);

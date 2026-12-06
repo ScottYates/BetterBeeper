@@ -7,7 +7,7 @@ import { toast, closePopover, initTooltips, openPopover } from './ui.js';
 import {
   initSidebar, renderChats, renderAccountBadges, setLiveStatus, focusSearch, avatarNode,
   setView, currentView, renderViewChrome, VIEWS,
-  startChatFilter, clearChatFilter, hasChatFilter,
+  startChatFilter, clearChatFilter, hasChatFilter, hasSearch, cancelSearch,
 } from './sidebar.js';
 import { initThread, openChat, refreshActiveChat, applyMessageEvent, closeThread, markReadOnReturn } from './thread.js';
 import { initJobs } from './jobs.js';
@@ -20,6 +20,7 @@ import { markAllTargets, inBatches } from './mark-all-read.js';
 import { newChats, refreshOutcome } from './chat-list-refresh.js';
 import { focusComposerOnWindowFocus, wireNotificationClicks } from './notification-click.js';
 import { runFind } from './find-shortcut.js';
+import { isThreadSearchOpen, closeThreadSearch } from './thread-search.js';
 
 let bootstrapped = false;
 
@@ -434,7 +435,8 @@ function wireKeyboard() {
       if (event.key !== 'Escape') return;
       if (!$('#modal-root').hidden) return;
       if (state.editing) return;
-      // Escape in the search box clears the search; it must not close the chat.
+      // Escape in the search box cancels the search; it must not close the
+      // chat. The box's own handler does the cancelling.
       if (event.target?.id === 'search-input') return;
       // Escape in the conversation's own search closes that row and nothing
       // else. This handler runs in the capture phase, so it sees the key
@@ -443,6 +445,20 @@ function wireKeyboard() {
       if (event.target?.id === 'thread-search-input') return;
       // The quick filter's own box clears it, the same way.
       if (event.target?.id === 'chat-filter-input') return;
+      // A search is undone before anything else, wherever the cursor is. The
+      // two boxes are left to their own handlers above; this covers the cursor
+      // being anywhere else, where Escape used to close the chat instead of
+      // taking the search back.
+      if (isThreadSearchOpen()) {
+        event.preventDefault();
+        closeThreadSearch();
+        return;
+      }
+      if (hasSearch()) {
+        event.preventDefault();
+        cancelSearch();
+        return;
+      }
       // A filter is undone before anything else. Escape means "take this
       // back", and the filter is the last thing the user asked for.
       if (hasChatFilter()) {
