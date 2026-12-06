@@ -15,6 +15,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const harnessGuard = require('./harness-guard');
 
@@ -47,6 +48,40 @@ function farMessages() {
       ...bubble(i), id: 'f' + (700 + i), chatID: 'c-far', timestamp: 1000 + 700 + i,
     })),
   };
+}
+
+/**
+ * Remove a folder once this process has ended.
+ *
+ * The folder is the browser's profile as well as the store's, and the
+ * browser holds its own files open until the process ends. Windows will not
+ * unlink a file that is open, so the folder cannot be removed by the process
+ * that is holding it open - not even on the way out. A child process waits
+ * for this one to end and removes the folder then, which is the only way the
+ * temp folder the check made is not left behind by every run.
+ */
+function removeWhenTheProcessEnds(dir) {
+  const script = [
+    "const fs = require('fs');",
+    `const pid = ${process.pid};`,
+    'const deadline = Date.now() + 60000;',
+    'while (Date.now() < deadline) {',
+    '  try { process.kill(pid, 0); } catch { break; }',
+    '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);',
+    '}',
+    `fs.rmSync(${JSON.stringify(dir)}, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });`,
+  ].join('\n');
+  try {
+    const child = spawn(process.execPath, ['-e', script], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      windowsHide: true,
+    });
+    child.unref();
+  } catch {
+    /* the folder is left for the operating system to clean up */
+  }
 }
 
 /**
@@ -560,7 +595,7 @@ async function harnessCases(dir, far) {
           || ('order was ' + order.join(',')));
 
         await add('CONTROL: reaching it did not draw the whole conversation', () =>
-          drawnRows() <= maxRows || ('drew ' + drawnRows()));
+          drawnRows() <= maxDrawn() || ('drew ' + drawnRows()));
 
         await add('a hit the renderer does not hold is read from the store and drawn', async () => {
           // A second conversation whose renderer holds only its newest messages. The
@@ -651,6 +686,18 @@ async function harnessCases(dir, far) {
             || 'the quote still shows the text the quoted message had before it was edited';
         });
 
+        // The window the harness draws in is not the only window there can
+        // be: a link in a message is a <a target="_blank">, and util.js is
+        // loaded here, so activating one asks for a child window. The main
+        // process denies those requests, and this is what says the denial
+        // is there: without it, this opens a window and the case fails.
+        await add('the harness cannot open a window', () => {
+          const opened = window.open('about:blank');
+          const denied = opened === null;
+          if (opened && !opened.closed) opened.close();
+          return denied || 'the harness opened a window';
+        });
+
         // The guard runs last, so it cannot change the timing of the cases
         // above it.
         await add('the harness cannot open a dialog or a browser', async () => {
@@ -692,9 +739,18 @@ async function harnessCases(dir, far) {
           // records the call and opens nothing. The main process says which
           // channels it has faked, so a channel it has not faked is never
           // asked.
+          //
+          // Every channel that can open something has to be faked, not
+          // some of them: a check that only asks whether any channel was
+          // faked passes a fake list of three.
           const faked = (window.__harness && window.__harness.faked) || [];
-          if (!faked.length) {
-            return 'the main process is not faking the channels that would open something';
+          const opening = (window.__harness && window.__harness.opening) || [];
+          if (!opening.length) {
+            return 'the main process did not say which channels open something';
+          }
+          const unfaked = opening.filter((channel) => !faked.includes(channel));
+          if (unfaked.length) {
+            return 'the main process is not faking ' + unfaked.join(',');
           }
           const answer = await window.beeper.assets.pick();
           const recorded = (answer && answer.data && answer.data.opened) || [];
@@ -715,12 +771,15 @@ async function harnessCases(dir, far) {
   // the folder above: the same database the check opened and seeded.
   const { register } = require(path.join(ROOT, 'src', 'main', 'ipc.js'));
   // The channels whose handlers can put something on the desktop: a native
-  // file dialog, a browser, a file explorer. The harness answers them itself.
+  // file dialog, a browser, a file explorer, the sign-in window and the
+  // image viewer. The harness answers them itself.
   const OPENING_CHANNELS = [
     'dialog:pickAttachment',
     'assets:saveAs',
     'shell:openExternal',
     'shell:showItemInFolder',
+    'auth:connect',
+    'images:openViewer',
   ];
   // What the main process was asked to open, and which channels it has
   // faked. The page is told the second through the window, so it only asks
@@ -748,10 +807,24 @@ async function harnessCases(dir, far) {
   // reaches no handler at all: no dialog, no browser, and nothing that
   // talks to Beeper.
   const ipcSrc = fs.readFileSync(path.join(ROOT, 'src', 'main', 'ipc.js'), 'utf8');
+  const removed = [];
   for (const match of ipcSrc.matchAll(/ipcMain\.handle\('([^']+)'/g)) {
     if (match[1] === 'history:around') continue;
     ipcMain.removeHandler(match[1]);
+    removed.push(match[1]);
   }
+  // The removal above is a regex, and it only matches a handler written with
+  // a single quote straight after the bracket. A handler written with double
+  // quotes, with a space or with a template literal would stay live - and a
+  // live handler is a channel the harness believes it took out, so the two
+  // counts have to agree: every handler the app registers, less the one the
+  // harness keeps.
+  const registered = (ipcSrc.match(/ipcMain\.handle\(/g) || []).length;
+  const mainCases = [
+    ['every handler the app registers was taken out of the table',
+      removed.length === registered - 1,
+      'the app registers ' + registered + ' handlers and the removal took out ' + removed.length],
+  ];
 
   // And the fakes that go in the place of the ones that would open
   // something: they record the call and open nothing.
@@ -777,12 +850,22 @@ async function harnessCases(dir, far) {
       sandbox: false, // the preload needs require
     },
   });
+  // util.js renders the links in a message as <a target="_blank">, and the
+  // harness loads util.js: a link that was activated would open a child
+  // window, and that window would show. Nothing the harness does may open
+  // a window, so every request is denied.
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // And the net for the day the handler above is not there: the window is
+  // destroyed at once rather than left on the desktop.
+  win.webContents.on('did-create-window', (created) => {
+    created.destroy();
+  });
   await win.loadFile(HARNESS);
-  // What the main process has faked, so the page only asks a channel the
-  // harness has answered itself. A channel it has not faked is never asked:
-  // asking it would be the very thing this is here to prevent.
+  // What the main process has faked, and which channels can open something
+  // at all, so the page only asks a channel the harness has answered itself
+  // and can say so when one of them was not faked.
   await win.webContents.executeJavaScript(
-    `window.__harness = ${JSON.stringify({ faked: [...faked] })}`,
+    `window.__harness = ${JSON.stringify({ faked: [...faked], opening: [...OPENING_CHANNELS] })}`,
     true,
   );
   let cases;
@@ -797,8 +880,10 @@ async function harnessCases(dir, far) {
   } catch {
     /* the store is closed with the process anyway */
   }
-  app.exit(0);
-  return cases;
+  // The exit is not here: the results are printed by the caller, and a
+  // check that ends the process before it has printed anything is a check
+  // that says nothing at all.
+  return mainCases.concat(cases);
 }
 
 /**
@@ -892,6 +977,7 @@ function storeCases(store) {
 
 async function main() {
   const os = require('os');
+  const { app } = require('electron');
   // One store, in a folder of its own, for the whole check: the harness reads
   // from it through the real bridge and the store cases read from it directly.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-window-store-'));
@@ -903,15 +989,28 @@ async function main() {
   store.upsertMessages('c-far', head);
   store.upsertMessages('c-far', far.tail);
 
-  const cases = (await pureCases())
-    .concat(await harnessCases(dir, far), sourceCases(), storeCases(store));
-  store.close();
+  let cases = [];
+  try {
+    cases = (await pureCases())
+      .concat(await harnessCases(dir, far), sourceCases(), storeCases(store));
+  } finally {
+    // The folder is the check's own, and it goes with it: a temp folder
+    // left behind by every run is a temp folder the machine has to clean
+    // up by hand. The store has to be closed before the folder is removed,
+    // and the browser's own files are still open until this process ends.
+    store.close();
+    removeWhenTheProcessEnds(dir);
+  }
+
   let failed = 0;
   for (const [name, ok, detail] of cases) {
     if (!ok) failed++;
     console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  [${detail}]`}`);
   }
   console.log(`\n${cases.length - failed}/${cases.length} checks passed`);
+  // The exit is here, after the results are printed: ending the process
+  // before it has printed anything is a check that says nothing at all.
+  app.exit(0);
   process.exit(failed ? 1 : 0);
 }
 

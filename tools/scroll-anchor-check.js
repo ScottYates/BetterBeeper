@@ -126,6 +126,17 @@ async function main() {
       for (let i = 0; i < TOTAL; i += 1) {
         all.push({ ...mk(i), text: 'message ' + i + (i % 500 === 0 ? ' batt' : '') });
       }
+      // The history the store only learns about when the socket comes back.
+      //
+      // A backfill that finished while the reader was looking at the newest
+      // messages leaves the store holding messages older than anything the
+      // reader has seen, and the reader is on the oldest message the store
+      // had - so this is behind them. The store has to be able to hand it
+      // over: a store that says there is more behind it on one read and
+      // nothing behind it on the next is not a store, it is a contradiction,
+      // and the thread is right to believe the second answer.
+      const EARLIER = Array.from({ length: 120 }, (_, i) => mk(i - 120, 'c1'));
+      let earlierKnown = false;
       const opening = all.slice(-20);
       // A small chat for the case that has to land inside the settle window:
       // every message is drawn, so a jump needs no paging, and the list stays
@@ -179,12 +190,18 @@ async function main() {
           page: async (chatID) => {
             pageCalls += 1;
             if (chatID === 'c2') return envelope({ messages: [], hasMore: false, complete: true });
+            // What the store holds for this chat: the conversation it had,
+            // plus the earlier history it learned about when the socket came
+            // back. The two reads have to agree - the opening page says
+            // there is more behind this chat, and the page read says
+            // whether there is more behind what it hands over.
+            const held = chatID === 'c1' && earlierKnown ? [...EARLIER, ...all] : all;
             const oldest = S.state.messages.get(chatID)?.[0];
-            const at = all.findIndex((m) => m.id === oldest?.id);
+            const at = held.findIndex((m) => m.id === oldest?.id);
             if (at <= 0) return envelope({ messages: [], hasMore: false, complete: true });
             const start = Math.max(0, at - 50);
             return envelope({
-              messages: all.slice(start, at).map((m) => ({ ...m, chatID })),
+              messages: held.slice(start, at).map((m) => ({ ...m, chatID })),
               hasMore: start > 0,
               complete: false,
             });
@@ -410,6 +427,15 @@ async function main() {
       const backWindow = JSON.stringify(T.threadWindow());
       const backTop = scrollTop();
       const backHeight = Math.round(listEl.scrollHeight);
+      // The backfill finished while the socket was down, so the store holds
+      // the earlier history now - and it has to hold it, not just say it
+      // holds it. The thread asks the store for the rows behind the reader
+      // as soon as the hint is up, and the store's answer is what decides
+      // whether the hint stays: a store that says there is more behind this
+      // chat on one read and nothing behind it on the next would take the
+      // hint away again, and the case would be measuring the store's
+      // contradiction rather than the thread.
+      earlierKnown = true;
       openPages.c1 = {
         messages: [...opening, { ...mk(9000), id: 'missed-3', text: 'a message that arrived while the socket was down' }],
         complete: false,

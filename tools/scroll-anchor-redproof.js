@@ -91,7 +91,7 @@ const MUTATIONS = [
     // the reader changes height on every redraw that goes through the other.
     what: 'the redraw that follows a page load does not draw the scroll-up hint',
     file: 'thread',
-    from: '  if (hasMore) {\n    rebuilt.push(el(\'div\', { class: \'search-loading\', text: \'Scroll up for earlier messages\' }));\n  }\n',
+    from: '  if (drawn.start > 0 || hasMore) {\n    rebuilt.push(el(\'div\', { class: \'search-loading\', text: \'Scroll up for earlier messages\' }));\n  }\n',
     to: '',
     expect: 'the scroll-up hint is still there after a page loads',
   },
@@ -118,8 +118,8 @@ const MUTATIONS = [
     // thread with the reader's row far above the viewport.
     what: 'the full redraw does not put the reader back',
     file: 'thread',
-    from: '  const anchor = stick ? null : currentViewportAnchor();\n  clear(listEl);',
-    to: '  const anchor = null;\n  clear(listEl);',
+    from: '  const anchor = stick ? null : currentViewportAnchor();\n  // The window is worked out before the list is emptied, because it is\n  // worked out from the rows the reader can see.\n  const { all, messages } = drawnWindow();\n  clear(listEl);',
+    to: '  const anchor = null;\n  // The window is worked out before the list is emptied, because it is\n  // worked out from the rows the reader can see.\n  const { all, messages } = drawnWindow();\n  clear(listEl);',
     expect: 'a hit that cannot be reached says so rather than moving the reader',
   },
   {
@@ -127,24 +127,26 @@ const MUTATIONS = [
     // the row under the hint is the one the hint's height displaces.
     what: 'paging back restores the scroll position with the old arithmetic',
     file: 'thread',
-    from: '  onMessageUpserted();\n}\n\n/**\n * Page backwards until the window reaches a timestamp.',
-    to: '  const listEl = $(\'#message-list\');\n  const previousHeight = listEl.scrollHeight;\n  onMessageUpserted();\n  listEl.scrollTop = listEl.scrollHeight - previousHeight;\n}\n\n/**\n * Page backwards until the window reaches a timestamp.',
+    from: '  onMessageUpserted();\n}\n\n/**\n * Put the drawn window on a timestamp, reading only the rows around it.',
+    to: '  const listEl = $(\'#message-list\');\n  const previousHeight = listEl.scrollHeight;\n  onMessageUpserted();\n  listEl.scrollTop = listEl.scrollHeight - previousHeight;\n}\n\n/**\n * Put the drawn window on a timestamp, reading only the rows around it.',
     expect: 'paging back keeps the message the reader was on in the same place',
   },
   {
-    // The cap used to be twenty pages - a thousand messages - so a hit older
-    // than that was never drawn and every step through it went nowhere.
-    what: 'the search only pages back twenty pages',
-    file: 'thread',
-    from: 'export async function loadHistoryUntil(targetTs, maxPages = 400) {',
-    to: 'export async function loadHistoryUntil(targetTs, maxPages = 20) {',
+    // The search reaches a hit that is further back than the drawn window by
+    // reading the rows around the time the hit was sent. The time it reads
+    // has to be the hit's own: a read around any other time finds nothing,
+    // and the hit is never drawn.
+    what: 'the search reads the rows around the wrong time',
+    file: 'search',
+    from: '    await deps.centreOn(hit.ts);',
+    to: '    await deps.centreOn(hit.ts + 1000000);',
     expect: 'the search lands on the first hit even when it is far behind the window',
   },
   {
     what: 'the search does not look for the hit again after paging back',
     file: 'search',
-    from: '    await deps.loadHistoryUntil(hit.ts);\n    deps.renderAll();\n    node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);',
-    to: '    await deps.loadHistoryUntil(hit.ts);\n    deps.renderAll();',
+    from: '    await deps.centreOn(hit.ts);\n    node = document.querySelector(`[data-message-id="${CSS.escape(hit.id)}"]`);',
+    to: '    await deps.centreOn(hit.ts);',
     expect: 'the search lands on the first hit even when it is far behind the window',
   },
   {
@@ -188,9 +190,9 @@ const MUTATIONS = [
     // A search result is nearly always further back than the page a chat
     // opens with, so the thread has to page back to it - and paging is what
     // draws the conversation around the hit, not just the hit.
-    what: 'opening a chat from a search result does not page back to the hit',
+    what: 'opening a chat from a search result does not move the window onto the hit',
     file: 'thread',
-    from: '  let node = find();\n  if (!node && ts) {\n    await loadHistoryUntil(ts);\n    // The reader may have moved to another chat while this paged.\n    if (state.activeChatID !== chatID) return;\n    renderAll();\n    node = find();\n  }\n',
+    from: '  let node = find();\n  if (!node && ts) {\n    await centreOn(ts);\n    // The reader may have moved to another chat while this read.\n    if (state.activeChatID !== chatID) return;\n    node = find();\n  }\n',
     to: '  let node = find();\n',
     expect: 'a search result deeper than the opening page opens the chat on that message, with the conversation around it',
   },
