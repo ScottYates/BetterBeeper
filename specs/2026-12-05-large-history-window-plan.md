@@ -345,6 +345,19 @@ async function body() {
 
   const drawnRows = () => document.querySelectorAll('#message-list [data-message-id]').length;
   const maxRows = W.WINDOW_ABOVE + W.WINDOW_BELOW;
+  // The rows the reader can see, so a bound can allow for them.
+  const screenful = () => {
+    const list = document.getElementById('message-list');
+    const box = list.getBoundingClientRect();
+    return [...list.querySelectorAll('[data-message-id]')].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > box.top + 1 && rect.top < box.bottom;
+    }).length;
+  };
+  // Once the window has moved, the drawn rows are the two halves the rule
+  // keeps and the rows the reader can see, so a row count after a move is
+  // bounded by maxDrawn() rather than by maxRows.
+  const maxDrawn = () => maxRows + screenful();
 
   await add('a ten-thousand-message conversation draws at most the window', () =>
     (drawnRows() > 0 && drawnRows() <= maxRows) || ('drew ' + drawnRows()));
@@ -470,7 +483,10 @@ async function body() {
     T.renderAll();
     await settle(200);
     const row = document.querySelector('[data-message-id="m100"]');
-    return (reached === true && Boolean(row) && drawnRows() <= maxRows)
+    // The window covers the reader's visible rows as well as the two halves
+    // it keeps above and below them, so the bound is the halves plus a
+    // screenful: maxDrawn(), not maxRows.
+    return (reached === true && Boolean(row) && drawnRows() <= maxDrawn())
       || ('reached ' + reached + ', row ' + Boolean(row) + ', drew ' + drawnRows());
   });
 
