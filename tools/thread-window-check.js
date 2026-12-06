@@ -519,6 +519,41 @@ async function harnessCases() {
           return (before !== null && before === after)
             || 'the thread redrew for a change nobody can see';
         });
+
+        await add('a quoted message edited outside the window redraws the quote', async () => {
+          await T.openChat('c-big');
+          await settle(250);
+          const list = S.state.messages.get('c-big');
+          const rows = [...document.querySelectorAll('#message-list [data-message-id]')];
+          if (!rows.length) return 'the thread drew no row to reply from';
+          const reply = list.find((m) => m.id === rows[rows.length - 1].dataset.messageId);
+          // The message the reply quotes is the oldest one, so it is older
+          // than the window.
+          const quoted = list[0];
+          if (!reply || !quoted) return 'the conversation does not hold the rows the case needs';
+          if (document.querySelector('[data-message-id="' + quoted.id + '"]')) {
+            return 'the quoted message is inside the drawn window, so the case proves nothing';
+          }
+          // The quote on a reply is built from the message it names, looked up
+          // by the chat the reply belongs to.
+          reply.chatID = 'c-big';
+          reply.linkedMessageID = quoted.id;
+          T.onMessageUpserted();
+          await settle(150);
+          const quote = document.querySelector('#message-list .reply-quote');
+          if (!quote || !quote.textContent.includes(quoted.text)) {
+            return 'the reply does not show the message it quotes';
+          }
+          // The quoted message is edited where it lies, outside the window.
+          // The quote on screen is built from it, so the quote has to be
+          // drawn again.
+          quoted.text = 'edited while it was quoted';
+          T.onMessageUpserted();
+          await settle(150);
+          const after = document.querySelector('#message-list .reply-quote');
+          return (after && after.textContent.includes('edited while it was quoted'))
+            || 'the quote still shows the text the quoted message had before it was edited';
+        });
       }
     })()
   `;

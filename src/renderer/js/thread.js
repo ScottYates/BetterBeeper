@@ -1484,6 +1484,22 @@ export function markNotEditable(messageID) {
   lastThreadSignature = threadSignature(drawnWindow().messages);
 }
 
+// The message a reply quotes, as the quote on screen is built from it. One map
+// of the conversation per chat per call: a find() per reply would cost
+// O(drawn x conversation) on every event, and this task exists to make each
+// event cheap.
+function quotedSignature(message, lookups) {
+  if (!message.linkedMessageID) return '';
+  const list = state.messages.get(message.chatID) || [];
+  let byID = lookups.get(message.chatID);
+  if (!byID) {
+    byID = new Map(list.map((m) => [m.id, m]));
+    lookups.set(message.chatID, byID);
+  }
+  const original = byID.get(message.linkedMessageID);
+  return original ? [original.text || '', original.type || '', original.senderName || ''].join('~') : '';
+}
+
 /**
  * Everything about the thread that changes what is drawn, as one string.
  *
@@ -1508,6 +1524,8 @@ export function threadSignature(messages) {
   ];
   // The ids that are me, worked out once for the whole thread.
   const self = selfReaderIds(currentChat, null);
+  // The messages the drawn rows quote, looked up once per chat per call.
+  const lookups = new Map();
   for (const m of messages) {
     parts.push([
       m.id,
@@ -1541,6 +1559,10 @@ export function threadSignature(messages) {
       (m.links || []).map((l) => l.url || l.title || '').join(','),
       isMessageHidden(m.id) ? 'h' : '',
       isMessageDeleted(m.id) ? 'd' : '',
+      // The quote on a reply is built from the message it quotes, and that
+      // message is usually older than the window, so what the quote shows
+      // has to be signed here as well.
+      quotedSignature(m, lookups),
     ].join('~'));
   }
   return parts.join('|');
