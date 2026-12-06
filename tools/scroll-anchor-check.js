@@ -379,14 +379,27 @@ async function main() {
       // hint. The socket comes back and the store now knows there is more
       // behind it: the hint reappears above the reader, and that must not
       // shift the conversation under them.
-      listEl.scrollTop = Math.round(listEl.scrollHeight / 2);
-      listEl.dispatchEvent(new Event('scroll'));
-      await settle(400);
+      //
+      // The thread draws a window of the conversation, so the hint is drawn
+      // whenever the window does not start at the beginning of it. The chat
+      // is opened on its oldest message, so the window starts at the
+      // beginning of the conversation and the hint is absent until the store
+      // says there is more behind what it holds.
+      openPages.c1 = {
+        messages: opening,
+        complete: true,
+        hasMore: false,
+      };
+      await T.openChat('c1', { focusMessageID: 'm0', focusMessageTs: 1000 });
+      await settle(1800);
       const backRow = firstVisible();
       const backOffset = offsetOf(backRow);
       const hintWasGone = !hint();
-      openPages.c3 = {
-        messages: [...opening.map((m) => ({ ...m, chatID: 'c3' })), { ...mk(9300, 'c3'), id: 'missed-3', text: 'a message that arrived while the socket was down' }],
+      const backWindow = JSON.stringify(T.threadWindow());
+      const backTop = scrollTop();
+      const backHeight = Math.round(listEl.scrollHeight);
+      openPages.c1 = {
+        messages: [...opening, { ...mk(9000), id: 'missed-3', text: 'a message that arrived while the socket was down' }],
         complete: false,
         hasMore: true,
       };
@@ -394,7 +407,10 @@ async function main() {
       await settle(600);
       add('a reconnect that brings earlier history back leaves the reader where they were',
         hintWasGone && Boolean(hint()) && samePlace(offsetOf(backRow), backOffset) && !atBottomNow(),
-        'hint gone first ' + hintWasGone + ', hint back ' + Boolean(hint()) + ', the row ' + backRow + ' moved from ' + fmt(backOffset) + ' to ' + fmt(offsetOf(backRow)));
+        'hint gone first ' + hintWasGone + ', hint back ' + Boolean(hint()) + ', the row ' + backRow + ' moved from ' + fmt(backOffset) + ' to ' + fmt(offsetOf(backRow))
+        + ', window ' + backWindow + ' -> ' + JSON.stringify(T.threadWindow())
+        + ', scrollTop ' + backTop + ' -> ' + scrollTop()
+        + ', height ' + backHeight + ' -> ' + Math.round(listEl.scrollHeight));
 
       // --- a jump to a hit while the chat is still settling ------------------
       // scrollToBottom leaves a window in which the thread ignores scroll

@@ -145,6 +145,10 @@ let drawnTo = null;
 // has been set they are the wrong ones, and the window would be pulled
 // straight back to where it was.
 let windowSet = false;
+// Whether the window is on a message the reader asked to be put on. It stays
+// there until the reader scrolls: the window they were put on is the window
+// they are reading, and a redraw must not take them somewhere else.
+let placed = false;
 
 /**
  * React to the backfill queue.
@@ -424,6 +428,10 @@ export function initThread() {
     // disturbed.
     if (appScrollTop === null || Math.abs(messageList.scrollTop - appScrollTop) > 0.5) {
       viewportAnchor = captureViewportAnchor();
+      // The reader has moved, so the window follows them again. A window that
+      // was put on a message for them is theirs until they scroll away from
+      // it.
+      placed = false;
     }
     moveWindowIfNeeded();
   });
@@ -525,6 +533,7 @@ export async function openChat(chatID, { focusMessageID: focusId, focusMessageTs
   drawn = { start: 0, end: 0 };
   drawnFrom = null;
   drawnTo = null;
+  placed = false;
   const cached = renderableMessages(chatID);
   if (cached.length) {
     renderAll();
@@ -1272,9 +1281,9 @@ export function markReadOnReturn() {
 function drawnWindow() {
   const all = renderableMessages(state.activeChatID);
   const total = all.length;
-  const placed = windowSet;
+  const set = windowSet;
   windowSet = false;
-  if (atBottom) {
+  if (atBottom && !placed) {
     drawn = { start: Math.max(0, total - (WINDOW_ABOVE + WINDOW_BELOW)), end: total };
   } else {
     // The window stays on the messages it was on. A message arriving in front
@@ -1308,11 +1317,21 @@ function drawnWindow() {
     // they read: a window that does not reach the end of it never draws the
     // messages that came after it.
     //
-    // Not straight after the window has been put on a message, though. The
-    // rows on the screen are still the ones the window was on before, and the
-    // window would be pulled straight back to them.
+    // Not straight after the window has been moved or put on a message,
+    // though. The rows on the screen are still the ones the window was on
+    // before, and the window would be pulled straight back to them.
     const visible = visibleRange();
-    if (visible && !placed) drawn = windowRange(total, visible.first, visible.last);
+    if (visible && !set && !placed) {
+      const wanted = windowRange(total, visible.first, visible.last);
+      // The window never gives up a row it had. A message that lands in the
+      // middle of the conversation pushes the rows after it along, and a
+      // window worked out again from the reader's rows alone would take the
+      // rows below them off the screen.
+      drawn = {
+        start: Math.min(drawn.start, wanted.start),
+        end: Math.max(drawn.end, wanted.end),
+      };
+    }
   }
   drawnFrom = all[drawn.start]?.id || null;
   drawnTo = all[drawn.end - 1]?.id || null;
@@ -1330,15 +1349,18 @@ function drawnWindow() {
  * The message is named by its id, or by the time it was sent when the id is
  * not known yet.
  */
-function drawWindowOn(messageID, ts) {
+export function drawWindowOn(messageID, ts) {
   const all = renderableMessages(state.activeChatID);
   if (!all.length) return false;
   let at = -1;
   if (messageID) at = all.findIndex((m) => m.id === messageID);
   if (at < 0 && ts !== undefined && ts !== null) {
     at = all.findIndex((m) => millisOf(m.timestamp) >= ts);
-    if (at < 0) at = all.length - 1;
   }
+  // A message the conversation does not hold is not reached. Falling back to
+  // the newest message would be a lie: a caller told the window reached a
+  // message it never reached would take the reader somewhere they did not
+  // ask to be.
   if (at < 0) return false;
   drawn = windowRange(all.length, at, at);
   // The messages the window starts and ends at, not the one it was put on:
@@ -1348,12 +1370,14 @@ function drawWindowOn(messageID, ts) {
   // The window has been put on a message, so the next draw uses it as it is
   // rather than working it out from the rows that are on the screen now.
   windowSet = true;
-  // The reader has been put on a message, not on the newest one.
+  // The reader has been put on a message, not on the newest one. The window
+  // stays there until the reader scrolls.
+  placed = true;
   atBottom = false;
   return true;
 }
 
-function renderAll() {
+export function renderAll() {
   const listEl = $('#message-list');
   const stick = atBottom;
   // A redraw replaces every row, so the reader's place has to be remembered

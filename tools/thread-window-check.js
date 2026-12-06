@@ -345,6 +345,84 @@ async function harnessCases() {
             || ('paged ' + (pageCalls - before) + ' times, start is '
               + T.threadWindow().start);
         });
+
+        // The window is named by the messages at its edges, so a message that
+        // lands around it moves the window with it instead of pushing a row
+        // off the screen.
+        await add('a message arriving in front of the window drops none of its rows', async () => {
+          await T.openChat('c-big');
+          await settle(250);
+          T.drawWindowOn('m5000');
+          T.renderAll();
+          await settle(200);
+          const before = [...document.querySelectorAll('#message-list [data-message-id]')]
+            .map((row) => row.dataset.messageId);
+          // An older message lands in front of everything the window covers, so
+          // every index after it moves along by one.
+          S.upsertMessages('c-big', [{ ...bubble(0), id: 'm-older', timestamp: 900 }]);
+          T.onMessageUpserted();
+          await settle(200);
+          const after = new Set([...document.querySelectorAll('#message-list [data-message-id]')]
+            .map((row) => row.dataset.messageId));
+          const lost = before.filter((id) => !after.has(id));
+          return lost.length === 0 || ('dropped ' + lost.join(','));
+        });
+
+        await add('the window still starts on the message it started at', async () => {
+          // The rows are kept, but a window that kept its numbers instead of
+          // its messages would start one row further back, and the rule for
+          // asking the store for more is written in terms of where the
+          // window starts.
+          await T.openChat('c-big');
+          await settle(250);
+          T.drawWindowOn('m5000');
+          T.renderAll();
+          await settle(200);
+          const firstRow = () => {
+            const row = document.querySelector('#message-list [data-message-id]');
+            return row ? row.dataset.messageId : null;
+          };
+          const before = firstRow();
+          S.upsertMessages('c-big', [{ ...bubble(0), id: 'm-earliest', timestamp: 899 }]);
+          T.onMessageUpserted();
+          await settle(200);
+          const after = firstRow();
+          return (before !== null && after === before)
+            || ('the window started at ' + before + ' and starts at ' + after);
+        });
+
+        await add('a message arriving inside the window drops none of its rows', async () => {
+          await T.openChat('c-big');
+          await settle(250);
+          T.drawWindowOn('m5000');
+          T.renderAll();
+          await settle(200);
+          const before = [...document.querySelectorAll('#message-list [data-message-id]')]
+            .map((row) => row.dataset.messageId);
+          // Between two drawn rows, so the rows after it move along by one.
+          S.upsertMessages('c-big', [{ ...bubble(5000), id: 'm-inside', timestamp: 6000.5 }]);
+          T.onMessageUpserted();
+          await settle(200);
+          const after = new Set([...document.querySelectorAll('#message-list [data-message-id]')]
+            .map((row) => row.dataset.messageId));
+          const lost = before.filter((id) => !after.has(id));
+          return lost.length === 0 || ('dropped ' + lost.join(','));
+        });
+
+        await add('a message outside the drawn window can be drawn on', async () => {
+          await T.openChat('c-big');
+          await settle(250);
+          const reached = T.drawWindowOn('m100');
+          T.renderAll();
+          await settle(200);
+          const row = document.querySelector('[data-message-id="m100"]');
+          return (reached === true && Boolean(row) && drawnRows() <= maxRows)
+            || ('reached ' + reached + ', row ' + Boolean(row) + ', drew ' + drawnRows());
+        });
+
+        await add('CONTROL: a timestamp after every message is not drawn on', () =>
+          T.drawWindowOn(null, Number.MAX_SAFE_INTEGER) === false
+          || 'it claimed to reach a message that is not there');
       }
     })()
   `;
