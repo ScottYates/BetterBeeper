@@ -257,7 +257,7 @@ Message: `feat(thread): the rule for which rows of a conversation are drawn`
 
 **Interfaces:**
 - Consumes: `windowRange`, `shouldMoveWindow`, `WINDOW_ABOVE`, `WINDOW_BELOW` from `./thread-window.js`.
-- Produces: module state `drawn` (`{ start, end }`); exported `threadWindow()` returning `{ start, end, total }`; internal `visibleRange()` returning `{ first, last }` or `null`; internal `moveWindowIfNeeded()`.
+- Produces: module state `drawn` (`{ start, end }`); internal `drawnWindow()` returning `{ all, messages }`; exported `threadWindow()` returning `{ start, end, total }`; exported `onMessageUpserted()`; internal `visibleRange()` returning `{ first, last }` or `null`; internal `moveWindowIfNeeded()`.
 
 - [ ] **Step 1: write the failing cases**
 
@@ -277,6 +277,12 @@ async function body() {
     isSender: false, type: 'TEXT',
   });
   const BIG = Array.from({ length: 10000 }, (_, i) => bubble(i));
+  // A second, short conversation. Its window already starts at 0, which is the
+  // only state in which the thread asks the store for more.
+  const SMALL = Array.from({ length: 300 }, (_, i) => ({
+    ...bubble(i), id: 's' + i, chatID: 'c-small',
+  }));
+  let pageCalls = 0;
 
   window.beeper = {
     on: { searchResultsReveal: () => {} },
@@ -298,7 +304,10 @@ async function body() {
     },
     history: {
       open: async () => envelope({ messages: [], hasMore: true, complete: false }),
-      page: async () => envelope({ messages: [], hasMore: false, complete: true }),
+      page: async () => {
+        pageCalls += 1;
+        return envelope({ messages: [], hasMore: false, complete: true });
+      },
       upsert: async () => envelope({ written: 1 }),
       search: async () => envelope([]),
       searchInChat: async () => envelope([]),
@@ -368,12 +377,37 @@ async function body() {
     return moved < 2 || ('it moved ' + moved.toFixed(1) + 'px');
   });
 
+  await add('a message arriving in the conversation draws at most the window', async () => {
+    // The other way the thread draws itself. A message that arrives while the
+    // reader is further up must not rebuild ten thousand rows either.
+    S.upsertMessages('c-big', [bubble(10000)]);
+    T.onMessageUpserted();
+    await settle(250);
+    return (drawnRows() > 0 && drawnRows() <= maxRows
+      && S.state.messages.get('c-big').length === 10001)
+      || ('drew ' + drawnRows() + ', state holds '
+        + S.state.messages.get('c-big').length);
+  });
+
   await add('reaching the top of the drawn window pages the store', async () => {
+    // A conversation short enough that the window already starts at 0. On the
+    // long one the reader is a window away from the start, so this is the only
+    // state in which the store is asked for more.
+    S.state.chats.set('c-small', {
+      id: 'c-small', accountID: 'a1', title: 'A short conversation', type: 'single',
+      participants: { items: [{ isSelf: true }, { isSelf: false }] },
+    });
+    S.upsertMessages('c-small', SMALL);
+    await T.openChat('c-small');
+    await settle(250);
+    const before = pageCalls;
     const list = document.getElementById('message-list');
     list.scrollTop = 0;
     list.dispatchEvent(new Event('scroll'));
-    await settle(400);
-    return T.threadWindow().start === 0 || ('start is ' + T.threadWindow().start);
+    await settle(500);
+    return (pageCalls > before && T.threadWindow().start === 0)
+      || ('paged ' + (pageCalls - before) + ' times, start is '
+        + T.threadWindow().start);
   });
 }
 ```
@@ -401,17 +435,29 @@ Add the module state beside `const renderedNodes = new Map();`:
 let drawn = { start: 0, end: 0 };
 ```
 
-In `renderAll()`, replace the `const messages = renderableMessages(state.activeChatID);` line and the `if (hasMore)` block with:
+The thread draws itself in two places - `renderAll()` and `onMessageUpserted()` - so both of them draw the window. Add the rule once, beside `renderAll()`:
 
 ```js
+/**
+ * The rows to draw: the whole conversation, and the window of it.
+ *
+ * A reader at the bottom is following the newest messages, so the window
+ * follows them too. Anywhere else the window stays where it was put, and only
+ * the scroll handler moves it.
+ */
+function drawnWindow() {
   const all = renderableMessages(state.activeChatID);
   const total = all.length;
-  // A reader at the bottom is following the newest messages, so the window
-  // follows them too. Anywhere else the window stays where it was put, and
-  // only the scroll handler moves it.
-  if (stick) drawn = { start: Math.max(0, total - (WINDOW_ABOVE + WINDOW_BELOW)), end: total };
+  if (atBottom) drawn = { start: Math.max(0, total - (WINDOW_ABOVE + WINDOW_BELOW)), end: total };
   else if (drawn.end > total) drawn = { start: Math.min(drawn.start, total), end: total };
-  const messages = all.slice(drawn.start, drawn.end);
+  return { all, messages: all.slice(drawn.start, drawn.end) };
+}
+```
+
+In `renderAll()`, replace the `if (hasMore) { ... }` block and the `const messages = renderableMessages(state.activeChatID);` line with:
+
+```js
+  const { all, messages } = drawnWindow();
 
   // Anything above the drawn window is reachable by scrolling, whether it is
   // in memory or still in the store.
@@ -425,7 +471,16 @@ In `renderAll()`, replace the `const messages = renderableMessages(state.activeC
   }
 ```
 
-Leave the rest of `renderAll()` as it is: it already loops over `messages`, fills `renderedNodes`, calls `applyThreadSearchHighlights()`, restores the anchor and records the signature.
+Leave the rest of `renderAll()` as it is: it already loops over `messages`, fills `renderedNodes`, calls `applyThreadSearchHighlights()` and restores the anchor. Its last line becomes `lastThreadSignature = threadSignature(all);` - the signature still covers the whole conversation here, and Task 5 narrows it.
+
+In `onMessageUpserted()`:
+
+- Change `function onMessageUpserted() {` to `export function onMessageUpserted() {`, so a check can drive the other draw path.
+- Replace `const messages = renderableMessages(state.activeChatID);` with `const { all, messages } = drawnWindow();`.
+- Change `const signature = threadSignature(messages);` to `const signature = threadSignature(all);`, for the same reason as `renderAll()`.
+- Change the hint condition `if (hasMore) {` to `if (drawn.start > 0 || hasMore) {`.
+
+The rebuild below it already loops over `messages`, so it now draws the window without any other change.
 
 Add beside `captureViewportAnchor()`:
 
@@ -499,7 +554,7 @@ In `openChat()`, beside `hasMore = false;`, add:
 - [ ] **Step 4: run the check**
 
 Run: `npm run check:syntax --silent` then `npm run check:threadwindow --silent`
-Expected: all cases PASS. If "reaching the top of the drawn window pages the store" fails because the stubbed `history.page` returns nothing, that is the stub: give it one older message so `windowStart` can reach 0, and keep `hasMore` true for the first call.
+Expected: all cases PASS. The paging case reads `pageCalls`, which counts the stubbed `history.page`; the stubbed `history.open` already answers `hasMore: true`, so the short conversation offers scroll-back.
 
 - [ ] **Step 5: run the neighbouring checks**
 
@@ -721,10 +776,14 @@ Message: `feat(history): read the rows around a timestamp instead of walking bac
 
 - [ ] **Step 1: write the failing cases**
 
-Add to the harness body of `tools/thread-window-check.js`, after the existing cases:
+Add to the harness body of `tools/thread-window-check.js`, after the existing cases. The last Task 2 case left `c-small` open, so the long conversation is opened again first:
 
 ```js
+  await T.openChat('c-big');
+  await settle(250);
+
   await add('a hit further back than the drawn window is reached', async () => {
+    order.length = 0;
     const field = document.getElementById('thread-search-input');
     document.getElementById('btn-thread-search').click();
     field.value = 'message 100';
@@ -735,16 +794,44 @@ Add to the harness body of `tools/thread-window-check.js`, after the existing ca
     return (Boolean(row) && marks > 0) || ('row ' + Boolean(row) + ', marks ' + marks);
   });
 
+  await add('the results window is asked for before the thread is moved', () =>
+    (order[0] === 'show' && order.includes('around'))
+    || ('order was ' + order.join(',')));
+
   await add('CONTROL: reaching it did not draw the whole conversation', () =>
     drawnRows() <= maxRows || ('drew ' + drawnRows()));
 ```
 
-The stubbed `history.searchInChat` must answer with `{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }` for that query, and `history.around` must answer with the rows either side of the timestamp.
+Three stub changes come with those cases, all in the `window.beeper` block of the harness:
+
+```js
+  const order = [];
+```
+
+- `search.resultsShow` becomes `async (payload) => { order.push('show'); shown.push(payload); return envelope(true); }`, with `const shown = [];` beside `order`.
+- `history.around` is added:
+
+```js
+      around: async (chatID, ts, opts) => {
+        order.push('around');
+        const before = opts?.before ?? 100;
+        const after = opts?.after ?? 100;
+        return envelope({
+          messages: BIG.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
+          hasBefore: true,
+          hasAfter: true,
+        });
+      },
+```
+
+- `history.searchInChat` answers `[{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }]` for that query.
+
+The order case is the search window itself: on a long conversation the move reads from the store, and the list of matches must not wait behind it.
 
 - [ ] **Step 2: run it and watch it fail**
 
 Run: `npm run check:threadwindow --silent`
-Expected: "a hit further back than the drawn window is reached" FAILS.
+Expected: "a hit further back than the drawn window is reached" and "the results window is asked for before the thread is moved" both FAIL.
 
 - [ ] **Step 3: replace the page-until loop with a centred read**
 
@@ -791,7 +878,7 @@ export async function centreOn(targetTs) {
 Replace both callers:
 
 - In `initThreadSearch({...})` change `loadHistoryUntil: (ts) => loadHistoryUntil(ts),` to `centreOn: (ts) => centreOn(ts),`.
-- In `focusMessageOnOpen()` (the `if (!node && ts)` branch) change `await loadHistoryUntil(ts);` to `await centreOn(ts);`.
+- In `focusMessageOnOpen()` (the `if (!node && ts)` branch) change `await loadHistoryUntil(ts);` to `await centreOn(ts);` and drop the `renderAll();` that follows it - `centreOn()` draws the thread itself. Keep the `state.activeChatID !== chatID` guard that is between them.
 
 In `src/renderer/js/thread-search.js`:
 
@@ -808,6 +895,19 @@ In `src/renderer/js/thread-search.js`:
 ```
 
 - Leave the note and `reportState(hit.id)` for a hit that still cannot be drawn.
+
+In `runSearch()`, hand the hits over before moving the thread. The two lines at the end become:
+
+```js
+  applyThreadSearchHighlights();
+  // The list of matches is handed over before the thread is moved onto one of
+  // them. Moving the thread reads from the store, and on a long conversation
+  // the reader should not wait for that to see what was found.
+  showResults();
+  if (hits.length) await goTo(0);
+```
+
+`showResults()` reads `currentHitID()`, which is already set above it, so the list opens on the same hit the counter shows.
 
 - [ ] **Step 4: run the checks**
 
@@ -832,54 +932,46 @@ Message: `feat(search): a hit re-centres the drawn window instead of paging back
 - Modify: `tools/thread-window-check.js`
 
 **Interfaces:**
-- Consumes: `drawn` from Task 2.
-- Produces: `threadSignature(messages, range)` taking the drawn slice and the range; `renderAll()` passing both.
+- Consumes: `drawn` and `drawnWindow()` from Task 2.
+- Produces: every signature computed over the drawn slice - in `renderAll()`, `onMessageUpserted()`, `markEditing()` and `markNotEditable()`.
 
 - [ ] **Step 1: write the failing case**
 
-Add to the harness body:
+Add to the harness body, after the Task 4 cases:
 
 ```js
   await add('a change outside the drawn window does not redraw', async () => {
+    await T.openChat('c-big');
+    await settle(250);
     const before = document.querySelector('#message-list [data-message-id]');
-    S.state.messages.get('c-big').unshift({
-      id: 'm-ancient', chatID: 'c-big', accountID: 'a1', senderID: 'a2',
-      senderName: 'Them', text: 'far above the window', timestamp: 1,
-      isSender: false, type: 'TEXT',
-    });
-    T.renderAll();
-    await settle(120);
+    // A message far above the window, edited where it lies. The rows on
+    // screen are the same rows, so nothing has to be drawn again.
+    const far = S.state.messages.get('c-big')[0];
+    far.text = 'edited far above the window';
+    T.onMessageUpserted();
+    await settle(150);
     const after = document.querySelector('#message-list [data-message-id]');
-    return before.dataset.messageId === after.dataset.messageId
+    return (before !== null && before === after)
       || 'the thread redrew for a change nobody can see';
   });
 ```
 
-`renderAll` has to be exported for that case; export it if it is not already.
+The comparison is of the elements themselves, not of their ids: a redraw replaces every row with a new element carrying the same id.
 
 - [ ] **Step 2: run it and watch it fail**
 
 Run: `npm run check:threadwindow --silent`
-Expected: the new case FAILS, because the signature covers the whole conversation.
+Expected: the new case FAILS, because `onMessageUpserted()` signs the whole conversation, so an edit above the window redraws.
 
 - [ ] **Step 3: make the signature cover the window**
 
-In `threadSignature(messages)`, add the range to `parts`:
+Three places, all in `src/renderer/js/thread.js`:
 
-```js
-  const parts = [
-    state.activeChatID || '',
-    currentChat?.type || '',
-    state.editing || '',
-    state.notEditable || '',
-    String(atBottom),
-    `${drawn.start}:${drawn.end}`,
-  ];
-```
+- In `onMessageUpserted()`, change `const signature = threadSignature(all);` to `const signature = threadSignature(messages);`.
+- In `renderAll()`, change `lastThreadSignature = threadSignature(all);` to `lastThreadSignature = threadSignature(messages);`.
+- In `markEditing()` and `markNotEditable()`, replace `threadSignature(renderableMessages(state.activeChatID))` with `threadSignature(drawnWindow().messages)`.
 
-In `renderAll()`, change the last line to `lastThreadSignature = threadSignature(messages);` - it already receives the drawn slice, so this is only true once `messages` is the slice and the range is in the signature.
-
-In `markEditing()` and `markNotEditable()`, replace `threadSignature(renderableMessages(state.activeChatID))` with `threadSignature(renderableMessages(state.activeChatID).slice(drawn.start, drawn.end))`.
+`threadSignature()` itself does not change. It takes the list it is handed, and every caller now hands it the drawn slice. The range is deliberately not added to `parts`: the slice already changes whenever the window moves, so the range would sign nothing the slice does not already carry.
 
 - [ ] **Step 4: run the checks**
 
@@ -952,8 +1044,10 @@ const MUTATIONS = [
   {
     what: 'the reader is not anchored when rows are dropped',
     file: 'thread',
-    from: '  const anchor = stick ? null : currentViewportAnchor();',
-    to: '  const anchor = null;',
+    // Two lines, because the same anchor line is written in onMessageUpserted()
+    // as well; `clear(listEl);` is what follows it in renderAll() only.
+    from: '  const anchor = stick ? null : currentViewportAnchor();\n  clear(listEl);',
+    to: '  const anchor = null;\n  clear(listEl);',
     expect: 'rows dropped above the reader leave them where they were',
   },
   {
@@ -966,9 +1060,16 @@ const MUTATIONS = [
   {
     what: 'the signature covers the whole conversation',
     file: 'thread',
-    from: '    `${drawn.start}:${drawn.end}`,',
-    to: "    '0:0',",
+    from: '  const signature = threadSignature(messages);',
+    to: '  const signature = threadSignature(all);',
     expect: 'a change outside the drawn window does not redraw',
+  },
+  {
+    what: 'the results window waits for the thread to be moved',
+    file: 'search',
+    from: '  showResults();\n  if (hits.length) await goTo(0);',
+    to: '  if (hits.length) await goTo(0);\n  showResults();',
+    expect: 'the results window is asked for before the thread is moved',
   },
   {
     what: 'a hit further back is never centred on',
@@ -1000,12 +1101,12 @@ const MUTATIONS = [
 - [ ] **Step 2: check the patterns before running anything**
 
 Run: `node tools/thread-window-redproof.js --dry-run`
-Expected: `9 mutation patterns match the source exactly once`, exit 0. A `PATTERNS FAILED` line means an anchor does not match the file: read the file and correct the anchor, never loosen the mutation.
+Expected: `10 mutation patterns match the source exactly once`, exit 0. A `PATTERNS FAILED` line means an anchor does not match the file: read the file and correct the anchor, never loosen the mutation.
 
 - [ ] **Step 3: run the proof**
 
 Run: `node tools/thread-window-redproof.js`
-Expected: `8/8 mutations caught by the check they were written for` and `1/1 neutral rewrites tolerated`, exit 0.
+Expected: `9/9 mutations caught by the check they were written for` and `1/1 neutral rewrites tolerated`, exit 0.
 
 - [ ] **Step 4: add the script and the docs**
 
@@ -1060,9 +1161,9 @@ Expected: every suite green. `check:released` is expected red until a release ex
 Run: `node tools/scroll-anchor-redproof.js`
 Expected: exit 0, every mutation caught. This is the mechanism eviction leans on, so a red here blocks the work. It takes 45 to 60 minutes; do not run it through the sweep.
 
-- [ ] **Step 3: the search window is still open**
+- [ ] **Step 3: the search window**
 
-The defect where the results window never opens is not fixed by this plan. Confirm the probe result with Scott before claiming anything about it, and re-run `npm run check:searchresults --silent` to prove the feature itself is unchanged.
+The results window never opening was caused by `runSearch()` awaiting the move onto the first hit before it handed the hits over, and on a long conversation that move read the whole conversation back. Task 4 hands the hits over first, so re-run `npm run check:searchresults --silent` and `npm run check:threadsearch --silent` to prove the feature and its wiring are intact. Do not claim the defect is fixed in the installed app: that is Scott's to confirm after a release.
 
 - [ ] **Step 4: commit anything the sweep forced**
 
