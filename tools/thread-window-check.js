@@ -161,7 +161,7 @@ async function pureCases() {
  * that is the one where drawing everything costs everything.
  */
 async function harnessCases(dir, far) {
-  const { app, BrowserWindow } = require('electron');
+  const { app, BrowserWindow, ipcMain } = require('electron');
   // The store the real handler reads is opened under this folder, so the
   // folder is the one the check made for it.
   app.setPath('userData', dir);
@@ -245,6 +245,22 @@ async function harnessCases(dir, far) {
             search: async () => envelope({ items: [] }),
             get: async () => envelope(null),
           },
+          assets: {
+            // A file dialog is a window on the desktop, and an upload is a
+            // write to the account. The harness answers both itself.
+            pick: async () => envelope({ canceled: true, filePaths: [], harness: 'stub' }),
+            saveAs: async () => envelope({ canceled: true, filePaths: [], harness: 'stub' }),
+            upload: async () => envelope({ url: '', harness: 'stub' }),
+            uploadBytes: async () => envelope({ url: '', harness: 'stub' }),
+            download: async () => envelope({ path: '', harness: 'stub' }),
+            reupload: async () => envelope({ url: '', harness: 'stub' }),
+            resolve: async () => envelope({ url: '', harness: 'stub' }),
+          },
+          shell: {
+            // A browser, or a file explorer. Both are windows.
+            openExternal: async () => envelope({ harness: 'stub' }),
+            showItemInFolder: async () => envelope({ harness: 'stub' }),
+          },
           search: {
             resultsShow: async (payload) => { order.push('show'); shown.push(payload); return envelope(true); },
             resultsState: async (payload) => {
@@ -295,6 +311,9 @@ async function harnessCases(dir, far) {
         for (const [group, entries] of Object.entries(stub)) {
           for (const [name, fn] of Object.entries(entries)) api[group][name] = fn;
         }
+        // The badge is the app's own overlay on the taskbar. A check has no
+        // business changing the desktop, so the harness answers it itself.
+        api.setBadge = async () => envelope({ applied: false, count: 0, harness: 'stub' });
 
         // The app shell is hidden until the app boots, and the harness does
         // not run main.js. Without the shell shown the message list has no
@@ -631,6 +650,58 @@ async function harnessCases(dir, far) {
           return (after && after.textContent.includes('edited while it was quoted'))
             || 'the quote still shows the text the quoted message had before it was edited';
         });
+
+        // The guard runs last, so it cannot change the timing of the cases
+        // above it.
+        await add('the harness cannot open a dialog or a browser', async () => {
+          // The window carries the real preload, so window.beeper is the real
+          // bridge. The entries that can open something - a file dialog, a
+          // browser, a file explorer - have to be the harness's own, or a
+          // renderer path that reaches them opens a window on the desktop.
+          const entries = [
+            ['assets', 'pick'],
+            ['assets', 'saveAs'],
+            ['shell', 'openExternal'],
+            ['shell', 'showItemInFolder'],
+          ];
+          // The mirror has to carry the harness's own stub for each of them,
+          // not the bridge's entry: the bridge's entries are live.
+          const missing = entries.filter(([group, name]) => {
+            const mine = stub[group] && stub[group][name];
+            return !mine || api[group][name] !== mine;
+          });
+          // Nothing is asked until this says so. A missing stub would leave
+          // the mirror pointing at the bridge, and asking it then is the
+          // thing this case exists to prevent.
+          if (missing.length) {
+            return 'the mirror does not carry the harness stub for '
+              + missing.map(([g, n]) => g + '.' + n).join(',');
+          }
+          // The stub answers with a mark of its own, so an answer from the
+          // bridge cannot pass for one from the harness.
+          const answers = await Promise.all([
+            api.assets.pick(),
+            api.assets.saveAs(),
+            api.shell.openExternal('https://example.invalid/'),
+            api.shell.showItemInFolder('C:\\'),
+          ]);
+          if (!answers.every((r) => r && r.ok && r.data && r.data.harness === 'stub')) {
+            return 'the mirror did not answer with the harness stub';
+          }
+          // And the handler behind the bridge is the harness's fake: it
+          // records the call and opens nothing. The main process says which
+          // channels it has faked, so a channel it has not faked is never
+          // asked.
+          const faked = (window.__harness && window.__harness.faked) || [];
+          if (!faked.length) {
+            return 'the main process is not faking the channels that would open something';
+          }
+          const answer = await window.beeper.assets.pick();
+          const recorded = (answer && answer.data && answer.data.opened) || [];
+          return (answer && answer.ok && answer.data && answer.data.harness === 'fake'
+            && recorded.includes('dialog:pickAttachment'))
+            || ('the handler behind the bridge answered ' + JSON.stringify(answer));
+        });
       }
     })()
   `;
@@ -641,18 +712,59 @@ async function harnessCases(dir, far) {
   // The real main process, so the read can travel the real bridge.
   //
   // The handler is the one in src/main/ipc.js, and it reads the store under
-  // the folder above: the same database the check opened and seeded. Nothing
-  // here talks to Beeper, because the page only ever asks for the rows
-  // around a timestamp.
+  // the folder above: the same database the check opened and seeded.
   const { register } = require(path.join(ROOT, 'src', 'main', 'ipc.js'));
+  // The channels whose handlers can put something on the desktop: a native
+  // file dialog, a browser, a file explorer. The harness answers them itself.
+  const OPENING_CHANNELS = [
+    'dialog:pickAttachment',
+    'assets:saveAs',
+    'shell:openExternal',
+    'shell:showItemInFolder',
+  ];
+  // What the main process was asked to open, and which channels it has
+  // faked. The page is told the second through the window, so it only asks
+  // a channel the harness has answered itself.
+  const faked = [];
+  const opened = [];
   const services = register({
     getWindow: () => null,
     openImageViewer: () => {},
     applyTextScale: () => {},
     searchResults: {
-      show: () => {}, state: () => {}, close: () => {}, current: () => {}, goto: () => {},
+      show: () => {},
+      state: () => {},
+      close: () => {},
+      current: () => {},
+      goto: () => {},
     },
   });
+
+  // Every handler the app registers is taken out of the table except the
+  // read around a timestamp, which is the one the harness needs.
+  //
+  // The list comes from the app's own source, so a handler added later
+  // cannot slip past unnoticed. A renderer path nobody thought of therefore
+  // reaches no handler at all: no dialog, no browser, and nothing that
+  // talks to Beeper.
+  const ipcSrc = fs.readFileSync(path.join(ROOT, 'src', 'main', 'ipc.js'), 'utf8');
+  for (const match of ipcSrc.matchAll(/ipcMain\.handle\('([^']+)'/g)) {
+    if (match[1] === 'history:around') continue;
+    ipcMain.removeHandler(match[1]);
+  }
+
+  // And the fakes that go in the place of the ones that would open
+  // something: they record the call and open nothing.
+  for (const channel of OPENING_CHANNELS) {
+    ipcMain.handle(channel, async () => {
+      opened.push(channel);
+      return {
+        ok: true,
+        data: { canceled: true, filePaths: [], harness: 'fake', opened: [...opened] },
+      };
+    });
+    faked.push(channel);
+  }
 
   // The real preload, with the same preferences the app's own window uses,
   // so window.beeper is the real bridge and the read goes through it.
@@ -666,6 +778,13 @@ async function harnessCases(dir, far) {
     },
   });
   await win.loadFile(HARNESS);
+  // What the main process has faked, so the page only asks a channel the
+  // harness has answered itself. A channel it has not faked is never asked:
+  // asking it would be the very thing this is here to prevent.
+  await win.webContents.executeJavaScript(
+    `window.__harness = ${JSON.stringify({ faked: [...faked] })}`,
+    true,
+  );
   let cases;
   try {
     const result = await win.webContents.executeJavaScript(harness, true);
