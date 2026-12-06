@@ -19,6 +19,7 @@ import { newestPreviewEntry, mergeChatSummary } from './chat-preview.js';
 import { markAllTargets, inBatches } from './mark-all-read.js';
 import { newChats, refreshOutcome } from './chat-list-refresh.js';
 import { focusComposerOnWindowFocus, wireNotificationClicks } from './notification-click.js';
+import { runFind } from './find-shortcut.js';
 
 let bootstrapped = false;
 
@@ -469,6 +470,15 @@ function wireKeyboard() {
       return;
     }
 
+    // Ctrl-F searches what is on screen: the open conversation, or the list
+    // when no conversation is open. The menu accelerator can answer the same
+    // key, and running the rule twice changes nothing.
+    if ((event.metaKey || event.ctrlKey) && event.key === 'f') {
+      event.preventDefault();
+      runFind();
+      return;
+    }
+
     if ((event.metaKey || event.ctrlKey) && event.key === 'k') {
       event.preventDefault();
       focusSearch();
@@ -498,6 +508,7 @@ function wireKeyboard() {
 
   window.beeper.on.menuNewChat(() => openNewChat());
   window.beeper.on.menuFocusSearch(() => focusSearch());
+  window.beeper.on.menuFind(() => runFind());
 
   // A click on a desktop notification opens that conversation and puts the
   // cursor in its composer. A toast is a request to reply, not merely to

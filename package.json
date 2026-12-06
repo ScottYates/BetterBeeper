@@ -67,6 +67,8 @@
     "check:notificationclick": "electron tools/run-check.js tools/notification-click-check.js",
     "check:threadsearch": "electron tools/run-check.js tools/thread-search-check.js",
     "check:threadsearchredproof": "node tools/thread-search-redproof.js",
+    "check:findshortcut": "electron tools/run-check.js tools/find-shortcut-check.js",
+    "check:findshortcutredproof": "node tools/find-shortcut-redproof.js",
     "check:threadwindow": "electron tools/run-check.js tools/thread-window-check.js",
     "check:threadwindowredproof": "node tools/thread-window-redproof.js",
     "check:searchresults": "electron tools/run-check.js tools/search-results-check.js",

@@ -134,6 +134,7 @@ contextBridge.exposeInMainWorld('beeper', {
     updaterProgress: (fn) => on('updater:progress', fn),
     menuNewChat: (fn) => on('menu:newChat', fn),
     menuFocusSearch: (fn) => on('menu:focusSearch', fn),
+    menuFind: (fn) => on('menu:find', fn),
     historyProgress: (fn) => on('history:progress', fn),
     notificationClick: (fn) => on('notification:click', fn),
     searchResultsReveal: (fn) => on('search:results:reveal', fn),

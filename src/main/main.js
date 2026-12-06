@@ -754,6 +754,11 @@ function buildMenu() {
         {
           label: 'Search',
           accelerator: 'CmdOrCtrl+F',
+          click: send('menu:find'),
+        },
+        {
+          label: 'Search Chats and Messages',
+          accelerator: 'CmdOrCtrl+K',
           click: send('menu:focusSearch'),
         },
         { type: 'separator' },
