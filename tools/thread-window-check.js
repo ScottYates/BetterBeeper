@@ -170,6 +170,14 @@ async function harnessCases() {
         const SMALL = Array.from({ length: 300 }, (_, i) => ({
           ...bubble(i), id: 's' + i, chatID: 'c-small',
         }));
+        // The messages only the store holds, and the newest ones the renderer holds,
+        // of a conversation whose hit is far behind what the renderer has.
+        const FAR_HEAD = Array.from({ length: 150 }, (_, i) => ({
+          ...bubble(i), id: 'f' + i, chatID: 'c-far',
+        }));
+        const FAR_TAIL = Array.from({ length: 300 }, (_, i) => ({
+          ...bubble(i), id: 'f' + (700 + i), chatID: 'c-far', timestamp: 1000 + 700 + i,
+        }));
         let pageCalls = 0;
         // The order the app asked for things in. A search hands its list of
         // matches over before it moves the thread onto one of them: moving
@@ -206,18 +214,19 @@ async function harnessCases() {
               order.push('around');
               const before = opts?.before ?? 100;
               const after = opts?.after ?? 100;
+              const source = chatID === 'c-far' ? FAR_HEAD : BIG;
               return envelope({
-                messages: BIG.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
+                messages: source.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
                 hasBefore: true,
                 hasAfter: true,
               });
             },
             upsert: async () => envelope({ written: 1 }),
             search: async () => envelope([]),
-            searchInChat: async (chatID, query) => envelope(
-              String(query || '').trim() === 'message 100'
-                ? [{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }]
-                : [],
+            searchInChat: async (chatID) => envelope(
+              chatID === 'c-far'
+                ? [{ chatID: 'c-far', id: 'f100', text: 'far hit', ts: 1100, senderID: 'a2', senderName: 'Them' }]
+                : [{ chatID: 'c-big', id: 'm100', text: 'message 100', ts: 1100, senderID: 'a2', senderName: 'Them' }],
             ),
             status: async () => envelope({ messages: 0, chats: 0, bytes: 0 }),
             refresh: async () => envelope({ queued: true }),
@@ -467,6 +476,30 @@ async function harnessCases() {
 
         await add('CONTROL: reaching it did not draw the whole conversation', () =>
           drawnRows() <= maxRows || ('drew ' + drawnRows()));
+
+        await add('a hit the renderer does not hold is read from the store and drawn', async () => {
+          // A second conversation whose renderer holds only its newest messages. The
+          // hit is far behind them, so the only way it can be drawn is the bounded
+          // read around its timestamp. The long conversation above cannot show this:
+          // its harness seeds every message into the renderer.
+          S.state.chats.set('c-far', {
+            id: 'c-far', accountID: 'a1', title: 'A conversation the renderer only partly holds',
+            type: 'single', participants: { items: [{ isSelf: true }, { isSelf: false }] },
+          });
+          S.upsertMessages('c-far', FAR_TAIL);
+          await T.openChat('c-far');
+          await settle(250);
+          order.length = 0;
+          const field = document.getElementById('thread-search-input');
+          document.getElementById('btn-thread-search').click();
+          field.value = 'far hit';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(600);
+          const row = document.querySelector('[data-message-id="f100"]');
+          const held = S.state.messages.get('c-far').some((m) => m.id === 'f100');
+          return (Boolean(row) && held && order.includes('around'))
+            || ('row ' + Boolean(row) + ', in state ' + held + ', order ' + order.join(','));
+        });
       }
     })()
   `;
