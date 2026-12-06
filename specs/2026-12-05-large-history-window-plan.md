@@ -1264,24 +1264,32 @@ Message: `test(thread): the window rules are load-bearing, and the docs say what
 - Consumes: every task above.
 - Produces: a green sweep on the branch tip.
 
-- [ ] **Step 1: the fast suites**
+- [ ] **Step 1: what the task reviews parked in the check file**
+
+Three things in `tools/thread-window-check.js`, all found by the task reviews:
+
+- The store cases leave their temp folder behind. Remove it in a `finally`, the way `tools/history-check.js` does: `store.close()` and then `fs.rmSync(dir, { recursive: true, force: true })`. The folder is created by the check itself.
+- `app.exit(0)` runs inside the harness group, before the source cases and the store cases and before any result is printed. Move the exit so it happens after the results are printed; a check that exits with no output is a silent green.
+- The drawn-row bound in "a message outside the drawn window can be drawn on" is `maxDrawn()`, which is measured from the same DOM it bounds, and the case was intermittent before that change. Run `npm run check:threadwindow --silent` five times in a row and expect the same count every time.
+
+- [ ] **Step 2: the fast suites**
 
 Run every `check:*` script in `package.json` except `check:live`, `check:paste-live`, `check:imagecopy-live`, `check:sendrace`, `check:all` and `check:scrollanchorredproof`, in three batches through `node tools/run-all-checks.js`.
 
 Expected: every suite green. `check:released` is expected red until a release exists; report it rather than fixing it.
 
-- [ ] **Step 2: the slow scroll-anchor proof**
+- [ ] **Step 3: the slow scroll-anchor proof**
 
 `tools/scroll-anchor-redproof.js` breaks rules by exact text, and Task 2 changed some of that text: the scroll-up hint condition in `onMessageUpserted()` is now `if (drawn.start > 0 || hasMore) {`, and `renderAll()` works the window out before it clears the list. Read the proof's `MUTATIONS` against the source as it stands and re-point every anchor that no longer matches exactly once. A mutation that reports SKIP is a hole and a non-zero exit: correct the anchor, never loosen the mutation, and do not change what a mutation breaks.
 
 Run: `node tools/scroll-anchor-redproof.js`
 Expected: exit 0, every mutation caught. This is the mechanism eviction leans on, so a red here blocks the work. It takes 45 to 60 minutes; do not run it through the sweep.
 
-- [ ] **Step 3: the search window**
+- [ ] **Step 4: the search window**
 
 The results window never opening was caused by `runSearch()` awaiting the move onto the first hit before it handed the hits over, and on a long conversation that move read the whole conversation back. Task 4 hands the hits over first, so re-run `npm run check:searchresults --silent` and `npm run check:threadsearch --silent` to prove the feature and its wiring are intact. Do not claim the defect is fixed in the installed app: that is Scott's to confirm after a release.
 
-- [ ] **Step 4: commit anything the sweep forced**
+- [ ] **Step 5: commit anything the sweep forced**
 
 ```bash
 git add <the explicit paths the sweep changed>
