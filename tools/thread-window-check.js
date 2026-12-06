@@ -416,7 +416,7 @@ async function harnessCases() {
           T.renderAll();
           await settle(200);
           const row = document.querySelector('[data-message-id="m100"]');
-          return (reached === true && Boolean(row) && drawnRows() <= maxRows)
+          return (reached === true && Boolean(row) && drawnRows() <= maxDrawn())
             || ('reached ' + reached + ', row ' + Boolean(row) + ', drew ' + drawnRows());
         });
 
