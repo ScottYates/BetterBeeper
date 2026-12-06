@@ -22,6 +22,40 @@ const ROOT = path.join(__dirname, '..');
 const js = (name) => pathToFileURL(path.join(ROOT, 'src', 'renderer', 'js', name)).href;
 const INDEX_HTML = path.join(ROOT, 'src', 'renderer', 'index.html');
 const HARNESS = path.join(__dirname, '.thread-window-harness.html');
+const PRELOAD = path.join(ROOT, 'src', 'preload', 'preload.js');
+const { openMessageStore } = require(path.join(ROOT, 'src', 'main', 'message-store.js'));
+
+/**
+ * The conversation the renderer does not hold.
+ *
+ * The renderer keeps the newest of these rows; the hit is far behind them, so
+ * the only way it can be drawn is the bounded read around its timestamp. The
+ * rows are built once, here, so the store and the renderer are holding the
+ * same rows and neither can be the copy the other one is compared against.
+ */
+function farMessages() {
+  const bubble = (i) => ({
+    id: 'm' + i, chatID: 'c-big', accountID: 'a1', senderID: 'a2',
+    senderName: 'Them', text: 'message ' + i, timestamp: 1000 + i,
+    isSender: false, type: 'TEXT',
+  });
+  return {
+    head: Array.from({ length: 150 }, (_, i) => ({
+      ...bubble(i), id: 'f' + i, chatID: 'c-far',
+    })),
+    tail: Array.from({ length: 300 }, (_, i) => ({
+      ...bubble(i), id: 'f' + (700 + i), chatID: 'c-far', timestamp: 1000 + 700 + i,
+    })),
+  };
+}
+
+/**
+ * The text the store holds for the hit.
+ *
+ * It is not the text the stub answers the search with, so a row drawn from
+ * the stub's answer cannot pass for a row the store gave.
+ */
+const FAR_HIT_TEXT = 'far hit in the store';
 
 /** Real markup, real stylesheet, no app scripts. */
 function buildHarness() {
@@ -126,10 +160,11 @@ async function pureCases() {
  * A conversation of ten thousand messages is the case that matters, because
  * that is the one where drawing everything costs everything.
  */
-async function harnessCases() {
+async function harnessCases(dir, far) {
   const { app, BrowserWindow } = require('electron');
-  const os = require('os');
-  app.setPath('userData', path.join(os.tmpdir(), 'bb-thread-window-profile'));
+  // The store the real handler reads is opened under this folder, so the
+  // folder is the one the check made for it.
+  app.setPath('userData', dir);
   buildHarness();
 
   const harness = String.raw`
@@ -158,6 +193,8 @@ async function harnessCases() {
         const W = await import(${JSON.stringify(js('thread-window.js'))});
         const S = await import(${JSON.stringify(js('state.js'))});
         const T = await import(${JSON.stringify(js('thread.js'))});
+        const A = await import(${JSON.stringify(js('api.js'))});
+        const api = A.api;
         const envelope = (data) => ({ ok: true, data });
         const bubble = (i) => ({
           id: 'm' + i, chatID: 'c-big', accountID: 'a1', senderID: 'a2',
@@ -170,14 +207,12 @@ async function harnessCases() {
         const SMALL = Array.from({ length: 300 }, (_, i) => ({
           ...bubble(i), id: 's' + i, chatID: 'c-small',
         }));
-        // The messages only the store holds, and the newest ones the renderer holds,
-        // of a conversation whose hit is far behind what the renderer has.
-        const FAR_HEAD = Array.from({ length: 150 }, (_, i) => ({
-          ...bubble(i), id: 'f' + i, chatID: 'c-far',
-        }));
-        const FAR_TAIL = Array.from({ length: 300 }, (_, i) => ({
-          ...bubble(i), id: 'f' + (700 + i), chatID: 'c-far', timestamp: 1000 + 700 + i,
-        }));
+        // The newest messages of the conversation whose hit is far behind what
+        // the renderer holds. They are the rows the store holds too, so the
+        // two are not different conversations.
+        const FAR_TAIL = ${JSON.stringify(far.tail)};
+        // The text the store holds for the hit the renderer has to go and read.
+        const FAR_HIT_TEXT = ${JSON.stringify(FAR_HIT_TEXT)};
         let pageCalls = 0;
         // The order the app asked for things in. A search hands its list of
         // matches over before it moves the thread onto one of them: moving
@@ -185,9 +220,20 @@ async function harnessCases() {
         // reader should not wait for that to see what was found.
         const order = [];
         const shown = [];
+        // The case that reads through the real bridge waits for the search to
+        // land rather than for a fixed time. The results window is told where
+        // the search is once the thread has been moved onto the hit, which is
+        // after the row has been drawn.
+        let land = () => {};
 
-        window.beeper = {
-          on: { searchResultsReveal: () => {} },
+        // The stubs are installed on the renderer's own mirror of the bridge.
+        //
+        // The window carries the real preload, so window.beeper is the real
+        // bridge: it is exposed read-only and frozen, and cannot be replaced
+        // from the page. The mirror is the renderer's own object, so the one
+        // read that has to be real can be, and every other call keeps the
+        // stub it has always had.
+        const stub = {
           chats: {
             list: async () => envelope([]), get: async () => envelope(null),
             patch: async () => envelope({}), markRead: async () => envelope(true),
@@ -201,7 +247,13 @@ async function harnessCases() {
           },
           search: {
             resultsShow: async (payload) => { order.push('show'); shown.push(payload); return envelope(true); },
-            resultsState: async () => envelope(true),
+            resultsState: async (payload) => {
+              // The search says where it landed, for the conversation it was
+              // run in. The case that reads through the real bridge waits for
+              // that, so it knows the row has been drawn.
+              if (payload?.chatID === 'c-far') land();
+              return envelope(true);
+            },
             resultsClose: async () => envelope(true),
           },
           history: {
@@ -212,11 +264,18 @@ async function harnessCases() {
             },
             around: async (chatID, ts, opts) => {
               order.push('around');
+              // The conversation the renderer does not hold is read from the
+              // store itself: the real preload entry, the real handler in the
+              // main process, and the store the check opened. Every other
+              // conversation keeps the stub, because the store says nothing
+              // about them.
+              if (chatID === 'c-far') {
+                return window.beeper.history.around(chatID, ts, opts);
+              }
               const before = opts?.before ?? 100;
               const after = opts?.after ?? 100;
-              const source = chatID === 'c-far' ? FAR_HEAD : BIG;
               return envelope({
-                messages: source.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
+                messages: BIG.filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after),
                 hasBefore: true,
                 hasAfter: true,
               });
@@ -233,6 +292,9 @@ async function harnessCases() {
             jobs: async () => envelope({ jobs: [] }),
           },
         };
+        for (const [group, entries] of Object.entries(stub)) {
+          for (const [name, fn] of Object.entries(entries)) api[group][name] = fn;
+        }
 
         // The app shell is hidden until the app boots, and the harness does
         // not run main.js. Without the shell shown the message list has no
@@ -494,15 +556,30 @@ async function harnessCases() {
           await T.openChat('c-far');
           await settle(250);
           order.length = 0;
+          // The read is a real round trip into the main process and back, so
+          // the case waits for the search to land rather than for a fixed
+          // time. The wait is bounded: a search that never lands is a failure
+          // the case reports, not a suite that hangs.
+          const landed = new Promise((resolve) => { land = resolve; });
           const field = document.getElementById('thread-search-input');
           document.getElementById('btn-thread-search').click();
           field.value = 'far hit';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(600);
+          const arrived = await Promise.race([
+            landed.then(() => true),
+            settle(5000).then(() => false),
+          ]);
+          land = () => {};
           const row = document.querySelector('[data-message-id="f100"]');
           const held = S.state.messages.get('c-far').some((m) => m.id === 'f100');
-          return (Boolean(row) && held && order.includes('around'))
-            || ('row ' + Boolean(row) + ', in state ' + held + ', order ' + order.join(','));
+          const drawn = row ? row.textContent : '';
+          // The row has to carry the text the store holds for the hit. The
+          // stub answers the search with another text, so a row drawn from
+          // the stub's answer cannot pass for one the store gave.
+          return (arrived && Boolean(row) && held && order.includes('around')
+            && drawn.includes(FAR_HIT_TEXT))
+            || ('row ' + Boolean(row) + ', in state ' + held + ', order ' + order.join(',')
+              + ', text ' + JSON.stringify(drawn.slice(0, 60)));
         });
 
         await add('a change outside the drawn window does not redraw', async () => {
@@ -560,7 +637,34 @@ async function harnessCases() {
 
   await app.whenReady();
   harnessGuard(app, { label: 'check:threadwindow', ms: 120000 });
-  const win = new BrowserWindow({ show: false });
+
+  // The real main process, so the read can travel the real bridge.
+  //
+  // The handler is the one in src/main/ipc.js, and it reads the store under
+  // the folder above: the same database the check opened and seeded. Nothing
+  // here talks to Beeper, because the page only ever asks for the rows
+  // around a timestamp.
+  const { register } = require(path.join(ROOT, 'src', 'main', 'ipc.js'));
+  const services = register({
+    getWindow: () => null,
+    openImageViewer: () => {},
+    applyTextScale: () => {},
+    searchResults: {
+      show: () => {}, state: () => {}, close: () => {}, current: () => {}, goto: () => {},
+    },
+  });
+
+  // The real preload, with the same preferences the app's own window uses,
+  // so window.beeper is the real bridge and the read goes through it.
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      preload: PRELOAD,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false, // the preload needs require
+    },
+  });
   await win.loadFile(HARNESS);
   let cases;
   try {
@@ -568,6 +672,11 @@ async function harnessCases() {
     cases = JSON.parse(result);
   } catch (err) {
     cases = [['the browser harness ran to the end', false, err.message]];
+  }
+  try {
+    services.closeHistory();
+  } catch {
+    /* the store is closed with the process anyway */
   }
   app.exit(0);
   return cases;
@@ -609,12 +718,12 @@ function sourceCases() {
  * The wiring above only proves the three sides agree on a name. This proves
  * the read answers the question it is asked, which is the part that can be
  * right in the source and wrong in the database.
+ *
+ * The store is the one the check opened for the harness, so the rows the
+ * renderer reads through the real bridge and the rows these cases read are
+ * in the same database.
  */
-function storeCases() {
-  const os = require('os');
-  const { openMessageStore } = require(path.join(ROOT, 'src', 'main', 'message-store.js'));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-window-store-'));
-  const store = openMessageStore(dir);
+function storeCases(store) {
   const stored = Array.from({ length: 500 }, (_, i) => ({
     id: 's' + i, chatID: 'c-store', timestamp: 1000 + i,
     senderID: 'a2', senderName: 'Them', text: 'row ' + i,
@@ -659,13 +768,25 @@ function storeCases() {
     store.chatStatus('c-store').count === 500
     || ('holds ' + store.chatStatus('c-store').count));
 
-  store.close();
-
   return storeCases;
 }
 
 async function main() {
-  const cases = (await pureCases()).concat(await harnessCases(), sourceCases(), storeCases());
+  const os = require('os');
+  // One store, in a folder of its own, for the whole check: the harness reads
+  // from it through the real bridge and the store cases read from it directly.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-window-store-'));
+  const store = openMessageStore(dir);
+  const far = farMessages();
+  // The hit is in the store and not in the renderer, and the store holds it
+  // with a text of its own: a row drawn from anything else cannot pass for it.
+  const head = far.head.map((m) => (m.id === 'f100' ? { ...m, text: FAR_HIT_TEXT } : m));
+  store.upsertMessages('c-far', head);
+  store.upsertMessages('c-far', far.tail);
+
+  const cases = (await pureCases())
+    .concat(await harnessCases(dir, far), sourceCases(), storeCases(store));
+  store.close();
   let failed = 0;
   for (const [name, ok, detail] of cases) {
     if (!ok) failed++;
