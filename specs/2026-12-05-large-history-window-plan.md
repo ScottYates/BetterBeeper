@@ -1350,6 +1350,8 @@ Message: `test(thread): the window rules are load-bearing, and the docs say what
 - Consumes: every task above.
 - Produces: a green sweep on the branch tip.
 
+Task 8 runs before this task, because the sweep has to cover the case it adds.
+
 - [ ] **Step 1: what the task reviews parked in the check file**
 
 Four things in `tools/thread-window-check.js`, all found by the task reviews:
@@ -1390,3 +1392,60 @@ git commit -F <message file>
 ```
 
 Message: `fix(thread): what the sweep found`
+
+---
+
+### Task 8: the renderer reads the real store for a hit it does not hold
+
+**Files:**
+- Modify: `tools/thread-window-check.js`
+- Modify, only if Step 3 re-points it: `tools/thread-window-redproof.js`
+
+**Interfaces:**
+- Consumes: the `history:around` channel in `src/main/ipc.js`, the preload entry and the `api.history.around` mirror from Task 3; `centreOn()` and `drawWindowOn()` from Tasks 2 and 4; the temporary store the check's own store cases already open.
+- Produces: a case that proves the renderer's bounded read travels the real bridge to the real store and draws what comes back.
+
+Task 6 could not use the case this task fixes as the witness for the store mutation: `tools/thread-window-check.js` stubs `window.beeper.history.around`, so the case only proves the stub was called. The store's own cases call the real store, so the two halves are each proven and their composition is not. This task closes that.
+
+- [ ] **Step 1: make the read travel the real bridge for that one case**
+
+The harness stubs `window.beeper.history.around` so the renderer cases do not need the main process. For the case named `a hit the renderer does not hold is read from the store and drawn`, the read has to travel the real path instead: the page calls `window.beeper.history.around`, which is the preload entry, which reaches the `history:around` handler in `src/main/ipc.js`, which calls `around()` on a real store the check opens itself. A hand-rolled copy of that path proves nothing, and a second stub proves nothing either.
+
+Every other case keeps the stub it has. Do not remove a stub another case depends on, and do not change what any other case asserts.
+
+- [ ] **Step 2: make the case prove the rows came from the store**
+
+Keep the case's name and its existing assertions. Add the one assertion that closes the gap: the row drawn for the hit carries the text the store holds for it, not a placeholder and not the stub's answer. The case still returns `true` or a reason string, compared strictly.
+
+If the harness cannot host the real handler, or the real bridge makes this case intermittent, do not weaken the case and do not add a wait or a retry to hide it: add a separate case that travels the real bridge, leave the existing one alone, and say so in the report.
+
+- [ ] **Step 3: give the store mutation its witness back, or say why not**
+
+If the case now goes red when the store's read returns nothing, change the store mutation's `expect` in `tools/thread-window-redproof.js` back to `a hit the renderer does not hold is read from the store and drawn`, and re-run the proof:
+
+`node tools/thread-window-redproof.js`
+
+Expected: `14 mutation patterns match the source exactly once`, `13/13 mutations caught by the check they were written for`, `1/1 neutral rewrites tolerated`, exit 0.
+
+If it does not go red, leave the witness as Task 6 shipped it and report why. A witness that cannot fail is a hole, and inventing one is not allowed.
+
+- [ ] **Step 4: prove the suite is still stable**
+
+Run `npm run check:threadwindow --silent` five times in a row and expect the same count every time. The reason this read was stubbed may have been timing; a suite that is intermittent is not a proof, so report an intermittent case rather than papering over it.
+
+- [ ] **Step 5: run the checks the change touches**
+
+Run: `npm run check:syntax --silent`, then `npm run check:threadwindow --silent`, then `npm run check:threadsearch --silent`, then `npm run check:scrollanchor --silent`, then `npm run check:api --silent`, then `npm run check:history --silent`, then `npm run check:nowindow --silent`, then `npm run check:ascii --silent`
+
+Expected: all green.
+
+- [ ] **Step 6: commit**
+
+```bash
+git add tools/thread-window-check.js tools/thread-window-redproof.js
+git commit -F <message file>
+```
+
+Add `tools/thread-window-redproof.js` only if Step 3 re-pointed it.
+
+Message: `test(thread): a hit the renderer does not hold is read from the real store and drawn`
