@@ -52,6 +52,18 @@ async function main() {
         cases.push([name, ok, detail]);
       };
       const settle = (ms) => new Promise((r) => setTimeout(r, ms || 60));
+      // Wait for the thing that is about to be asserted rather than for a
+      // fixed time. The condition is false before the work and true once
+      // the work has finished, and the timeout is the wait that was there
+      // before, so a behaviour that never arrives still fails the same way.
+      const until = async (condition, ms) => {
+        const end = Date.now() + ms;
+        for (;;) {
+          if (condition()) return true;
+          if (Date.now() >= end) return false;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      };
 
       // A throw anywhere in the body must not take the cases collected so
       // far with it: a harness that dies reports one failure and hides the
@@ -165,6 +177,23 @@ async function main() {
 
         const S = await import(${JSON.stringify(js('state.js'))});
         const T = await import(${JSON.stringify(js('thread.js'))});
+
+        // What the waits look at.
+        //
+        // Every wait is for the thing the case is about to assert, so the
+        // condition is false before the work and true once the work has
+        // finished. A case whose expected behaviour is that nothing
+        // happened keeps its sleep: there is nothing to wait for, and only
+        // a timeout can catch a late wrong change.
+        const bubbleText = (id) => {
+          const node = document.querySelector('[data-message-id="' + id + '"] .bubble-text');
+          return node ? node.textContent : '';
+        };
+        const threadDrawn = () => document.querySelectorAll('#message-list [data-message-id]').length > 0;
+        const chatOpen = (chatID, ms) => until(() => (
+          S.state.activeChatID === chatID && threadDrawn()
+        ), ms);
+
         T.initThread();
         S.state.chats.set('c-edit', {
           id: 'c-edit',
@@ -174,7 +203,7 @@ async function main() {
           capabilities: { edit: 2, editMaxCount: 10, editMaxAge: 86400 },
         });
         await T.openChat('c-edit');
-        await settle(150);
+        await chatOpen('c-edit', 150);
 
         const composer = document.getElementById('composer');
         const banner = document.getElementById('edit-preview');
@@ -324,6 +353,9 @@ async function main() {
           const stored = S.state.messages.get('c-edit') || [];
           const message = stored.find((m) => m.id === 'newest');
           S.upsertMessage('c-edit', { ...message });
+          // There is nothing here to wait for: the case is that the thread
+          // is not drawn again, and only a wait can catch a rebuild that
+          // arrives late.
           await settle(200);
           const after = document.querySelector('[data-message-id="newest"]');
           const kept = before && after && before === after;
@@ -361,7 +393,7 @@ async function main() {
             'c-edit',
             bubble('oldest', new Date(LIVE - 5000).toISOString(), 'the oldest one, again'),
           );
-          await settle(250);
+          await until(() => bubbleText('oldest').includes('the oldest one, again'), 250);
           const after = document.querySelector('[data-message-id="newest"]');
           const kept = after && after.textContent.includes('the newest one');
           CE.cancelEdit();
@@ -377,7 +409,7 @@ async function main() {
             'c-edit',
             bubble('oldest', new Date(LIVE - 5000).toISOString(), 'the oldest one, once more'),
           );
-          await settle(250);
+          await until(() => bubbleText('oldest').includes('the oldest one, once more'), 250);
           const node = document.querySelector('[data-message-id="newest"]');
           const wrap = node && node.querySelector('.msg-bubble-wrap');
           const marked = Boolean(wrap && wrap.classList.contains('is-editing'));
@@ -413,6 +445,8 @@ async function main() {
           press('ArrowUp');
           editCalls.length = 0;
           press('Enter');
+          // Nothing is expected to happen here, so there is nothing to wait
+          // for: only the wait itself can catch a call that arrives late.
           await settle(150);
           const none = editCalls.length === 0;
           const closed = CE.isEditing() === false;
@@ -426,7 +460,7 @@ async function main() {
           composer.value = 'the newest one, corrected';
           editCalls.length = 0;
           press('Enter');
-          await settle(200);
+          await until(() => editCalls.length > 0, 200);
           return editCalls.length === 1 || (editCalls.length + ' calls were made');
         });
 
@@ -439,14 +473,16 @@ async function main() {
           || ('it carried ' + JSON.stringify(editCalls[0] && editCalls[0].text)));
 
         await add('the bubble shows the new text', async () => {
-          await settle(200);
+          await until(() => bubbleText('newest').includes('the newest one, corrected'), 200);
           const node = document.querySelector('[data-message-id="newest"]');
           return (node && node.textContent.includes('the newest one, corrected'))
             || 'the bubble still shows the old text';
         });
 
         await add('the edit is written to the local store', async () => {
-          await settle(200);
+          await until(() => storeCalls.some(
+            (c) => c.id === 'newest' && c.text === 'the newest one, corrected',
+          ), 200);
           const written = storeCalls.find((c) => c.id === 'newest');
           return (written && written.text === 'the newest one, corrected')
             || ('the store was told ' + JSON.stringify(storeCalls));
@@ -462,7 +498,14 @@ async function main() {
           editCalls.length = 0;
           storeCalls.length = 0;
           press('Enter');
-          await settle(250);
+          // The whole save has to be done before the case can look at it:
+          // Beeper has the text, the store has it encoded, and the bubble
+          // shows it decoded.
+          await until(() => (
+            editCalls.length > 0
+            && storeCalls.some((c) => c.id === 'newest' && c.text === 'Tom &amp;amp; Jerry')
+            && bubbleText('newest') === 'Tom &amp; Jerry'
+          ), 250);
           const sent = editCalls[0] && editCalls[0].text;
           const written = storeCalls.find((c) => c.id === 'newest');
           const node = document.querySelector('[data-message-id="newest"] .bubble-text');
@@ -489,6 +532,8 @@ async function main() {
           editCalls.length = 0;
           press('ArrowUp');
           press('Escape');
+          // Nothing is expected to happen here, so there is nothing to wait
+          // for: only the wait itself can catch a call that arrives late.
           await settle(150);
           return editCalls.length === 0 || (editCalls.length + ' calls were made');
         });
@@ -504,6 +549,8 @@ async function main() {
           composer.value = '   ';
           editCalls.length = 0;
           press('Enter');
+          // Nothing is expected to happen here, so there is nothing to wait
+          // for: only the wait itself can catch a call that arrives late.
           await settle(150);
           const none = editCalls.length === 0;
           CE.cancelEdit();
@@ -537,7 +584,7 @@ async function main() {
             participants: { items: [{ isSelf: true }, { isSelf: false }] },
           });
           await T.openChat('c-other');
-          await settle(200);
+          await until(() => !CE.isEditing() && S.state.messages.has('c-other'), 200);
           return (opened === true && CE.isEditing() === false) || 'the edit survived the switch';
         });
 
@@ -547,7 +594,7 @@ async function main() {
         // the chat that advertises editing rather than the one the switch
         // left behind.
         await T.openChat('c-edit');
-        await settle(200);
+        await chatOpen('c-edit', 200);
 
         await add('the menu offers Edit on an editable message', () => {
           const message = S.state.messages.get('c-edit').find((m) => m.id === 'newest');
@@ -587,7 +634,7 @@ async function main() {
             'c-edit',
             bubble('newest', new Date(LIVE - 1000).toISOString(), 'the newest one, corrected'),
           );
-          await settle(250);
+          await until(() => bubbleText('newest').includes('the newest one, corrected'), 250);
           const textareas = document.querySelectorAll('#message-list textarea').length;
           CE.cancelEdit();
           return textareas === 0 || (textareas + ' textareas are in the thread');
@@ -639,7 +686,7 @@ async function main() {
 
         await add('the up arrow does not open an edit when nothing can be edited', async () => {
           await T.openChat('c-stale');
-          await settle(250);
+          await chatOpen('c-stale', 250);
           composer.value = '';
           CE.cancelEdit();
           clearToasts();
@@ -720,7 +767,7 @@ async function main() {
 
         await add('CONTROL: a message that can be edited opens without an explanation', async () => {
           await T.openChat('c-edit');
-          await settle(250);
+          await chatOpen('c-edit', 250);
           clearToasts();
           composer.value = '';
           CE.cancelEdit();
@@ -734,13 +781,13 @@ async function main() {
 
         await add('CONTROL: the mark goes when the chat is opened again', async () => {
           await T.openChat('c-stale');
-          await settle(250);
+          await chatOpen('c-stale', 250);
           clearToasts();
           composer.value = '';
           CE.cancelEdit();
           press('ArrowUp');
           await T.openChat('c-edit');
-          await settle(250);
+          await chatOpen('c-edit', 250);
           const node = document.querySelector('[data-message-id="stale-new"]');
           const wrap = node && node.querySelector('.msg-bubble-wrap');
           const stillMarked = Boolean(wrap && wrap.classList.contains('is-not-editable'));
@@ -749,7 +796,7 @@ async function main() {
 
         await add('the state says which message could not be edited', async () => {
           await T.openChat('c-stale');
-          await settle(250);
+          await chatOpen('c-stale', 250);
           clearToasts();
           composer.value = '';
           CE.cancelEdit();
@@ -761,7 +808,7 @@ async function main() {
 
         await add('the mark survives the thread being drawn again', async () => {
           await T.openChat('c-stale');
-          await settle(250);
+          await chatOpen('c-stale', 250);
           clearToasts();
           composer.value = '';
           CE.cancelEdit();
@@ -774,7 +821,7 @@ async function main() {
             'four days ago, a little newer, and said again',
             { chatID: 'c-stale' },
           ));
-          await settle(250);
+          await until(() => bubbleText('stale-new').includes('and said again'), 250);
           const node = document.querySelector('[data-message-id="stale-new"]');
           const wrap = node && node.querySelector('.msg-bubble-wrap');
           const marked = Boolean(wrap && wrap.classList.contains('is-not-editable'));
@@ -793,7 +840,7 @@ async function main() {
             capabilities: { attachments: {} },
           });
           await T.openChat('c-voice');
-          await settle(250);
+          await chatOpen('c-voice', 250);
           clearToasts();
           composer.value = '';
           CE.cancelEdit();

@@ -99,6 +99,18 @@ async function main() {
   (async () => {
     const cases = [];
     const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Wait for the thing that is about to be asserted rather than for a
+    // fixed time. The condition is false before the work and true once
+    // the work has finished, and the timeout is the wait that was there
+    // before, so a behaviour that never arrives still fails the same way.
+    const until = async (condition, ms) => {
+      const end = Date.now() + ms;
+      for (;;) {
+        if (condition()) return true;
+        if (Date.now() >= end) return false;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
     const add = (name, ok, detail) => cases.push([name, ok === true, ok === true ? '' : String(detail || '')]);
     const waitFor = async (fn, ms = 10000) => {
       const end = Date.now() + ms;
@@ -249,6 +261,10 @@ async function main() {
 
       T.initThread();
       await T.openChat('c1');
+      // The settle window after scrollToBottom: the app holds the view at
+      // the bottom for a moment and ignores the scroll events it caused
+      // itself. That is the app's own timer, and nothing on the page says
+      // when it has passed, so the wait stays as it is.
       await settle(1800); // the settle window after scrollToBottom
 
       const listEl = document.getElementById('message-list');
@@ -290,6 +306,11 @@ async function main() {
         const pane = listEl.getBoundingClientRect();
         return box.bottom > pane.top && box.top < pane.bottom;
       };
+      // The rows the thread is drawing. It replaces them when it
+      // redraws, so a row is looked up again every time it is asked
+      // about rather than held from before the redraw.
+      const drawn = (id) => Boolean(listEl.querySelector('[data-message-id="' + id + '"]'));
+      const rowOnScreen = (id) => drawn(id) && onScreen(listEl.querySelector('[data-message-id="' + id + '"]'));
 
       add('the chat opens at its newest message', atBottomNow(), 'scrollTop ' + scrollTop());
 
@@ -301,7 +322,11 @@ async function main() {
       listEl.dispatchEvent(new Event('scroll'));
       const pageRow = firstVisible();
       const before = offsetOf(pageRow);
-      await settle(900);
+      // The page that lands brings the fifty messages before the window,
+      // and the oldest of them is on the screen when it has. The wait is
+      // for that, so the place the reader was on is measured after the
+      // redraw the page caused rather than before it.
+      await until(() => drawn('m2930'), 900);
       const after = offsetOf(pageRow);
       add('paging back keeps the message the reader was on in the same place',
         pageRow !== null && samePlace(before, after),
@@ -318,6 +343,9 @@ async function main() {
       // --- a reconnect does not move the reader ------------------------------
       listEl.scrollTop = Math.round(listEl.scrollHeight / 2);
       listEl.dispatchEvent(new Event('scroll'));
+      // The scroll is delivered to the app as it is dispatched, and what
+      // the app does with it - remembering where the reader is - is not
+      // on the page to be waited for. The wait stays as it is.
       await settle(400);
       const midRow = firstVisible();
       const midOffset = offsetOf(midRow);
@@ -330,7 +358,10 @@ async function main() {
         hasMore: true,
       };
       await T.refreshActiveChat();
-      await settle(700);
+      // The refresh brings a message the window missed, and the thread
+      // redraws it. The wait is for that message to be on the screen, so
+      // the reader's place is measured after the redraw and not before it.
+      await until(() => drawn('missed-1'), 700);
       add('a reconnect leaves the reader where they were',
         samePlace(offsetOf(midRow), midOffset) && scrollTop() === midTop && !atBottomNow(),
         'the row ' + midRow + ' moved from ' + fmt(midOffset) + ' to ' + fmt(offsetOf(midRow)) + ', scrollTop ' + midTop + ' -> ' + scrollTop());
@@ -340,6 +371,9 @@ async function main() {
       field.focus();
       const focusedBefore = document.activeElement === field;
       await T.refreshActiveChat();
+      // The expected behaviour here is that nothing happened: the caret is
+      // not taken. There is nothing to wait for, and only a timeout can
+      // catch a late wrong change, so the wait stays as it is.
       await settle(500);
       add('a reconnect does not take the caret',
         focusedBefore && document.activeElement === field,
@@ -350,7 +384,10 @@ async function main() {
       const liveOffset = offsetOf(liveRow);
       S.upsertMessage('c1', { ...mk(9100), id: 'live-1', text: 'a message that just arrived' });
       S.bus.emit('messages:changed', { chatID: 'c1' });
-      await settle(500);
+      // The message that arrives is drawn by the redraw it causes. The wait
+      // is for that row, so the reader's place is measured after the
+      // redraw and not before it.
+      await until(() => drawn('live-1'), 500);
       add('a message arriving while scrolled up leaves the reader where they were',
         samePlace(offsetOf(liveRow), liveOffset) && !atBottomNow(),
         'the row ' + liveRow + ' moved from ' + fmt(liveOffset) + ' to ' + fmt(offsetOf(liveRow)));
@@ -395,13 +432,19 @@ async function main() {
       // cannot draw it, so the list grows above the reader and the answer is
       // a sentence rather than a move.
       await T.openChat('c3');
+      // The settle window after the chat opened: the app's own timer, and
+      // nothing on the page says when it has passed. The wait stays.
       await settle(1800);
       // The reader has to be genuinely scrolled up. The middle of a window of
       // twenty messages is not: it is still inside the distance the thread
       // treats as "at the bottom", and a redraw then pins the view on purpose.
       listEl.scrollTop = 150;
       listEl.dispatchEvent(new Event('scroll'));
-      await settle(900); // a page lands, and the reader is well clear of the bottom
+      // A page lands, and the reader is well clear of the bottom. The wait
+      // is for that page: the oldest message it brings is on the screen
+      // when it has, and the reader's place is measured after the redraw
+      // the page caused.
+      await until(() => drawn('m2930'), 900);
       const ghostRow = firstVisible();
       const ghostOffset = offsetOf(ghostRow);
       const ghostAway = !atBottomNow();
@@ -431,7 +474,14 @@ async function main() {
         hasMore: false,
       };
       await T.openChat('c1', { focusMessageID: 'm0', focusMessageTs: 1000 });
-      await settle(1800);
+      // The reader is put on the message they came from search for, and
+      // the scroll to it happens on a frame - a window that is never
+      // shown draws frames slowly. The wait is for the reader to be on
+      // the row, which is the thing the case measures next.
+      await until(() => {
+        const node = listEl.querySelector('[data-message-id="m0"]');
+        return Boolean(node) && onScreen(node);
+      }, 1800);
       const backRow = firstVisible();
       const backOffset = offsetOf(backRow);
       const hintWasGone = !hint();
@@ -452,8 +502,16 @@ async function main() {
         complete: false,
         hasMore: true,
       };
+      // The oldest message the chat holds. The earlier history comes
+      // back as messages older than this one.
+      const oldestHeld = Number((S.state.messages.get('c1') || [])[0]?.timestamp);
       await T.refreshActiveChat();
-      await settle(600);
+      // The earlier history is paged back in - the store says there is
+      // more behind what the reader is on, and the thread asks for it -
+      // and the redraw that follows has to leave the reader where they
+      // were. The wait is for that page to have landed.
+      await until(() => (S.state.messages.get('c1') || [])
+        .some((m) => Number(m.timestamp) < oldestHeld), 600);
       add('a reconnect that brings earlier history back leaves the reader where they were',
         hintWasGone && Boolean(hint()) && samePlace(offsetOf(backRow), backOffset) && !atBottomNow(),
         'hint gone first ' + hintWasGone + ', hint back ' + Boolean(hint()) + ', the row ' + backRow + ' moved from ' + fmt(backOffset) + ' to ' + fmt(offsetOf(backRow))
@@ -476,9 +534,13 @@ async function main() {
         const row = currentHitRow();
         return Boolean(row) && row.dataset.messageId === 'm1500' && onScreen(row) && !atBottomNow();
       }, 3000);
+      const windowBeforeJump = JSON.stringify(T.threadWindow());
       S.upsertMessage('c1', { ...mk(9400), id: 'live-2', text: 'a message that arrived right after the jump' });
       S.bus.emit('messages:changed', { chatID: 'c1' });
-      await settle(500);
+      // The message arriving redraws the thread, and the window moves as
+      // it does. The wait is for that redraw, so the reader is measured
+      // on the hit after it and not before it.
+      await until(() => JSON.stringify(T.threadWindow()) !== windowBeforeJump, 500);
       const still = currentHitRow();
       add('a message arriving right after a jump to a hit keeps the reader on the hit',
         jumped && Boolean(still) && still.dataset.messageId === 'm1500' && onScreen(still) && !atBottomNow(),
@@ -564,11 +626,16 @@ async function main() {
       // Measured here: that page load is what used to take the scroll-up hint
       // away from the chat whose last message is deleted below.
       await T.openChat('c5');
+      // The settle window after the chat opened: the app's own timer, and
+      // nothing on the page says when it has passed. The wait stays.
       await settle(1800);
       const pagesBeforeSwitch = pageCalls;
       listEl.scrollTop = 0;
       listEl.dispatchEvent(new Event('scroll'));
       await T.openChat('c2');
+      // The page load is debounced, and the expected behaviour here is
+      // that it does not happen: there is nothing to wait for, and only a
+      // timeout can catch a late wrong change, so the wait stays.
       await settle(600);
       add('a page load asked for in one chat does not happen in the chat just opened',
         pageCalls === pagesBeforeSwitch,
@@ -578,10 +645,15 @@ async function main() {
       // Older history is still in the store, so the scroll-up hint is drawn
       // - and the thread is still empty, which has to be said.
       await T.openChat('c2');
+      // The settle window after the chat opened: the app's own timer, and
+      // nothing on the page says when it has passed. The wait stays.
       await settle(1800);
       S.setMessageDeleted('m1', true);
       S.bus.emit('messages:changed', { chatID: 'c2' });
-      await settle(400);
+      // The last message going leaves the chat empty, and the thread says
+      // so by drawing the note. The wait is for that note, so the case
+      // measures the thread as it is after the redraw.
+      await until(() => Boolean(listEl.querySelector('.empty-note')), 400);
       add('a chat whose last drawn message is deleted still says it is empty',
         Boolean(listEl.querySelector('.empty-note')) && Boolean(hint()),
         'note ' + Boolean(listEl.querySelector('.empty-note')) + ', hint ' + Boolean(hint()));
@@ -593,8 +665,6 @@ async function main() {
         const node = document.querySelector('#toast-root .toast');
         return node ? node.textContent : '';
       };
-      const drawn = (id) => Boolean(listEl.querySelector('[data-message-id="' + id + '"]'));
-      const rowOnScreen = (id) => drawn(id) && onScreen(listEl.querySelector('[data-message-id="' + id + '"]'));
       document.getElementById('toast-root').replaceChildren();
 
       // Already on the opening page: nothing to page for, only the jump.
@@ -627,7 +697,9 @@ async function main() {
       document.getElementById('toast-root').replaceChildren();
       getMessageImpl = () => null;
       await T.openChat('c6', { focusMessageID: 'ghost-9' });
-      await settle(400);
+      // The hit cannot be drawn, so the app says so. The wait is for that
+      // sentence, which is the thing the case reads next.
+      await until(() => /further back/.test(toastText()), 400);
       const saidSo = /further back/.test(toastText());
       add('a search result that cannot be reached says so rather than moving the reader',
         saidSo && !drawn('ghost-9') && atBottomNow(),
@@ -644,11 +716,16 @@ async function main() {
       // was asked to go, and the next redraw starts from there. Measured here
       // over sixty redraws.
       await T.openChat('c7');
+      // The settle window after the chat opened: the app's own timer, and
+      // nothing on the page says when it has passed. The wait stays.
       await settle(1800);
       // Park the reader well inside the drawn window, so there is room above
       // them for the messages that arrive.
       listEl.scrollTop = 8000;
       listEl.dispatchEvent(new Event('scroll'));
+      // The scroll is delivered to the app as it is dispatched, and what
+      // the app does with it - remembering where the reader is - is not
+      // on the page to be waited for. The wait stays as it is.
       await settle(600);
       const rememberedRow = firstVisible();
       const rememberedOffset = offsetOf(rememberedRow);
@@ -673,7 +750,10 @@ async function main() {
           attachments: [],
         });
         S.bus.emit('messages:changed', { chatID: 'c7' });
-        await settle(80);
+        // Each message is drawn by the redraw it causes. The wait is for
+        // that row, so the case counts the redraws that actually
+        // happened rather than the ones that had time to.
+        await until(() => drawn('above-' + i), 80);
         if (listEl.querySelector('[data-message-id="above-' + i + '"]')) drawnAbove += 1;
       }
       add('the reader\'s place is remembered across many redraws',
@@ -690,6 +770,8 @@ async function main() {
       // where they were. That is the whole redraw, not only the rebuild a
       // message arriving causes.
       await T.openChat('c7');
+      // The settle window after the chat opened: the app's own timer, and
+      // nothing on the page says when it has passed. The wait stays.
       await settle(1800);
       const beforeWindow = JSON.stringify(T.threadWindow());
       // A row inside the drawn window and close enough to its top edge that
@@ -700,7 +782,10 @@ async function main() {
       const movedRow = firstVisible();
       const movedOffset = offsetOf(movedRow);
       listEl.dispatchEvent(new Event('scroll'));
-      await settle(1200);
+      // The window moves and the thread is drawn again. The wait is for
+      // that, so the reader's place is measured after the redraw and not
+      // before it.
+      await until(() => JSON.stringify(T.threadWindow()) !== beforeWindow, 1200);
       const afterWindow = JSON.stringify(T.threadWindow());
       add('a full redraw puts the reader back where they were',
         movedRow !== null && beforeWindow !== afterWindow

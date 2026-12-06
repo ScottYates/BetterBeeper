@@ -213,6 +213,18 @@ async function harnessCases(dir, far) {
         cases.push([name, ok, detail]);
       };
       const settle = (ms) => new Promise((r) => setTimeout(r, ms || 60));
+      // Wait for the thing that is about to be asserted rather than for a
+      // fixed time. The condition is false before the work and true once
+      // the work has finished, and the timeout is the wait that was there
+      // before, so a behaviour that never arrives still fails the same way.
+      const until = async (condition, ms) => {
+        const end = Date.now() + ms;
+        for (;;) {
+          if (condition()) return true;
+          if (Date.now() >= end) return false;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      };
 
       // A throw anywhere in the body must not take the cases collected so
       // far with it: a harness that dies reports one failure and hides the
@@ -363,8 +375,22 @@ async function harnessCases(dir, far) {
         });
         S.state.accounts.push({ accountID: 'a1', user: { id: 'a1' } });
         S.upsertMessages('c-big', BIG);
+
+        // What the waits look at.
+        //
+        // Every wait is for the thing the case is about to assert, so the
+        // condition is false before the work and true once the work has
+        // finished. A case whose expected behaviour is that nothing
+        // happened keeps its sleep: there is nothing to wait for, and only
+        // a timeout can catch a late wrong change.
+        const rowDrawn = (id) => document.querySelector('[data-message-id="' + id + '"]') !== null;
+        const replyQuote = () => document.querySelector('#message-list .reply-quote');
+        const markCount = () => document.querySelectorAll('#message-list mark.ts-hit').length;
+
         await T.openChat('c-big');
-        await settle(200);
+        // The open draws the conversation, and the cases below read what it
+        // drew: the wait is for the newest row to be on the screen.
+        await until(() => rowDrawn('m9999'), 200);
 
         const drawnRows = () => document.querySelectorAll('#message-list [data-message-id]').length;
         const maxRows = W.WINDOW_ABOVE + W.WINDOW_BELOW;
@@ -415,7 +441,10 @@ async function harnessCases(dir, far) {
           const before = T.threadWindow().start;
           const list = document.getElementById('message-list');
           readerScrolls(list, 0);
-          await settle(250);
+          // The scroll handler moves the window as it reads the scroll, so
+          // the wait is for the window to have moved up, which is what the
+          // case reads next.
+          await until(() => T.threadWindow().start < before, 250);
           const after = T.threadWindow().start;
           return (after < before && drawnRows() <= maxDrawn())
             || ('before ' + before + ', after ' + after + ', drew ' + drawnRows());
@@ -445,7 +474,10 @@ async function harnessCases(dir, far) {
             // must not move them any further.
             const delta = Math.min(200, list.scrollTop);
             readerScrolls(list, Math.max(0, list.scrollTop - 200));
-            await settle(20);
+            // The window has to reach the reader before it drops anything,
+            // and the case goes round again until it has: the wait is for
+            // the window to have moved.
+            await until(() => T.threadWindow().start !== start, 20);
 
             // The window has not reached the reader yet, so nothing has been
             // dropped and there is nothing to say about it.
@@ -464,7 +496,11 @@ async function harnessCases(dir, far) {
           // reader is further up must not rebuild ten thousand rows either.
           S.upsertMessages('c-big', [bubble(10000)]);
           T.onMessageUpserted();
-          await settle(250);
+          // The arriving message is published to the thread by the upsert
+          // itself, so the state is where the thread has taken it: the wait
+          // is for the message to be in the state, and the case then reads
+          // what the thread drew about it.
+          await until(() => S.state.messages.get('c-big').length === 10001, 250);
           return (drawnRows() > 0 && drawnRows() <= maxDrawn()
             && S.state.messages.get('c-big').length === 10001)
             || ('drew ' + drawnRows() + ', state holds '
@@ -481,11 +517,16 @@ async function harnessCases(dir, far) {
           });
           S.upsertMessages('c-small', SMALL);
           await T.openChat('c-small');
-          await settle(250);
+          // The chat has to be open and drawn before the reader reaches the
+          // top of it: the wait is for the conversation to be on the screen.
+          await until(() => S.state.activeChatID === 'c-small' && rowDrawn('s299'), 250);
           const before = pageCalls;
           const list = document.getElementById('message-list');
           readerScrolls(list, 0);
-          await settle(500);
+          // The store is asked for more once the reader has reached the top,
+          // and the ask is debounced: the wait is for the page to have been
+          // asked for.
+          await until(() => pageCalls > before, 500);
           return (pageCalls > before && T.threadWindow().start === 0)
             || ('paged ' + (pageCalls - before) + ' times, start is '
               + T.threadWindow().start);
@@ -496,10 +537,12 @@ async function harnessCases(dir, far) {
         // off the screen.
         await add('a message arriving in front of the window drops none of its rows', async () => {
           await T.openChat('c-big');
-          await settle(250);
+          await until(() => rowDrawn('m9999'), 250);
           T.drawWindowOn('m5000');
           T.renderAll();
-          await settle(200);
+          // The rows the case compares are the ones the window was put on,
+          // so the wait is for that window to have been drawn.
+          await until(() => rowDrawn('m5000'), 200);
           const before = [...document.querySelectorAll('#message-list [data-message-id]')]
             .map((row) => row.dataset.messageId);
           // An older message lands in front of everything the window covers, so
@@ -523,18 +566,23 @@ async function harnessCases(dir, far) {
           // asking the store for more is written in terms of where the
           // window starts.
           await T.openChat('c-big');
-          await settle(250);
+          await until(() => rowDrawn('m9999'), 250);
           T.drawWindowOn('m5000');
           T.renderAll();
-          await settle(200);
+          await until(() => rowDrawn('m5000'), 200);
           const firstRow = () => {
             const row = document.querySelector('#message-list [data-message-id]');
             return row ? row.dataset.messageId : null;
           };
           const before = firstRow();
+          const windowStart = T.threadWindow().start;
           S.upsertMessages('c-big', [{ ...bubble(0), id: 'm-earliest', timestamp: 899 }]);
           T.onMessageUpserted();
-          await settle(200);
+          // The window is named by the messages at its edges, so a message
+          // that lands in front of it moves the window's numbers and not its
+          // messages: the wait is for the window to have followed the
+          // message it was on.
+          await until(() => T.threadWindow().start !== windowStart, 200);
           const after = firstRow();
           return (before !== null && after === before)
             || ('the window started at ' + before + ' and starts at ' + after);
@@ -542,16 +590,18 @@ async function harnessCases(dir, far) {
 
         await add('a message arriving inside the window drops none of its rows', async () => {
           await T.openChat('c-big');
-          await settle(250);
+          await until(() => rowDrawn('m9999'), 250);
           T.drawWindowOn('m5000');
           T.renderAll();
-          await settle(200);
+          await until(() => rowDrawn('m5000'), 200);
           const before = [...document.querySelectorAll('#message-list [data-message-id]')]
             .map((row) => row.dataset.messageId);
           // Between two drawn rows, so the rows after it move along by one.
           S.upsertMessages('c-big', [{ ...bubble(5000), id: 'm-inside', timestamp: 6000.5 }]);
           T.onMessageUpserted();
-          await settle(200);
+          // The message lands inside the drawn window, so the thread draws
+          // it: the wait is for the row to be there.
+          await until(() => rowDrawn('m-inside'), 200);
           const after = new Set([...document.querySelectorAll('#message-list [data-message-id]')]
             .map((row) => row.dataset.messageId));
           const lost = before.filter((id) => !after.has(id));
@@ -560,10 +610,12 @@ async function harnessCases(dir, far) {
 
         await add('a message outside the drawn window can be drawn on', async () => {
           await T.openChat('c-big');
-          await settle(250);
+          await until(() => rowDrawn('m9999'), 250);
           const reached = T.drawWindowOn('m100');
           T.renderAll();
-          await settle(200);
+          // The window was put on a message it was not covering, so the
+          // wait is for that message to have been drawn.
+          await until(() => rowDrawn('m100'), 200);
           const row = document.querySelector('[data-message-id="m100"]');
           return (reached === true && Boolean(row) && drawnRows() <= maxDrawn())
             || ('reached ' + reached + ', row ' + Boolean(row) + ', drew ' + drawnRows());
@@ -576,15 +628,39 @@ async function harnessCases(dir, far) {
         // --- a search hit re-centres the drawn window ----------------------
 
         await T.openChat('c-big');
-        await settle(250);
+        await until(() => rowDrawn('m9999'), 250);
 
         await add('a hit further back than the drawn window is reached', async () => {
           order.length = 0;
-          const field = document.getElementById('thread-search-input');
-          document.getElementById('btn-thread-search').click();
-          field.value = 'message 100';
-          field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(500);
+          // The reader is put on the hit in the next frame, and the thread
+          // draws the window again when it is. The scroll is watched so the
+          // wait is for the reader to have been put on the hit rather than
+          // for a fixed time: a frame that lands later would move the
+          // window of a conversation nobody is looking at.
+          const scrolled = [];
+          const real = Element.prototype.scrollIntoView;
+          Element.prototype.scrollIntoView = function (options) {
+            scrolled.push(this);
+            try { return real.call(this, options); } catch (e) { return undefined; }
+          };
+          try {
+            const field = document.getElementById('thread-search-input');
+            document.getElementById('btn-thread-search').click();
+            field.value = 'message 100';
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            // The search is debounced and the thread is moved onto the hit
+            // after it, so the wait is for the row to be drawn and marked
+            // and for the reader to have been put on it.
+            //
+            // The frame that puts the reader on the hit arrives about half a
+            // second after the search, so the wait is longer here than the
+            // wait it replaces: a frame that lands later would move the
+            // window of a conversation nobody is looking at, and the case
+            // after this one reads that window.
+            await until(() => rowDrawn('m100') && markCount() > 0 && scrolled.length > 0, 1500);
+          } finally {
+            Element.prototype.scrollIntoView = real;
+          }
           const row = document.querySelector('[data-message-id="m100"]');
           const marks = document.querySelectorAll('#message-list mark.ts-hit').length;
           return (Boolean(row) && marks > 0) || ('row ' + Boolean(row) + ', marks ' + marks);
@@ -608,7 +684,9 @@ async function harnessCases(dir, far) {
           });
           S.upsertMessages('c-far', FAR_TAIL);
           await T.openChat('c-far');
-          await settle(250);
+          // The conversation the renderer holds has to be drawn before the
+          // search lands on a hit it does not hold.
+          await until(() => rowDrawn('f999'), 250);
           order.length = 0;
           // The read is a real round trip into the main process and back, so
           // the case waits for the search to land rather than for a fixed
@@ -638,13 +716,17 @@ async function harnessCases(dir, far) {
 
         await add('a change outside the drawn window does not redraw', async () => {
           await T.openChat('c-big');
-          await settle(250);
+          await until(() => rowDrawn('m9999'), 250);
           const before = document.querySelector('#message-list [data-message-id]');
           // A message far above the window, edited where it lies. The rows on
           // screen are the same rows, so nothing has to be drawn again.
           const far = S.state.messages.get('c-big')[0];
           far.text = 'edited far above the window';
           T.onMessageUpserted();
+          // The expected behaviour here is that nothing happens: the thread
+          // must not draw a change nobody can see. There is nothing to wait
+          // for, so the wait stays a timeout - it is the only thing that can
+          // catch a redraw that comes late.
           await settle(150);
           const after = document.querySelector('#message-list [data-message-id]');
           return (before !== null && before === after)
@@ -653,7 +735,7 @@ async function harnessCases(dir, far) {
 
         await add('a quoted message edited outside the window redraws the quote', async () => {
           await T.openChat('c-big');
-          await settle(250);
+          await until(() => rowDrawn('m9999'), 250);
           const list = S.state.messages.get('c-big');
           const rows = [...document.querySelectorAll('#message-list [data-message-id]')];
           if (!rows.length) return 'the thread drew no row to reply from';
@@ -670,7 +752,9 @@ async function harnessCases(dir, far) {
           reply.chatID = 'c-big';
           reply.linkedMessageID = quoted.id;
           T.onMessageUpserted();
-          await settle(150);
+          // The quote is part of the row it is on, so the thread has to draw
+          // that row again: the wait is for the quote to be there.
+          await until(() => replyQuote() !== null, 150);
           const quote = document.querySelector('#message-list .reply-quote');
           if (!quote || !quote.textContent.includes(quoted.text)) {
             return 'the reply does not show the message it quotes';
@@ -680,7 +764,9 @@ async function harnessCases(dir, far) {
           // drawn again.
           quoted.text = 'edited while it was quoted';
           T.onMessageUpserted();
-          await settle(150);
+          // A redraw builds the row again, so the quote on screen is a new
+          // one: the wait is for the quote to have been drawn again.
+          await until(() => replyQuote() !== quote, 150);
           const after = document.querySelector('#message-list .reply-quote');
           return (after && after.textContent.includes('edited while it was quoted'))
             || 'the quote still shows the text the quoted message had before it was edited';

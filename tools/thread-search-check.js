@@ -53,6 +53,18 @@ async function main() {
         cases.push([name, ok, detail]);
       };
       const settle = (ms) => new Promise((r) => setTimeout(r, ms || 60));
+      // Wait for the thing that is about to be asserted rather than for a
+      // fixed time. The condition is false before the work and true once
+      // the work has finished, and the timeout is the wait that was there
+      // before, so a behaviour that never arrives still fails the same way.
+      const until = async (condition, ms) => {
+        const end = Date.now() + ms;
+        for (;;) {
+          if (condition()) return true;
+          if (Date.now() >= end) return false;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      };
 
       // A throw anywhere in the body must not take the cases collected so
       // far with it: a harness that dies reports one failure and hides the
@@ -239,6 +251,23 @@ async function main() {
         const states = [];
         let closes = 0;
         let reveal = null;
+
+        // What the waits look at.
+        //
+        // The search runs on a debounce and then asks two sources, so the
+        // wait is for the search to have happened rather than for a fixed
+        // time: the counter only reaches its final value once the hits
+        // have been counted, and "Searching..." is not that value.
+        const countText = () => document.getElementById('thread-search-count').textContent;
+        const noteText = () => document.getElementById('thread-search-note').textContent;
+        const rowHidden = () => document.getElementById('thread-search-row').hidden === true;
+        const drawn = (id) => document.querySelector('[data-message-id="' + id + '"]') !== null;
+        const searched = (before, ms) => until(() => (
+          searchCalls.length > before && /of\s*\d+/.test(countText())
+        ), ms);
+        const searchedNothing = (before, ms) => until(() => (
+          searchCalls.length > before && countText() === 'No matches'
+        ), ms);
         window.beeper = {
           on: { searchResultsReveal: (fn) => { reveal = fn; } },
           chats: {
@@ -350,7 +379,9 @@ async function main() {
         // and no isSender.
         S.state.accounts.push({ accountID: 'a1', user: { id: 'a1' } });
         await T.openChat('c-note');
-        await settle(150);
+        // The open draws the conversation, and the rest of the suite needs
+        // it drawn: the search marks go on these rows.
+        await until(() => drawn('m3'), 150);
 
         await add('the header has a search button', () =>
           Boolean(document.getElementById('btn-thread-search')) || 'there is no button');
@@ -365,9 +396,10 @@ async function main() {
 
         await add('typing in the row searches the open chat', async () => {
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searched(calls, 400);
           return TS.threadSearchState().query === 'batt' || 'the query never arrived';
         });
 
@@ -390,7 +422,7 @@ async function main() {
           const before = TS.threadSearchState().index;
           document.getElementById('thread-search-input')
             .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-          await settle(150);
+          await until(() => TS.threadSearchState().index !== before, 150);
           const after = TS.threadSearchState().index;
           return (after !== before) || ('the index stayed at ' + after);
         });
@@ -399,7 +431,7 @@ async function main() {
           const before = TS.threadSearchState().index;
           document.getElementById('thread-search-input')
             .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
-          await settle(150);
+          await until(() => TS.threadSearchState().index !== before, 150);
           const after = TS.threadSearchState().index;
           return (after !== before) || ('the index stayed at ' + after);
         });
@@ -411,7 +443,7 @@ async function main() {
           const before = TS.threadSearchState();
           const total = before.hits.length;
           document.getElementById('thread-search-next').click();
-          await settle(150);
+          await until(() => TS.threadSearchState().index !== before.index, 150);
           const after = TS.threadSearchState().index;
           const expected = (before.index + 1) % total;
           return after === expected || ('the index went to ' + after + ', not ' + expected);
@@ -421,15 +453,16 @@ async function main() {
           const before = TS.threadSearchState();
           const total = before.hits.length;
           document.getElementById('thread-search-prev').click();
-          await settle(150);
+          await until(() => TS.threadSearchState().index !== before.index, 150);
           const after = TS.threadSearchState().index;
           const expected = (before.index - 1 + total) % total;
           return after === expected || ('the index went to ' + after + ', not ' + expected);
         });
 
         await add('the mark on screen follows the button', async () => {
+          const before = TS.threadSearchState().index;
           document.getElementById('thread-search-next').click();
-          await settle(150);
+          await until(() => TS.threadSearchState().index !== before, 150);
           const state = TS.threadSearchState();
           const marked = document.querySelector('#message-list mark.ts-hit.is-current');
           const hit = state.hits[state.index];
@@ -456,7 +489,9 @@ async function main() {
           };
           try {
             document.getElementById('thread-search-next').click();
-            await settle(150);
+            // The scroll is asked for in the next frame, so the wait is for
+            // the scroll rather than for a fixed time.
+            await until(() => scrolled.length > 0, 150);
           } finally {
             Element.prototype.scrollIntoView = real;
           }
@@ -475,7 +510,9 @@ async function main() {
           const field = document.getElementById('thread-search-input');
           field.value = '';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          // The empty query is searched for on the same debounce, and that
+          // search is what takes the marks out.
+          await until(() => TS.threadSearchState().query === '', 400);
           return document.querySelectorAll('#message-list mark.ts-hit').length === 0
             || 'a mark was left behind';
         });
@@ -491,11 +528,12 @@ async function main() {
         await add('Escape closes the row', async () => {
           document.getElementById('btn-thread-search').click();
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searched(calls, 400);
           field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await settle(150);
+          await until(rowHidden, 150);
           return document.getElementById('thread-search-row').hidden === true || 'the row stayed open';
         });
 
@@ -510,7 +548,7 @@ async function main() {
             chatID: 'c-note', id: 'remote-1', ts: 1500, source: 'remote',
           });
           if (fetched !== true) return 'the hit was not fetched';
-          await settle(200);
+          await until(() => drawn('remote-1'), 200);
           const list = document.getElementById('message-list');
           return list.querySelector('[data-message-id="remote-1"]') !== null
             || 'the message was not drawn';
@@ -526,14 +564,14 @@ async function main() {
         await add('a refresh of the chat is queued', async () => {
           refreshCalls.length = 0;
           await TS.queueHistoryRefresh('c-note');
-          await settle(150);
+          await until(() => refreshCalls.includes('c-note'), 150);
           return refreshCalls.includes('c-note')
             || ('the refresh was not queued for ' + JSON.stringify(refreshCalls));
         });
 
         await add('a hit older than the drawn window is reached', async () => {
           const reached = await T.centreOn(500);
-          await settle(200);
+          await until(() => drawn('m0'), 200);
           const list = document.getElementById('message-list');
           return (reached === true && list.querySelector('[data-message-id="m0"]') !== null)
             || ('reached ' + reached + ', drawn '
@@ -550,9 +588,11 @@ async function main() {
         await add('the search hands its hits to the results window', async () => {
           document.getElementById('btn-thread-search').click();
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
+          const sent = shown.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await until(() => searchCalls.length > calls && shown.length > sent, 400);
           const last = shown[shown.length - 1];
           if (!last) return 'nothing was sent';
           return (last.chatID === 'c-note'
@@ -579,7 +619,7 @@ async function main() {
 
         await add('a reveal from the results window lands on that hit', async () => {
           await reveal({ chatID: 'c-note', id: 'm3' });
-          await settle(250);
+          await until(() => TS.threadSearchState().index === 2, 250);
           const state = TS.threadSearchState();
           const marked = document.querySelector('#message-list mark.ts-hit.is-current');
           return (state.index === 2
@@ -595,7 +635,7 @@ async function main() {
           // would land on the one that cannot be drawn, and the state would
           // carry a failure rather than a plain position.
           document.getElementById('thread-search-prev').click();
-          await settle(250);
+          await until(() => states.length > 0, 250);
           const last = states[states.length - 1];
           return (last && last.chatID === 'c-note' && last.failedID === null && typeof last.currentID === 'string')
             || ('the last state was ' + JSON.stringify(last));
@@ -610,7 +650,7 @@ async function main() {
           };
           try {
             await reveal({ chatID: 'c-note', id: 'm9' });
-            await settle(300);
+            await until(() => noteText().length > 0, 300);
           } finally {
             Element.prototype.scrollIntoView = real;
           }
@@ -639,7 +679,11 @@ async function main() {
           };
           try {
             await reveal({ chatID: 'c-note', id: 'remote-2' });
-            await settle(300);
+            // The scroll is asked for in the next frame, so the wait is for
+            // the scroll rather than for a fixed time.
+            await until(() => scrolled.some(
+              (el) => el.closest('[data-message-id]')?.getAttribute('data-message-id') === 'remote-2',
+            ), 300);
           } finally {
             Element.prototype.scrollIntoView = real;
           }
@@ -660,14 +704,15 @@ async function main() {
         // exists.
         await add('clearing the query closes the results window', async () => {
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searched(calls, 400);
           const before = closes;
           const shownBefore = shown.length;
           field.value = '';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await until(() => TS.threadSearchState().query === '', 400);
           return (closes === before + 1 && shown.length === shownBefore)
             || ('closes went from ' + before + ' to ' + closes
               + ', shown went from ' + shownBefore + ' to ' + shown.length);
@@ -679,9 +724,10 @@ async function main() {
         // longer the one being asked.
         await add('a search that finds nothing still tells the results window', async () => {
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'kettle';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searchedNothing(calls, 400);
           const last = shown[shown.length - 1];
           if (!last) return 'nothing was sent';
           return (Array.isArray(last.hits) && last.hits.length === 0 && last.query === 'kettle')
@@ -692,16 +738,17 @@ async function main() {
           const before = closes;
           document.getElementById('thread-search-input')
             .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await settle(200);
+          await until(() => closes === before + 1, 200);
           return closes === before + 1 || ('closes went from ' + before + ' to ' + closes);
         });
 
         await add('a message arriving during a search does not wipe the marks', async () => {
           document.getElementById('btn-thread-search').click();
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searched(calls, 400);
           const before = document.querySelectorAll('#message-list mark.ts-hit').length;
 
           // A new message makes the thread rebuild itself, which is exactly
@@ -712,7 +759,9 @@ async function main() {
           // rebuild, and the marks were never at risk - the case would pass
           // without the rule being observed at all.
           S.upsertMessages('c-note', [bubble('m4', 2500, 'a new message', 'a2')]);
-          await settle(250);
+          // The rebuild draws the new message, so the row being there is
+          // what says the rebuild has happened.
+          await until(() => drawn('m4'), 250);
 
           const after = document.querySelectorAll('#message-list mark.ts-hit').length;
           return (before > 0 && after === before)
@@ -722,15 +771,21 @@ async function main() {
         await add('re-opening the same conversation keeps the marks', async () => {
           document.getElementById('btn-thread-search').click();
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searched(calls, 400);
           const before = document.querySelectorAll('#message-list mark.ts-hit').length;
 
           // The same conversation, so the search stays open while the thread
           // is rebuilt from scratch underneath it.
+          //
+          // The rebuild puts new rows and new marks in place, so the mark
+          // that was there is a different one afterwards: that is what says
+          // the rebuild has happened, and the marks are read after it.
+          const mark = document.querySelector('#message-list mark.ts-hit');
           await T.openChat('c-note');
-          await settle(250);
+          await until(() => document.querySelector('#message-list mark.ts-hit') !== mark, 250);
 
           const after = document.querySelectorAll('#message-list mark.ts-hit').length;
           return (before > 0 && after === before)
@@ -742,9 +797,10 @@ async function main() {
         await add('CONTROL: opening another conversation clears the marks', async () => {
           document.getElementById('btn-thread-search').click();
           const field = document.getElementById('thread-search-input');
+          const calls = searchCalls.length;
           field.value = 'batt';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          await settle(400);
+          await searched(calls, 400);
           const marked = document.querySelectorAll('#message-list mark.ts-hit').length;
 
           S.state.chats.set('c-other', {
@@ -752,7 +808,9 @@ async function main() {
             participants: { items: [{ isSelf: true }, { isSelf: false }] },
           });
           await T.openChat('c-other');
-          await settle(200);
+          // Changing the conversation closes the search, so the row being
+          // shut is what says the search is over.
+          await until(rowHidden, 200);
 
           return (marked > 0
             && document.querySelectorAll('#message-list mark.ts-hit').length === 0
