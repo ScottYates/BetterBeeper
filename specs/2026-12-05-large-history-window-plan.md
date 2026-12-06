@@ -868,7 +868,7 @@ Message: `feat(history): read the rows around a timestamp instead of walking bac
 
 - [ ] **Step 1: write the failing cases**
 
-Add to the harness body of `tools/thread-window-check.js`, after the existing cases. The last Task 2 case left `c-small` open, so the long conversation is opened again first:
+Add to the harness body of `tools/thread-window-check.js`, after the existing cases. The last Task 2 cases left `c-big` open, and opening it again is harmless, so the long conversation is opened first anyway:
 
 ```js
   await T.openChat('c-big');
