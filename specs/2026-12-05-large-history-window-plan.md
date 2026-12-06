@@ -1354,12 +1354,16 @@ Task 8 runs before this task, because the sweep has to cover the case it adds.
 
 - [ ] **Step 1: what the task reviews parked in the check file**
 
-Four things in `tools/thread-window-check.js`, all found by the task reviews:
+Eight things in `tools/thread-window-check.js`, all found by the task reviews:
 
 - The store cases leave their temp folder behind. Remove it in a `finally`, the way `tools/history-check.js` does: `store.close()` and then `fs.rmSync(dir, { recursive: true, force: true })`. The folder is created by the check itself.
 - `app.exit(0)` runs inside the harness group, before the source cases and the store cases and before any result is printed. Move the exit so it happens after the results are printed; a check that exits with no output is a silent green.
 - The drawn-row bound in "a message outside the drawn window can be drawn on" is `maxDrawn()`, which is measured from the same DOM it bounds, and the case was intermittent before that change. Run `npm run check:threadwindow --silent` five times in a row and expect the same count every time.
-- The case "CONTROL: reaching it did not draw the whole conversation" still bounds its row count at `maxRows`. Bound it with `maxDrawn()`, as the other post-move row-count cases do.
+- The case "CONTROL: reaching it did not draw the whole conversation" still bounds its row count at `maxRows`. Bound it with `maxDrawn()`, as the other post-move row-count cases do. This case is intermittently red at the branch tip - 2 of 12 runs measured in Task 8's fix round - and this is the fix for it.
+- The harness window sets no `setWindowOpenHandler`, and `src/renderer/js/util.js` renders message links as `<a target="_blank">`. `util.js` is loaded by the harness, so activating a link would create a child window that shows. Deny it: `win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))`, and assert in the harness that the handler is set.
+- The guard case "the harness cannot open a dialog or a browser" asserts only that some channel was faked and that `dialog:pickAttachment` is among them, so a fake list of three would pass. Make it assert that every channel in `OPENING_CHANNELS` was faked.
+- The handler removal is regex-derived and requires the quote straight after the bracket, so a handler written with double quotes, a space or a template literal would stay live. Assert that the number of channels the removal matches equals the number of `ipcMain.handle(` occurrences in `src/main/ipc.js`, so a differently-quoted handler fails the check instead of staying live.
+- `OPENING_CHANNELS` lists four channels, and two more open windows: `auth:connect` (`src/main/ipc.js:256` through `src/main/auth.js:196`) and `images:openViewer` (`src/main/ipc.js:442` through `src/main/main.js:379`). Add both. Removal covers them today, so this is accuracy rather than safety.
 
 - [ ] **Step 2: the fast suites**
 
