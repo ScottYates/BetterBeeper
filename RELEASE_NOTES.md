@@ -1,11 +1,11 @@
-Better Beeper 1.39.2
+Better Beeper 1.39.3
 
 A Windows desktop chat client for Beeper, built on Beeper's own Desktop REST API,
 its WebSocket event stream, and the built-in MCP server.
 
 ## Install
 
-Download `Better Beeper-1.39.2-x64-setup.exe` and run it. It installs per-user, so no
+Download `Better Beeper-1.39.3-x64-setup.exe` and run it. It installs per-user, so no
 administrator rights are needed, and it leaves Beeper Desktop itself alone: both can run
 at the same time.
 
@@ -17,6 +17,6 @@ This build is **not code-signed**, so Windows SmartScreen will warn you on first
 
 ## What changed
 
-- fix: Escape cancels a search on the left as well (`0d131e4`)
+- perf: wait for the condition in the four slowest checks (`3ef4b94`)
 
 Full notes and known limitations: <https://github.com/ScottYates/BetterBeeper>.
