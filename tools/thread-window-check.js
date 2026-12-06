@@ -1010,8 +1010,13 @@ async function main() {
   console.log(`\n${cases.length - failed}/${cases.length} checks passed`);
   // The exit is here, after the results are printed: ending the process
   // before it has printed anything is a check that says nothing at all.
-  app.exit(0);
-  process.exit(failed ? 1 : 0);
+  //
+  // The code carries the failure. app.exit() ends the process as soon as the
+  // window is gone, so a process.exit() after it would never run, and a red
+  // check would read as a green one - the one failure a release gate cannot
+  // have. So the code goes to app.exit(), the way the badge and the app icon
+  // checks give it.
+  app.exit(failed ? 1 : 0);
 }
 
 main().catch((err) => {

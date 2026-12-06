@@ -1271,18 +1271,20 @@ const MUTATIONS = [
   {
     what: 'the read around a timestamp returns nothing',
     file: 'store',
-    // The witness is the store's own case, not the renderer-facing one.
+    // The witness is the renderer-facing case again.
     //
-    // "a hit the renderer does not hold is read from the store and drawn" is a
-    // harness case, and the harness stubs window.beeper.history.around, so it
-    // never reaches this file: with the read emptied it stayed green, and the
-    // proof reported a hole. "the read around a timestamp returns the rows
-    // either side of it" calls the real store, and it goes red when the read
-    // returns nothing, which is the rule this mutation breaks.
+    // The harness stub for history.around used to answer every conversation
+    // from its own list, so "a hit the renderer does not hold is read from
+    // the store and drawn" never reached this file: with the read emptied it
+    // stayed green and the proof reported a hole. The stub now passes c-far
+    // through the real bridge - the real preload entry, the real handler in
+    // the main process and the store the check opened - so that case reaches
+    // this file too. With the read emptied the hit is never fetched, so it
+    // is never drawn and the case goes red.
     from: '          ...older.slice(0, before).reverse().map((row) => safeParse(row.payload)),\n'
       + '          ...newer.slice(0, after).map((row) => safeParse(row.payload)),',
     to: '          ...[],\n          ...[],',
-    expect: 'the read around a timestamp returns the rows either side of it',
+    expect: 'a hit the renderer does not hold is read from the store and drawn',
   },
   {
     // Not a bug. The same comparison, bracketed.

@@ -3401,7 +3401,9 @@ What changed:
   holds the rule, and the rule is pure, so a check can drive it without a
   thread, a store or a window. `windowRange()` works out which rows to draw
   from the reader's place: 250 rows above them and 150 below, never past
-  either end of the conversation. `shouldMoveWindow()` says whether the
+  either end of the conversation. The reader's own visible rows are drawn on
+  top of those, so the drawn count is a screenful plus 400: about 412 to 420
+  rows once the window has moved. `shouldMoveWindow()` says whether the
   window has to move, and says no when the drawn range already matches,
   because moving the window redraws every row in it.
 - **The window is named by its messages, not by its numbers.** A message that
@@ -3427,16 +3429,23 @@ and asserts that the named case goes red: fourteen mutations, thirteen of them
 real and one neutral rewrite that has to stay green. Every file is put back
 byte for byte and checked by hash, and a killed proof puts them back too.
 
-The first run found one hole, and the hole was in the plan rather than in the
-code. The mutation that empties the store's read around a timestamp was
+The first run found one hole, and the hole was in the harness rather than in
+the code. The mutation that empties the store's read around a timestamp was
 witnessed by "a hit the renderer does not hold is read from the store and
-drawn", which is a harness case: the harness stubs
-`window.beeper.history.around`, so that case never reaches the store at all,
-and it stayed green with the read emptied. The case that does reach it is "the
-read around a timestamp returns the rows either side of it", which calls the
-real store and goes red when the read returns nothing. The mutation itself is
-unchanged; only the case named as its witness was corrected. The second run
-reported 13/13 mutations caught and 1/1 neutral rewrite tolerated.
+drawn", which is a harness case: the harness stub for
+`window.beeper.history.around` answered every conversation from its own list,
+so that case never reached the store at all, and it stayed green with the
+read emptied. The case that does reach the store is "the read around a
+timestamp returns the rows either side of it", which calls the real store and
+goes red when the read returns nothing.
+
+The stub was the defect, and it was fixed rather than the case being changed.
+The stub for `history.around` now passes `c-far` through the real bridge - the
+real preload entry, the real handler in the main process and the store the
+check opened - so the renderer-facing case reaches the store too. The witness
+is that case again, "a hit the renderer does not hold is read from the store
+and drawn", and the second run reported 13/13 mutations caught and 1/1 neutral
+rewrite tolerated.
 
 ## Verification status
 `npm run check:all` sweeps **77 suites**. It was 76 before
@@ -3521,7 +3530,7 @@ working, not a defect, and it is why a docs-only push still gets a release.
 | `tools/thread-open-redproof.js` | 13/13 mutations caught, no holes |
 | `check:appicon` | 20/20 checks passed, with the artwork redrawn and compared byte for byte (new) |
 | `tools/app-icon-redproof.js` | 6/6 mutations caught, no holes (new) |
-| `check:threadwindow` | 39/39 checks passed, with a conversation of ten thousand messages drawn as a window of rows, and the reader's place kept through the redraws (new) |
+| `check:threadwindow` | 42/42 checks passed, with a conversation of ten thousand messages drawn as a window of rows, and the reader's place kept through the redraws (new) |
 | `tools/thread-window-redproof.js` | 13/13 mutations caught, 1/1 neutral rewrite tolerated, with an asserted baseline (new) |
 
 Individually measured: `check:entity` 0 failing across 31 cases,

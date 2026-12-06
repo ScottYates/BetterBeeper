@@ -47,7 +47,8 @@ The thread keeps a window over `renderableMessages(chatID)`:
 
 - `WINDOW_ABOVE = 250` rows above the first visible row
 - `WINDOW_BELOW = 150` rows below the last visible row
-- at most 400 rows drawn at any time
+- the reader's own visible rows are drawn on top of those, so the drawn count
+  is a screenful plus 400: about 412 to 420 rows once the window has moved
 
 The window is recomputed when the reader scrolls and when the list is redrawn.
 `renderAll()` draws `messages.slice(windowStart, windowEnd)` and nothing else.
@@ -112,15 +113,20 @@ that can be seen. Stepping to a hit re-centres and re-marks.
 
 ### Per-pass work
 
-The filtered list and the signature are computed once per render pass and
-reused, instead of three or four times. `threadSignature()` covers the drawn
-window plus the window bounds, not the whole conversation, so a change outside
-the window cannot force a redraw that shows nothing new.
+The signature is computed once per pass, over the drawn slice.
+`threadSignature()` covers the drawn window plus the window bounds, not the
+whole conversation, so a change outside the window cannot force a redraw that
+shows nothing new.
+
+The filtered list is not cached across passes. `renderableMessages()` is
+called once when the window is worked out and again when the window is moved,
+and the scroll handler moves the window on every scroll event, so a long
+conversation is filtered twice per scroll event.
 
 ### What is not needed
 
 Incremental rendering, meaning building only the rows that changed, is not
-part of this design. With at most 400 rows drawn, rebuilding the window is
+part of this design. With a few hundred rows drawn, rebuilding the window is
 cheap enough that diffing would add risk without a measurable gain. If
 measurement after this work shows otherwise, it is a separate proposal.
 

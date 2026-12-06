@@ -105,11 +105,12 @@ const MUTATIONS = [
     expect: 'a reconnect that brings earlier history back leaves the reader where they were',
   },
   {
-    // Measured: 4.6px of drift over the sixty redraws of a deep search, one
-    // twelfth of a pixel at a time.
+    // Measured: 2.71px of drift over the sixty counted redraws of a deep
+    // search, where the code that remembers the place measured 0.33px over the
+    // same redraws.
     //
     // The witness is the case that parks a reader and then redraws the
-    // conversation under them forty times. That is the rule this mutation
+    // conversation under them sixty times. That is the rule this mutation
     // breaks: the place is remembered, so the redraws put the reader back
     // where they were. Read from the screen each time, the browser's own
     // snapping walks them a fraction of a pixel at a time.

@@ -609,10 +609,10 @@ export async function openChat(chatID, { focusMessageID: focusId, focusMessageTs
  * Put the reader on the message they came from search for.
  *
  * A search result is usually further back than the page a chat opens with, so
- * the hit is rarely drawn at the moment the chat opens. Paging back to its
- * timestamp draws the conversation around it - a message on its own, with
+ * the hit is rarely drawn at the moment the chat opens. A bounded read around
+ * its timestamp draws the conversation around it - a message on its own, with
  * nothing either side of it, is not what somebody clicking a search result
- * asked to see - and only when the store will not page that far is the
+ * asked to see - and only when the store will not reach that far is the
  * message fetched from Beeper by itself.
  *
  * Nothing here moves the reader to some other message. A hit that cannot be
@@ -1407,6 +1407,9 @@ export function renderAll() {
     let previous = null;
     // One claim per attachment per pass; see the note above imageCache.
     resetImageClaims();
+    // The map of ids to messages that the quotes are built from, built once
+    // for this draw and shared by every row on screen.
+    const lookups = new Map();
     for (const message of messages) {
       const day = dayKey(message.timestamp);
       if (day !== lastDay) {
@@ -1414,7 +1417,7 @@ export function renderAll() {
         lastDay = day;
         previous = null;
       }
-      const node = messageNode(message, previous);
+      const node = messageNode(message, previous, lookups);
       renderedNodes.set(message.id, node);
       listEl.append(node);
       previous = message;
@@ -1616,13 +1619,16 @@ export function onMessageUpserted() {
   }
 
   let previous = null;
+  // The map of ids to messages that the quotes are built from, built once for
+  // this rebuild and shared by every row on screen.
+  const lookups = new Map();
   for (const message of messages) {
     const day = dayKey(message.timestamp);
     if (!previous || day !== dayKey(previous.timestamp)) {
       rebuilt.push(el('div', { class: 'day-divider', text: dayLabel(message.timestamp) }));
       previous = null;
     }
-    rebuilt.push(messageNode(message, previous));
+    rebuilt.push(messageNode(message, previous, lookups));
     previous = message;
   }
 
@@ -1654,7 +1660,7 @@ function dayKey(value) {
   return date ? date.toDateString() : '';
 }
 
-export function messageNode(message, previous) {
+export function messageNode(message, previous, lookups) {
   const isOut = Boolean(message.isSender);
   const selfID = selfUserIDFor(message.accountID);
   // In a 1:1 chat the avatar already identifies the other person, so Beeper
@@ -1683,7 +1689,7 @@ export function messageNode(message, previous) {
   // in a different colour, because it is being pointed at rather than edited.
   if (state.notEditable === message.id) bubbleWrap.classList.add('is-not-editable');
 
-  if (message.linkedMessageID) bubbleWrap.append(replyQuoteNode(message));
+  if (message.linkedMessageID) bubbleWrap.append(replyQuoteNode(message, lookups));
 
   // Folded away on this device: the arrow opens it again.
   if (isMessageHidden(message.id)) {
@@ -1951,9 +1957,35 @@ function metaNode(message) {
   return el('div', { class: 'msg-meta' }, bits);
 }
 
-function replyQuoteNode(message) {
-  const original = (state.messages.get(message.chatID) || []).find(
-    (m) => m.id === message.linkedMessageID,
+/**
+ * The messages of a chat by id, built once and shared by every row.
+ *
+ * The quote on a reply is built from the message it quotes, and that message
+ * is usually older than the drawn window, so the lookup has to reach the whole
+ * conversation. Scanning it for every reply row cost O(drawn x conversation) on
+ * every redraw, and this branch exists to make each redraw cheap: the map is
+ * built once per draw and every row on screen shares it.
+ *
+ * The first message with an id wins, which is what the find() this replaced
+ * did.
+ */
+function quoteIndex(chatID, lookups) {
+  let byID = lookups.get(chatID);
+  if (!byID) {
+    byID = new Map();
+    for (const m of state.messages.get(chatID) || []) {
+      if (!byID.has(m.id)) byID.set(m.id, m);
+    }
+    lookups.set(chatID, byID);
+  }
+  return byID;
+}
+
+function replyQuoteNode(message, lookups) {
+  // A caller with no map of its own still gets the quote: the map is built
+  // here, for this one row.
+  const original = quoteIndex(message.chatID, lookups || new Map()).get(
+    message.linkedMessageID,
   );
   const raw = original ? original.text || original.type || '' : '';
   const text = raw ? decodeEntities(raw) : 'Original message';

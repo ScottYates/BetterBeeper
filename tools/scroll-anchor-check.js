@@ -262,8 +262,9 @@ async function main() {
       // A row can only be put back to within half a device pixel: the browser
       // snaps scroll positions. So the rule is "within a pixel", which is far
       // tighter than the drift that breaks it - a redraw that reads the
-      // screen again instead of remembering the place measured a twelfth of a
-      // pixel per redraw, and 4.6px over the sixty redraws of a deep search.
+      // screen again instead of remembering the place measured 2.71px over the
+      // sixty counted redraws of a deep search, where the place that is
+      // remembered measured 0.33px over the same redraws.
       const samePlace = (before, after) =>
         before !== null && after !== null && Math.abs(after - before) <= 1;
       const fmt = (value) => (value === null ? 'gone' : value.toFixed(2) + 'px');
@@ -641,7 +642,7 @@ async function main() {
       // fraction of a pixel at a time: the browser snaps a scroll position to
       // whole device pixels, so putting a row back lands short of where it
       // was asked to go, and the next redraw starts from there. Measured here
-      // over forty redraws.
+      // over sixty redraws.
       await T.openChat('c7');
       await settle(1800);
       // Park the reader well inside the drawn window, so there is room above
