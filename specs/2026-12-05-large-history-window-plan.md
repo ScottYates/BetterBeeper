@@ -1352,7 +1352,7 @@ Message: `test(thread): the window rules are load-bearing, and the docs say what
 
 Task 8 runs before this task, because the sweep has to cover the case it adds.
 
-- [ ] **Step 1: what the task reviews parked in the check file**
+- [ ] **Step 1: what the task reviews parked, and the reconnect hint**
 
 Eight things in `tools/thread-window-check.js`, all found by the task reviews:
 
@@ -1364,6 +1364,10 @@ Eight things in `tools/thread-window-check.js`, all found by the task reviews:
 - The guard case "the harness cannot open a dialog or a browser" asserts only that some channel was faked and that `dialog:pickAttachment` is among them, so a fake list of three would pass. Make it assert that every channel in `OPENING_CHANNELS` was faked.
 - The handler removal is regex-derived and requires the quote straight after the bracket, so a handler written with double quotes, a space or a template literal would stay live. Assert that the number of channels the removal matches equals the number of `ipcMain.handle(` occurrences in `src/main/ipc.js`, so a differently-quoted handler fails the check instead of staying live.
 - `OPENING_CHANNELS` lists four channels, and two more open windows: `auth:connect` (`src/main/ipc.js:256` through `src/main/auth.js:196`) and `images:openViewer` (`src/main/ipc.js:442` through `src/main/main.js:379`). Add both. Removal covers them today, so this is accuracy rather than safety.
+
+Then one item that may not stay inside the check file. The case `a reconnect that brings earlier history back leaves the reader where they were` in `tools/scroll-anchor-check.js` is red at the branch tip, and the failure is specific: `hint gone first true, hint back false`, with the row unmoved and the window unchanged (`{"start":0,"end":161}` before and after, total 1426 to 1427). The hint is drawn when `drawn.start > 0 || hasMore`, and here `drawn.start` is 0, so the hint depends on `hasMore` being true after `refreshActiveChat()` has loaded a page reporting `complete: false, hasMore: true`.
+
+Work out which of these it is: the renderer's refresh path leaves `hasMore` stale; it sets `hasMore` after the redraw that would have drawn the hint; or the case's own timing is at fault. If it is the renderer, fix it there - a stale `hasMore` also stops the top-of-window paging guard (`if (drawn.start === 0 && messageList.scrollTop < 200 && hasMore && !loadingOlder) loadOlder();`), so older history would be unreachable after a reconnect. If it is the case, fix the case's premise. Do not weaken the assertion, do not drop `hintWasGone`, and do not add a longer wait to hide it: that assertion is the mechanism the window leans on.
 
 - [ ] **Step 2: the fast suites**
 
