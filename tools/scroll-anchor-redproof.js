@@ -107,20 +107,29 @@ const MUTATIONS = [
   {
     // Measured: 4.6px of drift over the sixty redraws of a deep search, one
     // twelfth of a pixel at a time.
+    //
+    // The witness is the case that parks a reader and then redraws the
+    // conversation under them forty times. That is the rule this mutation
+    // breaks: the place is remembered, so the redraws put the reader back
+    // where they were. Read from the screen each time, the browser's own
+    // snapping walks them a fraction of a pixel at a time.
     what: 'the reader\'s place is read from the screen on every redraw instead of remembered',
     file: 'thread',
     from: 'function currentViewportAnchor() {\n  if (!viewportAnchor) viewportAnchor = captureViewportAnchor();\n  return viewportAnchor;\n}',
     to: 'function currentViewportAnchor() {\n  return captureViewportAnchor();\n}',
-    expect: 'a hit that cannot be reached says so rather than moving the reader',
+    expect: 'the reader\'s place is remembered across many redraws',
   },
   {
-    // A search that pages back and then cannot draw the hit redraws the whole
-    // thread with the reader's row far above the viewport.
+    // The full redraw replaces every row, so the reader's place has to be
+    // remembered before it and put back after it. The witness is the case
+    // that moves the drawn window under a parked reader: the window grows
+    // upwards, everything it adds is above the reader, and only a redraw
+    // that puts the reader back keeps them there.
     what: 'the full redraw does not put the reader back',
     file: 'thread',
     from: '  const anchor = stick ? null : currentViewportAnchor();\n  // The window is worked out before the list is emptied, because it is\n  // worked out from the rows the reader can see.\n  const { all, messages } = drawnWindow();\n  clear(listEl);',
     to: '  const anchor = null;\n  // The window is worked out before the list is emptied, because it is\n  // worked out from the rows the reader can see.\n  const { all, messages } = drawnWindow();\n  clear(listEl);',
-    expect: 'a hit that cannot be reached says so rather than moving the reader',
+    expect: 'a full redraw puts the reader back where they were',
   },
   {
     // The arithmetic only cancelled out for a reader at the very top, where

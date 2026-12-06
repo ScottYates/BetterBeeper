@@ -706,7 +706,12 @@ async function main() {
 
           // A new message makes the thread rebuild itself, which is exactly
           // when the marks would be lost if they were not put back.
-          S.upsertMessages('c-note', [bubble('m4', 4000, 'a new message', 'a2')]);
+          //
+          // The message has to land inside the drawn window. One that lands
+          // after the last drawn row is not drawn, so the thread does not
+          // rebuild, and the marks were never at risk - the case would pass
+          // without the rule being observed at all.
+          S.upsertMessages('c-note', [bubble('m4', 2500, 'a new message', 'a2')]);
           await settle(250);
 
           const after = document.querySelectorAll('#message-list mark.ts-hit').length;

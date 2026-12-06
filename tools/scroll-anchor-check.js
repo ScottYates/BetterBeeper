@@ -148,6 +148,15 @@ async function main() {
       // only Beeper can supply a hit.
       const deep2 = opening.map((m) => ({ ...m, chatID: 'c5' }));
       const lone = small.map((m) => ({ ...m, chatID: 'c6' }));
+      // A long conversation, for the cases that need a real drawn window:
+      // the window is the newest 400 of the 500, so a reader can be parked
+      // inside it and the window can move under them. The times are spread
+      // out, so a message can be put between two of them without landing on
+      // either.
+      const many = [];
+      for (let i = 0; i < 500; i += 1) {
+        many.push({ ...mk(i, 'c7'), id: 'q' + i, timestamp: 1000 + i * 10 });
+      }
 
       // What the store says when a chat is read. Mutable, because a reconnect
       // brings a message the window missed, and because the store can learn
@@ -159,6 +168,7 @@ async function main() {
         c4: { messages: small, complete: true, hasMore: false },
         c5: { messages: deep2, complete: false, hasMore: true },
         c6: { messages: lone, complete: true, hasMore: false },
+        c7: { messages: many, complete: true, hasMore: false },
       };
       let searchImpl = (chatID, query) => all
         .filter((m) => m.text.includes(query))
@@ -210,7 +220,7 @@ async function main() {
           around: async (chatID, ts, opts) => {
             const before = opts?.before ?? 100;
             const after = opts?.after ?? 100;
-            const source = chatID === 'c4' || chatID === 'c6' ? small : all;
+            const source = chatID === 'c4' || chatID === 'c6' ? small : (chatID === 'c7' ? many : all);
             return envelope({
               messages: source
                 .filter((m) => m.timestamp >= ts - before && m.timestamp <= ts + after)
@@ -230,7 +240,7 @@ async function main() {
       // The app shell starts hidden and nothing lays out, so a list with no
       // height cannot scroll and every measurement would be zero.
       document.getElementById('app').hidden = false;
-      for (const id of ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']) {
+      for (const id of ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7']) {
         S.state.chats.set(id, {
           id, title: 'Chat ' + id, type: 'single',
           participants: { items: [{ isSelf: true }, { isSelf: false }] },
@@ -621,6 +631,82 @@ async function main() {
       add('a search result that cannot be reached says so rather than moving the reader',
         saidSo && !drawn('ghost-9') && atBottomNow(),
         'said ' + JSON.stringify(toastText()) + ', at the bottom ' + atBottomNow());
+
+      // --- the reader's place is remembered, not read from the screen ------
+      // A redraw that changes what is above the reader has to put them back
+      // where they were. The place is remembered: it is where the reader was
+      // last left, not where the last redraw happened to leave the screen.
+      //
+      // Reading it back from the screen each time walks the reader a
+      // fraction of a pixel at a time: the browser snaps a scroll position to
+      // whole device pixels, so putting a row back lands short of where it
+      // was asked to go, and the next redraw starts from there. Measured here
+      // over forty redraws.
+      await T.openChat('c7');
+      await settle(1800);
+      // Park the reader well inside the drawn window, so there is room above
+      // them for the messages that arrive.
+      listEl.scrollTop = 8000;
+      listEl.dispatchEvent(new Event('scroll'));
+      await settle(600);
+      const rememberedRow = firstVisible();
+      const rememberedOffset = offsetOf(rememberedRow);
+      const heldRow = (S.state.messages.get('c7') || [])
+        .find((m) => m.id === rememberedRow);
+      const rememberedTs = heldRow ? Number(heldRow.timestamp) : 0;
+      // A message that sorts above the reader and inside the drawn window.
+      // Each one is drawn, so each one is a redraw that changed what is
+      // above the reader - and the case says so if one of them was not, so
+      // it cannot pass by not redrawing at all.
+      const REDRAWS = 60;
+      let drawnAbove = 0;
+      for (let i = 0; i < REDRAWS; i += 1) {
+        S.upsertMessage('c7', {
+          id: 'above-' + i,
+          chatID: 'c7',
+          timestamp: rememberedTs - 5 - i,
+          text: 'a message that arrived above the reader',
+          senderID: 's',
+          senderName: 'Someone',
+          type: 'TEXT',
+          attachments: [],
+        });
+        S.bus.emit('messages:changed', { chatID: 'c7' });
+        await settle(80);
+        if (listEl.querySelector('[data-message-id="above-' + i + '"]')) drawnAbove += 1;
+      }
+      add('the reader\'s place is remembered across many redraws',
+        rememberedRow !== null && drawnAbove === REDRAWS
+          && samePlace(offsetOf(rememberedRow), rememberedOffset),
+        'the row ' + rememberedRow + ' moved from ' + fmt(rememberedOffset)
+          + ' to ' + fmt(offsetOf(rememberedRow)) + ' over ' + REDRAWS
+          + ' redraws, ' + drawnAbove + ' of them drawn');
+
+      // --- a full redraw puts the reader back where they were -------------
+      // The thread draws a window of the conversation, and the window moves
+      // when the reader reaches its edge. When it moves, everything it adds
+      // is above the reader, and the redraw that follows has to put them back
+      // where they were. That is the whole redraw, not only the rebuild a
+      // message arriving causes.
+      await T.openChat('c7');
+      await settle(1800);
+      const beforeWindow = JSON.stringify(T.threadWindow());
+      // A row inside the drawn window and close enough to its top edge that
+      // the window moves when the reader is there. It is measured before the
+      // scroll event that moves it, so the place is the one the reader had.
+      const edgeRow = listEl.querySelectorAll('[data-message-id]')[30];
+      listEl.scrollTop += offsetOf(edgeRow.dataset.messageId);
+      const movedRow = firstVisible();
+      const movedOffset = offsetOf(movedRow);
+      listEl.dispatchEvent(new Event('scroll'));
+      await settle(1200);
+      const afterWindow = JSON.stringify(T.threadWindow());
+      add('a full redraw puts the reader back where they were',
+        movedRow !== null && beforeWindow !== afterWindow
+          && samePlace(offsetOf(movedRow), movedOffset),
+        'the row ' + movedRow + ' moved from ' + fmt(movedOffset) + ' to '
+          + fmt(offsetOf(movedRow)) + ', the window ' + beforeWindow
+          + ' -> ' + afterWindow);
     } catch (e) {
       add('the harness ran to completion', false, e && (e.stack || e.message));
     }
