@@ -132,6 +132,10 @@ export function initSidebar(handlers) {
 }
 
 export function focusSearch() {
+  // The row is collapsed until the magnifier is used, so focusing the box
+  // without opening it puts the cursor somewhere nobody can see. Every caller
+  // that focuses the search means "show me the search".
+  $('#search-row')?.classList.add('is-open');
   const input = $('#search-input');
   input.focus();
   input.select();

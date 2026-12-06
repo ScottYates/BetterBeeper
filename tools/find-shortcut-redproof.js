@@ -126,6 +126,13 @@ const MUTATIONS = [
     expect: 'the renderer answers Ctrl-F itself',
   },
   {
+    what: 'the list search row is left collapsed',
+    file: 'sidebar',
+    from: "  $('#search-row')?.classList.add('is-open');\n",
+    to: '',
+    expect: 'the list search row is on screen, not collapsed',
+  },
+  {
     // Not a bug. The same call, with the id passed explicitly.
     what: 'TOLERATED: the open conversation is passed to the rule',
     file: 'find',

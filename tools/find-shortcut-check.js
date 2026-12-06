@@ -70,6 +70,15 @@ async function main() {
         const row = document.getElementById('thread-search-row');
         const listBox = document.getElementById('search-input');
         const threadBox = document.getElementById('thread-search-input');
+        const listRow = document.getElementById('search-row');
+        // The list's search row starts collapsed, as it does in the app: only
+        // the magnifier has opened it.
+        listRow.classList.remove('is-open');
+        // Focus alone is not the test. A box inside a collapsed row takes the
+        // focus perfectly well and shows the reader nothing at all.
+        const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+        const onScreen = (node) =>
+          node.getBoundingClientRect().height > 0 && getComputedStyle(node).opacity !== '0';
 
         // The bridge is stubbed so nothing reaches an account or the network.
         const ok = async (data) => ({ ok: true, data });
@@ -111,6 +120,18 @@ async function main() {
             || ('target ' + target + ', focus on ' + focusID() + ', row hidden ' + row.hidden);
         });
 
+        await add('the list search row is on screen, not collapsed', async () => {
+          listRow.classList.remove('is-open');
+          listBox.blur();
+          F.runFind();
+          // The row opens with a transition, so it is measured once that has
+          // finished rather than at the instant the class landed.
+          await settle(250);
+          return onScreen(listRow)
+            || ('the row is ' + listRow.getBoundingClientRect().height + 'px tall, opacity '
+              + getComputedStyle(listRow).opacity);
+        });
+
         await add('the list box has its text selected', () => {
           listBox.blur();
           F.runFind();
@@ -129,8 +150,10 @@ async function main() {
           const target = F.runFind();
           return (target === 'conversation'
             && document.activeElement === threadBox
-            && row.hidden === false)
-            || ('target ' + target + ', focus on ' + focusID() + ', row hidden ' + row.hidden);
+            && row.hidden === false
+            && onScreen(row))
+            || ('target ' + target + ', focus on ' + focusID() + ', row hidden ' + row.hidden
+              + ', row on screen ' + onScreen(row));
         });
 
         await add('the conversation box has its text selected', () => {
@@ -157,14 +180,18 @@ async function main() {
 
         // --- back to nothing open -------------------------------------------
 
-        await add('closing the conversation sends the shortcut back to the list', () => {
+        await add('closing the conversation sends the shortcut back to the list', async () => {
           TS.closeThreadSearch();
           closeConversation();
+          listRow.classList.remove('is-open');
           const target = F.runFind();
+          await settle(250);
           return (target === 'list'
             && document.activeElement === listBox
-            && row.hidden === true)
-            || ('target ' + target + ', focus on ' + focusID() + ', row hidden ' + row.hidden);
+            && row.hidden === true
+            && onScreen(listRow))
+            || ('target ' + target + ', focus on ' + focusID() + ', row hidden ' + row.hidden
+              + ', list row on screen ' + onScreen(listRow));
         });
       }
     })()
