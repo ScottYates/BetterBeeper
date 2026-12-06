@@ -1099,7 +1099,9 @@ Three places, all in `src/renderer/js/thread.js`:
 - In `renderAll()`, change `lastThreadSignature = threadSignature(all);` to `lastThreadSignature = threadSignature(messages);`.
 - In `markEditing()` and `markNotEditable()`, replace `threadSignature(renderableMessages(state.activeChatID))` with `threadSignature(drawnWindow().messages)`.
 
-`threadSignature()` itself does not change. It takes the list it is handed, and every caller now hands it the drawn slice. The range is deliberately not added to `parts`: the slice already changes whenever the window moves, so the range would sign nothing the slice does not already carry.
+And one part inside `threadSignature()` itself: the scroll-up hint is drawn above the rows when `drawn.start > 0 || hasMore`, and it is not one of the rows, so signing the rows alone leaves it out. The store can learn that there is more behind the conversation while the rows on screen stay the same ones, and the hint has to appear anyway. Add `drawn.start > 0 || hasMore ? 'hint' : '',` to `parts`.
+
+Apart from that one part, `threadSignature()` does not change. It takes the list it is handed, and every caller now hands it the drawn slice. The range is deliberately not added to `parts`: the slice already changes whenever the window moves, so the range would sign nothing the slice does not already carry.
 
 - [ ] **Step 4: run the checks**
 
@@ -1184,7 +1186,7 @@ const MUTATIONS = [
     // The id lookup that keeps the window's top edge on the message it was on.
     from: '      const at = all.findIndex((m) => m.id === drawnFrom);\n      if (at >= 0) drawn.start = at;\n',
     to: '',
-    expect: 'a message arriving in front of the window drops none of its rows',
+    expect: 'the window still starts on the message it started at',
   },
   {
     what: 'a message outside the drawn window cannot be drawn on',
@@ -1304,11 +1306,12 @@ Message: `test(thread): the window rules are load-bearing, and the docs say what
 
 - [ ] **Step 1: what the task reviews parked in the check file**
 
-Three things in `tools/thread-window-check.js`, all found by the task reviews:
+Four things in `tools/thread-window-check.js`, all found by the task reviews:
 
 - The store cases leave their temp folder behind. Remove it in a `finally`, the way `tools/history-check.js` does: `store.close()` and then `fs.rmSync(dir, { recursive: true, force: true })`. The folder is created by the check itself.
 - `app.exit(0)` runs inside the harness group, before the source cases and the store cases and before any result is printed. Move the exit so it happens after the results are printed; a check that exits with no output is a silent green.
 - The drawn-row bound in "a message outside the drawn window can be drawn on" is `maxDrawn()`, which is measured from the same DOM it bounds, and the case was intermittent before that change. Run `npm run check:threadwindow --silent` five times in a row and expect the same count every time.
+- The case "CONTROL: reaching it did not draw the whole conversation" still bounds its row count at `maxRows`. Bound it with `maxDrawn()`, as the other post-move row-count cases do.
 
 - [ ] **Step 2: the fast suites**
 
