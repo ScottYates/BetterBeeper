@@ -94,6 +94,7 @@ contextBridge.exposeInMainWorld('beeper', {
     renameSenders: (chatID, names) => invoke('history:renameSenders', chatID, names),
     search: (query, opts) => invoke('history:search', query, opts),
     searchInChat: (chatID, query, opts) => invoke('history:searchInChat', chatID, query, opts),
+    around: (chatID, ts, opts) => invoke('history:around', chatID, ts, opts),
     status: () => invoke('history:status'),
     // Queues the work and returns. It never waits for the walk to finish.
     refresh: (chatID) => invoke('history:refresh', chatID),

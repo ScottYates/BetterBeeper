@@ -617,6 +617,13 @@ function register({ getWindow, openImageViewer, applyTextScale, searchResults })
     });
   }));
 
+  // The rows either side of a timestamp, so a search can be put on a hit
+  // without reading the whole conversation back to it.
+  ipcMain.handle('history:around', handle(async (chatID, ts, opts) => {
+    if (!chatID) return ok({ messages: [], hasBefore: false, hasAfter: false });
+    return ok(historyStore.around(chatID, ts, opts || {}));
+  }));
+
   // Live messages are written straight through, so the store stays current
   // without waiting for the next backfill.
   ipcMain.handle('history:upsert', handle(async (chatID, message) => {

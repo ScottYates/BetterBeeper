@@ -442,8 +442,99 @@ async function harnessCases() {
   return cases;
 }
 
+/**
+ * The wiring: the read has to be reachable from the renderer.
+ *
+ * The bridge is three files agreeing on one channel name, and a name spelled
+ * differently on one side fails when it is used rather than when it is
+ * written, so the two sides are compared here.
+ */
+function sourceCases() {
+  const preloadSrc = fs.readFileSync(path.join(ROOT, 'src', 'preload', 'preload.js'), 'utf8');
+  const ipcSrc = fs.readFileSync(path.join(ROOT, 'src', 'main', 'ipc.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'js', 'api.js'), 'utf8');
+
+  const preloadChannel = (preloadSrc.match(/around: \(chatID, ts, opts\) => invoke\('([^']+)'/) || [])[1];
+  const ipcChannel = (ipcSrc.match(/ipcMain\.handle\('([^']+)', handle\(async \(chatID, ts, opts\)/) || [])[1];
+
+  const sourceCases = [
+    ['the preload can ask for the rows around a timestamp',
+      /around: \(chatID, ts, opts\) => invoke\('history:around'/.test(preloadSrc)],
+    ['the main process has a handler for it',
+      /ipcMain\.handle\('history:around'/.test(ipcSrc)],
+    ['and the two sides are talking about the same channel',
+      Boolean(preloadChannel) && preloadChannel === ipcChannel,
+      `the preload listens on "${preloadChannel}", the main process handles "${ipcChannel}"`],
+    ['the renderer mirror has it too',
+      /around: \(chatID, ts, opts\) => window\.beeper\.history\.around\(/.test(apiSrc)],
+  ].map(([name, ok, detail]) => [name, ok, detail || '']);
+
+  return sourceCases;
+}
+
+/**
+ * The store read itself, against a real database in a temp folder.
+ *
+ * The wiring above only proves the three sides agree on a name. This proves
+ * the read answers the question it is asked, which is the part that can be
+ * right in the source and wrong in the database.
+ */
+function storeCases() {
+  const os = require('os');
+  const { openMessageStore } = require(path.join(ROOT, 'src', 'main', 'message-store.js'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-window-store-'));
+  const store = openMessageStore(dir);
+  const stored = Array.from({ length: 500 }, (_, i) => ({
+    id: 's' + i, chatID: 'c-store', timestamp: 1000 + i,
+    senderID: 'a2', senderName: 'Them', text: 'row ' + i,
+  }));
+  store.upsertMessages('c-store', stored);
+
+  const storeCases = [];
+  const addStore = (name, fn) => {
+    let ok = false;
+    let detail = '';
+    try {
+      const r = fn();
+      ok = r === true;
+      if (r !== true) detail = String(r);
+    } catch (e) {
+      ok = false;
+      detail = e.message;
+    }
+    storeCases.push([name, ok, detail]);
+  };
+
+  addStore('the read around a timestamp returns the rows either side of it', () => {
+    const ids = store.around('c-store', 1250, { before: 5, after: 5 }).messages.map((m) => m.id);
+    return (ids.length === 10 && ids[0] === 's246' && ids[9] === 's255')
+      || ('got ' + ids.join(','));
+  });
+
+  addStore('the read is bounded by the limits it was given', () =>
+    store.around('c-store', 1250, { before: 2, after: 3 }).messages.length === 5
+    || ('got ' + store.around('c-store', 1250, { before: 2, after: 3 }).messages.length));
+
+  addStore('the read says whether anything older or newer exists', () => {
+    const middle = store.around('c-store', 1250, { before: 5, after: 5 });
+    const top = store.around('c-store', 1000, { before: 5, after: 5 });
+    const bottom = store.around('c-store', 1499, { before: 5, after: 5 });
+    return (middle.hasBefore === true && middle.hasAfter === true
+      && top.hasBefore === false && bottom.hasAfter === false)
+      || ('middle ' + JSON.stringify(middle) + ' top ' + JSON.stringify(top));
+  });
+
+  addStore('CONTROL: the store still holds every message it was given', () =>
+    store.chatStatus('c-store').count === 500
+    || ('holds ' + store.chatStatus('c-store').count));
+
+  store.close();
+
+  return storeCases;
+}
+
 async function main() {
-  const cases = (await pureCases()).concat(await harnessCases());
+  const cases = (await pureCases()).concat(await harnessCases(), sourceCases(), storeCases());
   let failed = 0;
   for (const [name, ok, detail] of cases) {
     if (!ok) failed++;

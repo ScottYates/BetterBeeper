@@ -336,6 +336,49 @@ function openMessageStore(userDataDir, { onRecover } = {}) {
       };
     },
 
+    /**
+     * The messages either side of a timestamp, oldest first.
+     *
+     * A search can land anywhere in a conversation of tens of thousands of
+     * messages, and paging backwards from the newest one to get there reads
+     * thousands of rows into memory. (chatID, ts, id) is indexed, so this is
+     * two range reads instead of a walk.
+     *
+     * One extra row is fetched on each side and dropped, so `hasBefore` and
+     * `hasAfter` are exact rather than guessed from a full page.
+     */
+    around(chatID, ts, { before = 100, after = 100 } = {}) {
+      const target = Number(ts);
+      if (!chatID || !Number.isFinite(target)) {
+        return { messages: [], hasBefore: false, hasAfter: false };
+      }
+      const takeOlder = Math.max(1, before) + 1;
+      const takeNewer = Math.max(1, after) + 1;
+
+      const older = db.prepare(`
+        SELECT payload FROM messages
+         WHERE chatID = ? AND gone = 0 AND ts <= ?
+         ORDER BY ts DESC, id DESC
+         LIMIT ?
+      `).all(chatID, target, takeOlder);
+
+      const newer = db.prepare(`
+        SELECT payload FROM messages
+         WHERE chatID = ? AND gone = 0 AND ts > ?
+         ORDER BY ts ASC, id ASC
+         LIMIT ?
+      `).all(chatID, target, takeNewer);
+
+      return {
+        messages: [
+          ...older.slice(0, before).reverse().map((row) => safeParse(row.payload)),
+          ...newer.slice(0, after).map((row) => safeParse(row.payload)),
+        ],
+        hasBefore: older.length > before,
+        hasAfter: newer.length > after,
+      };
+    },
+
     newest(chatID, limit = OPEN_PAGE) {
       const rows = db.prepare(`
         SELECT payload FROM messages
