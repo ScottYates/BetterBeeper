@@ -148,7 +148,19 @@ struct Inner {
     runtime: Handle,
     /// The runtime, when the service made its own. Kept so it lives as long
     /// as the service does.
-    _owned_runtime: Option<Runtime>,
+    owned_runtime: Option<Runtime>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The last handle can go away on one of the runtime's own threads,
+        // when a background task holding it finishes after the interface has
+        // let go. A runtime dropped there would panic, so it is told to stop
+        // without being waited for.
+        if let Some(runtime) = self.owned_runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -341,7 +353,7 @@ impl Service {
             mark_read_refusals: Mutex::new(HashMap::new()),
             fetcher,
             runtime,
-            _owned_runtime: owned,
+            owned_runtime: owned,
         };
         Ok((
             Service {

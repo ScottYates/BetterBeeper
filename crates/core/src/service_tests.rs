@@ -608,3 +608,20 @@ fn a_service_can_own_its_runtime() {
     assert_eq!(handle.block_on(answer).unwrap(), 42);
     service.shutdown();
 }
+
+#[test]
+fn the_last_handle_to_a_service_can_be_dropped_from_one_of_its_own_tasks() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, _events) = Service::start(data_dirs_under(root.path())).unwrap();
+    let handle = service.inner.runtime.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    handle.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(service);
+        let _ = done.send(());
+    });
+    assert!(
+        finished.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "dropping the service inside its own runtime panicked"
+    );
+}
