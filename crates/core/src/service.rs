@@ -1059,6 +1059,11 @@ impl Service {
         self.inner.events.set_subscriptions(chat_ids);
     }
 
+    /// Asks whether a newer build of this app has been published.
+    pub async fn update_check(&self) -> Result<Option<crate::update::Release>> {
+        crate::update::check(env!("CARGO_PKG_VERSION")).await
+    }
+
     pub fn events_status(&self) -> EventStatus {
         self.inner.events.status()
     }

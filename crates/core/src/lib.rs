@@ -46,6 +46,7 @@ pub mod thread_window;
 pub mod token_store;
 pub mod type_read;
 pub mod unread;
+pub mod update;
 pub mod window_bounds;
 
 pub use error::{Error, Result};

@@ -16,6 +16,7 @@ name = "bb_core"
 test-support = ["dep:axum"]
 
 [dependencies]
+semver = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 axum = { version = "0.8", features = ["ws", "multipart"], optional = true }

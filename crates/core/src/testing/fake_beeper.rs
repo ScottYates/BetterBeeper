@@ -54,6 +54,9 @@ enum Next {
 
 #[derive(Default)]
 struct Data {
+    /// Paths that are answered with a fixed body, for anything a test needs
+    /// served that is not part of Beeper.
+    fixed: HashMap<String, Value>,
     token: String,
     base_url: String,
     accounts: Vec<Value>,
@@ -239,6 +242,11 @@ impl FakeBeeper {
         self.shared.data().ws_subscriptions.clone()
     }
 
+    /// Answers GET `path` with `body` from now on, without a token.
+    pub fn serve_json(&self, path: &str, body: Value) {
+        self.shared.data().fixed.insert(path.to_owned(), body);
+    }
+
     /// The chats the newest `subscriptions.set` frame asked for.
     pub fn subscribed(&self) -> Vec<String> {
         self.ws_subscriptions()
@@ -369,6 +377,12 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
         content_type,
         raw: raw.clone(),
     };
+    // The lock is let go before the next statement takes it again.
+    let fixed = shared.data().fixed.get(&path).cloned();
+    if let Some(fixed) = fixed {
+        shared.data().requests.push(recorded);
+        return reply(200, fixed);
+    }
     let next = {
         let mut data = shared.data();
         data.requests.push(recorded);
