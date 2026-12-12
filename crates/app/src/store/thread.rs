@@ -37,6 +37,8 @@ pub struct ThreadStore {
     drawn_from: Option<(u64, u64)>,
     /// Counts openings, so an answer for an earlier chat is dropped.
     opening: u64,
+    /// The open chat's catch-up with Beeper has reported its end.
+    settled: bool,
 }
 
 fn values_of(opened: &Opened) -> Vec<Value> {
@@ -60,6 +62,7 @@ impl ThreadStore {
             items: Vec::new(),
             drawn_from: None,
             opening: 0,
+            settled: false,
         }
     }
 
@@ -142,6 +145,7 @@ impl ThreadStore {
         self.opening += 1;
         let opening = self.opening;
         self.chat_id = Some(chat_id.clone());
+        self.settled = false;
         self.has_more = false;
         self.loading_older = false;
         self.drawn_from = None;
@@ -162,45 +166,51 @@ impl ThreadStore {
             let opened = work.await;
             let proceed = this
                 .update(cx, |this, cx| {
-                    if this.opening != opening {
-                        return false;
-                    }
-                    match opened {
-                        Some(Ok(opened)) => {
-                            let waiting =
-                                opened.messages.is_empty() && (opened.syncing || opened.queued);
-                            this.take_page(&chat_id, &opened, false, cx);
-                            // Nothing is stored yet and Beeper is being asked:
-                            // keep saying so until the catch-up reports.
-                            if waiting && this.items.is_empty() {
-                                this.status = ThreadStatus::Loading;
-                            }
-                            true
-                        }
-                        _ => {
-                            if this.items.is_empty() {
-                                this.status = ThreadStatus::Failed;
-                            }
-                            cx.notify();
-                            false
-                        }
-                    }
+                    this.opening == opening
+                        && this.apply_opened(&chat_id, opened.and_then(Result::ok), cx)
                 })
                 .unwrap_or(false);
             if !proceed {
                 return;
             }
             this.update(cx, |this, cx| {
-                this.session.update(cx, |session, cx| {
-                    session.mark_active_read(cx);
-                    // The list's summary of a chat does not carry everything
-                    // the header shows.
-                    session.refresh_chat_summary(&chat_id, None, cx);
-                });
+                this.session
+                    .update(cx, |session, cx| session.after_open(cx));
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Takes the answer to opening a chat. Returns whether the chat opened.
+    fn apply_opened(
+        &mut self,
+        chat_id: &str,
+        opened: Option<Opened>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(opened) = opened else {
+            if self.items.is_empty() {
+                self.status = ThreadStatus::Failed;
+            }
+            cx.notify();
+            return false;
+        };
+        let waiting = opened.messages.is_empty() && (opened.syncing || opened.queued);
+        let before = self.status;
+        self.take_page(chat_id, &opened, false, cx);
+        if waiting && self.items.is_empty() {
+            self.status = match (self.settled, before) {
+                // Nothing is stored yet and Beeper is being asked: keep
+                // saying so until the catch-up reports.
+                (false, _) => ThreadStatus::Loading,
+                // The catch-up reported before this answer was applied, so
+                // no report is coming. What it found stands.
+                (true, ThreadStatus::Failed) => ThreadStatus::Failed,
+                (true, _) => ThreadStatus::Ready,
+            };
+        }
+        true
     }
 
     /// Takes a page of stored history into the state.
@@ -289,6 +299,9 @@ impl ThreadStore {
     pub fn on_sync(&mut self, job: &Job, cx: &mut Context<Self>) {
         if self.chat_id.as_deref() != Some(job.chat_id.as_str()) {
             return;
+        }
+        if matches!(job.state, JobState::Done | JobState::Failed) {
+            self.settled = true;
         }
         match job.state {
             JobState::Done => {
@@ -469,6 +482,29 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn the_chat_is_read_again_only_after_beeper_was_told_it_was_read(cx: &mut TestAppContext) {
+        // Asked the other way round, Beeper can answer with the old unread
+        // count after the app has already cleared it.
+        let (f, session, thread) = opened_app(cx);
+        f.fake.clear_requests();
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until_true(cx, "the chat read again", || {
+            !f.fake.requests_to("/v1/chats/c1").is_empty()
+        });
+        let paths: Vec<String> = f
+            .fake
+            .requests()
+            .into_iter()
+            .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|line| line == "POST /v1/chats/c1/read" || line == "GET /v1/chats/c1")
+            .collect();
+        assert_eq!(paths, ["POST /v1/chats/c1/read", "GET /v1/chats/c1"]);
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|c| c.unread() == 0)
+        });
+    }
+
+    #[gpui::test]
     fn older_messages_are_added_above_without_losing_the_loaded_ones(cx: &mut TestAppContext) {
         let (f, _session, thread) = opened_app(cx);
         thread.update(cx, |t, cx| t.open("c1", cx));
@@ -539,6 +575,56 @@ pub(crate) mod tests {
             matches!(t.status(), ThreadStatus::Failed | ThreadStatus::Ready)
         });
         assert!(thread.read_with(cx, |t, _| t.items().is_empty()));
+    }
+
+    fn job(chat_id: &str, state: JobState) -> Job {
+        Job {
+            chat_id: chat_id.to_owned(),
+            state,
+            kind: bb_core::history::JobKind::Sync,
+            pages: 0,
+            fetched: 0,
+            walked: false,
+            complete: false,
+            stalled: false,
+            tombstoned: 0,
+            error: None,
+            started_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[gpui::test]
+    fn a_catch_up_that_ends_before_the_chat_has_opened_is_not_waited_for_again(
+        cx: &mut TestAppContext,
+    ) {
+        // The catch-up runs on other threads and can report before the
+        // answer to opening the chat has been applied.
+        let (_f, _session, thread) = opened_app(cx);
+        let queued = Opened {
+            queued: true,
+            ..Opened::default()
+        };
+        thread.update(cx, |t, cx| {
+            t.open("nowhere", cx);
+            assert_eq!(t.status(), ThreadStatus::Loading);
+            t.on_sync(&job("nowhere", JobState::Failed), cx);
+            assert_eq!(t.status(), ThreadStatus::Failed);
+            assert!(t.apply_opened("nowhere", Some(queued.clone()), cx));
+            assert_eq!(
+                t.status(),
+                ThreadStatus::Failed,
+                "went back to waiting for a catch-up that is over"
+            );
+        });
+        // The usual order still waits.
+        thread.update(cx, |t, cx| {
+            t.open("elsewhere", cx);
+            assert!(t.apply_opened("elsewhere", Some(queued), cx));
+            assert_eq!(t.status(), ThreadStatus::Loading);
+            t.on_sync(&job("elsewhere", JobState::Failed), cx);
+            assert_eq!(t.status(), ThreadStatus::Failed);
+        });
     }
 
     #[gpui::test]

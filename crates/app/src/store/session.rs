@@ -10,7 +10,7 @@ use bb_core::events::EventStatus;
 use bb_core::focus_read::{FocusRead, should_mark_on_return};
 use bb_core::model::Account;
 use bb_core::model::Message;
-use bb_core::service::Discovery;
+use bb_core::service::{Bootstrap, Discovery};
 use bb_core::settings::Settings;
 use bb_core::state::State;
 use bb_core::unread::chat_is_unread;
@@ -223,6 +223,17 @@ impl Session {
     /// Tells Beeper the open chat has been read, when the rules allow it:
     /// the window is in front, the chat is unread, and the setting is on.
     pub fn mark_active_read(&mut self, cx: &mut Context<Self>) {
+        self.mark_active_read_then(false, cx);
+    }
+
+    /// What follows opening a chat: Beeper is told it was read, and then the
+    /// chat is read again for what the list's summary does not carry. In
+    /// that order, so the answer cannot bring back the old unread count.
+    pub fn after_open(&mut self, cx: &mut Context<Self>) {
+        self.mark_active_read_then(true, cx);
+    }
+
+    fn mark_active_read_then(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(chat_id) = self.active_chat.clone() else {
             return;
         };
@@ -235,6 +246,9 @@ impl Session {
             mark_read_enabled: self.settings.mark_read_on_open,
         });
         if !should || !self.marks_in_flight.insert(chat_id.clone()) {
+            if refresh {
+                self.refresh_chat_summary(&chat_id, None, cx);
+            }
             return;
         }
         let work = self.backend.run({
@@ -249,6 +263,9 @@ impl Session {
                     this.state
                         .upsert_chat(&serde_json::json!({"id": chat_id, "unreadCount": 0}));
                     cx.notify();
+                }
+                if refresh {
+                    this.refresh_chat_summary(&chat_id, None, cx);
                 }
             })
             .ok();
@@ -338,26 +355,32 @@ impl Session {
         let work = self.backend.run(|s| async move { s.app_bootstrap().await });
         cx.spawn(async move |this, cx| {
             let bootstrap = work.await;
-            this.update(cx, |this, cx| {
-                let Some(bootstrap) = bootstrap else {
-                    this.phase = Phase::Connect;
-                    this.pill = pill_for(None);
-                    cx.notify();
-                    return;
-                };
-                this.apply_settings(bootstrap.settings);
-                this.pill = pill_for(Some(&bootstrap.discovery));
-                this.live_status = bootstrap.events_status;
-                if bootstrap.authenticated {
-                    this.enter_app(cx);
-                } else {
-                    this.phase = Phase::Connect;
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.apply_bootstrap(bootstrap, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// Takes the answer to the start-up read.
+    fn apply_bootstrap(&mut self, bootstrap: Option<Bootstrap>, cx: &mut Context<Self>) {
+        let Some(bootstrap) = bootstrap else {
+            self.phase = Phase::Connect;
+            self.pill = pill_for(None);
+            cx.notify();
+            return;
+        };
+        self.apply_settings(bootstrap.settings);
+        self.pill = pill_for(Some(&bootstrap.discovery));
+        // The status in the answer was read a moment ago on another thread
+        // and may already be out of date. The service's own word is current,
+        // and anything newer still arrives as an event.
+        self.live_status = self.backend.service().events_status();
+        if bootstrap.authenticated {
+            self.enter_app(cx);
+        } else {
+            self.phase = Phase::Connect;
+        }
+        cx.notify();
     }
 
     fn apply_settings(&mut self, settings: Settings) {
@@ -825,6 +848,25 @@ mod tests {
                 .is_some_and(|id| id == "chat-149")
         });
         assert_eq!(f.fake.subscribed().len(), 51);
+    }
+
+    #[gpui::test]
+    fn the_start_up_answer_does_not_put_back_an_older_live_status(cx: &mut TestAppContext) {
+        // The answer is read on another thread. By the time it is applied,
+        // the live stream may have moved on and said so.
+        let f = Fixture::signed_in(cx);
+        let service = f.backend.service().clone();
+        until_true(cx, "the live stream ready", || {
+            service.events_status() == EventStatus::Ready
+        });
+        let mut stale = f.block_on(service.app_bootstrap());
+        stale.events_status = EventStatus::Connecting;
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| {
+            s.set_live_status(EventStatus::Ready, cx);
+            s.apply_bootstrap(Some(stale), cx);
+            assert_eq!(s.live_status(), EventStatus::Ready);
+        });
     }
 
     #[gpui::test]
