@@ -16,6 +16,7 @@ pub mod config;
 pub mod contact_refresh;
 pub mod entities;
 pub mod error;
+pub mod events;
 pub mod focus_read;
 pub mod history;
 pub mod inbox_chats;
