@@ -49,7 +49,7 @@ The workflow then:
    not a pre-release version.
 2. Runs the lints and the tests on Windows.
 3. Builds the `better-beeper-app` package in release mode.
-4. Zips the exe files and writes a `.sha256` file beside the zip.
+4. Zips the exe as `Better Beeper Rust.exe` and writes a `.sha256` file beside the zip.
 5. Publishes a GitHub pre-release named `Better Beeper Rust <version>` with
    both files attached.
 
@@ -58,9 +58,6 @@ keeps the zip with the run. It publishes nothing.
 
 ## Current limits
 
-- There is no `better-beeper-app` package yet. Until stage 2 adds it, the
-  release workflow runs the lints and tests and then stops with an error
-  that says there is nothing to publish.
 - The asset is a portable zip. The installer
   (`Better Beeper Rust-<version>-x64-setup.exe`) comes with stage 8.
 - Rust pre-releases are not pruned. Delete old ones by hand on the Releases

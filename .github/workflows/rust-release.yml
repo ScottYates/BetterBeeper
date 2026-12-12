@@ -94,9 +94,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/app
-          cp target/release/*.exe dist/app/
+          cp target/release/better-beeper-rust.exe "dist/app/$PRODUCT.exe"
           asset="$PRODUCT-$VERSION-x64-portable.zip"
-          (cd dist/app && 7z a -tzip "../$asset" ./*.exe)
+          (cd dist/app && 7z a -tzip "../$asset" "./$PRODUCT.exe")
           (cd dist && sha256sum "$asset" > "$asset.sha256")
           ls -l dist
           echo "asset=$asset" >> "$GITHUB_OUTPUT"

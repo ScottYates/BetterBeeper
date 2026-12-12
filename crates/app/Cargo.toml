@@ -1,0 +1,30 @@
+[package]
+name = "better-beeper-app"
+description = "Better Beeper Rust: the GPUI application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "better_beeper_app"
+
+[[bin]]
+name = "better-beeper-rust"
+path = "src/main.rs"
+
+[dependencies]
+better-beeper-core = { path = "../core" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "1bc793c775fe7be41c5c796076630fc7ee3aae85" }
+chrono = "0.4"
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+better-beeper-core = { path = "../core", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
+tempfile = "3"
