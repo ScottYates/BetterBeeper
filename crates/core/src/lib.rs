@@ -10,6 +10,7 @@ pub mod chat_filter;
 pub mod chat_list_refresh;
 pub mod chat_preview;
 pub mod chat_titles;
+pub mod client;
 pub mod composer_edit_rules;
 pub mod config;
 pub mod contact_refresh;
@@ -31,6 +32,8 @@ pub mod send_status;
 pub mod settings;
 pub mod share;
 pub mod share_queue;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod thread_window;
 pub mod type_read;
 pub mod unread;

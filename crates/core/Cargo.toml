@@ -12,19 +12,23 @@ repository.workspace = true
 name = "bb_core"
 
 [features]
-test-support = []
+# The in-process fake Beeper server, for tests in this crate and in the app.
+test-support = ["dep:axum"]
 
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+axum = { version = "0.8", features = ["ws", "multipart"], optional = true }
 futures = "0.3"
 percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "net"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
 tempfile = "3"
