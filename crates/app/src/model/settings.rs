@@ -197,11 +197,13 @@ mod tests {
 
     #[test]
     fn the_draft_starts_from_the_saved_settings_and_saves_the_same_ten_keys() {
-        let mut settings = Settings::default();
-        settings.theme = "light".into();
-        settings.text_scale = 1.15;
-        settings.notify_preview = "sender".into();
-        settings.auto_updates = false;
+        let settings = Settings {
+            theme: "light".into(),
+            text_scale: 1.15,
+            notify_preview: "sender".into(),
+            auto_updates: false,
+            ..Settings::default()
+        };
         let draft = Draft::from_settings(&settings);
         assert_eq!((draft.theme.as_str(), draft.text_scale), ("light", 1.15));
         let patch = draft.patch();
@@ -231,10 +233,12 @@ mod tests {
 
     #[test]
     fn values_the_dialog_does_not_offer_fall_back_to_the_defaults() {
-        let mut settings = Settings::default();
-        settings.theme = "solarized".into();
-        settings.notify_preview = "everything".into();
-        settings.text_scale = f64::NAN;
+        let settings = Settings {
+            theme: "solarized".into(),
+            notify_preview: "everything".into(),
+            text_scale: f64::NAN,
+            ..Settings::default()
+        };
         let draft = Draft::from_settings(&settings);
         assert_eq!(draft.theme, "system");
         assert_eq!(draft.notify_preview, "full");
@@ -254,7 +258,6 @@ mod tests {
             queued,
             media_bytes: 2048,
             media_count,
-            ..HistoryStatus::default()
         };
         assert_eq!(
             history_rows(&status(1, 1, 0, 0, 0)),

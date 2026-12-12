@@ -122,7 +122,8 @@ impl Fixture {
         });
         Fixture {
             fake,
-            backend: Backend::from_service(service).with_update_url(format!("{}/no-releases", fake_url)),
+            backend: Backend::from_service(service)
+                .with_update_url(format!("{}/no-releases", fake_url)),
             events: Some(events),
             root,
             runtime: Some(runtime),

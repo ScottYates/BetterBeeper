@@ -118,6 +118,10 @@ pub struct Session {
     /// The sidebar width the user asked for.
     sidebar_width: f32,
     width_change: u64,
+    /// A settings change is being written.
+    saving: bool,
+    /// Settings changes made while another was being written.
+    waiting_save: Option<serde_json::Map<String, Value>>,
     update: UpdateState,
     /// Where the list of releases is read from.
     update_url: String,
@@ -183,6 +187,8 @@ impl Session {
         Session {
             sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
             width_change: 0,
+            saving: false,
+            waiting_save: None,
             update: UpdateState::Idle,
             update_url: backend.update_url().to_owned(),
             update_timer: false,
@@ -406,18 +412,37 @@ impl Session {
     }
 
     /// Saves a change to the settings and takes the saved settings into use.
+    ///
+    /// Saves are written one at a time, in the order they were asked for. A
+    /// change made while another is being written waits and is merged with
+    /// any others waiting. Written side by side, the last one asked for is
+    /// not always the last one written.
     pub fn save_settings(&mut self, patch: serde_json::Map<String, Value>, cx: &mut Context<Self>) {
+        match &mut self.waiting_save {
+            Some(waiting) => waiting.extend(patch),
+            None if self.saving => self.waiting_save = Some(patch),
+            None => self.write_settings(patch, cx),
+        }
+    }
+
+    fn write_settings(&mut self, patch: serde_json::Map<String, Value>, cx: &mut Context<Self>) {
+        self.saving = true;
         let work = self
             .backend
             .run(move |service| async move { service.settings_set(patch) });
         cx.spawn(async move |this, cx| {
-            if let Some(Ok(settings)) = work.await {
-                this.update(cx, |this, cx| {
+            let saved = work.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                if let Some(next) = this.waiting_save.take() {
+                    // What was just saved is already out of date here.
+                    this.write_settings(next, cx);
+                } else if let Some(Ok(settings)) = saved {
                     this.apply_settings(settings);
                     cx.notify();
-                })
-                .ok();
-            }
+                }
+            })
+            .ok();
         })
         .detach();
     }
