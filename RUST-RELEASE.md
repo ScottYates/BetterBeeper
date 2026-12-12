@@ -56,6 +56,16 @@ The workflow then:
 Starting the workflow by hand from the Actions tab does steps 1 to 4 and
 keeps the zip with the run. It publishes nothing.
 
+## What the current build does
+
+Stage 2 of the port: sign-in, the chat list, a read-only thread, and live
+updates. `specs/2026-12-11-rust-port-stage-2-checklist.md` lists what to
+check on Windows and what is not built yet.
+
+`cargo run -p better-beeper-app --example demo` runs the window on made-up
+data with no Beeper Desktop. The "Rust screenshots" workflow runs that demo
+on a Windows runner and keeps pictures of the window.
+
 ## Current limits
 
 - The asset is a portable zip. The installer
