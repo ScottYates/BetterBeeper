@@ -875,9 +875,7 @@ impl Service {
                 let src = answer.get("srcURL").and_then(Value::as_str).unwrap_or("");
                 match crate::media::path::local_path_from(src) {
                     Some(path) => found(allowed(path), None, false),
-                    None if crate::media::path::is_remote_url(src) => {
-                        found(None, Some(src.to_owned()), false)
-                    }
+                    None if !src.is_empty() => found(None, Some(src.to_owned()), false),
                     None => found(None, None, false),
                 }
             }
