@@ -198,7 +198,8 @@ impl ThreadStore {
         };
         let waiting = opened.messages.is_empty() && (opened.syncing || opened.queued);
         let before = self.status;
-        self.take_page(chat_id, &opened, false, cx);
+        // After a catch-up has reported, this answer is the older of the two.
+        self.take_page(chat_id, &opened, self.settled, cx);
         if waiting && self.items.is_empty() {
             self.status = match (self.settled, before) {
                 // Nothing is stored yet and Beeper is being asked: keep
@@ -615,6 +616,18 @@ pub(crate) mod tests {
                 t.status(),
                 ThreadStatus::Failed,
                 "went back to waiting for a catch-up that is over"
+            );
+        });
+        // A catch-up that ended first has already brought the newest page.
+        // The older answer must not take away what that page said.
+        thread.update(cx, |t, cx| {
+            t.open("c1", cx);
+            t.on_sync(&job("c1", JobState::Done), cx);
+            t.has_more = true;
+            assert!(t.apply_opened("c1", Some(Opened::default()), cx));
+            assert!(
+                t.has_more(),
+                "an older, empty answer said there is no more history"
             );
         });
         // The usual order still waits.
