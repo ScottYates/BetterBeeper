@@ -179,6 +179,9 @@ function pruneReleases(keep, dryRun) {
     return 0;
   }
 
+  // Only the Electron app's releases (v1.2.3) are pruned. The Rust version's
+  // pre-releases (rust-v...) are neither counted nor deleted here.
+  list = list.filter((r) => /^v\d/.test(r.tagName));
   list.sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1));
   const keepTags = list.slice(0, keep).map((r) => r.tagName);
   const dropTags = list.slice(keep).map((r) => r.tagName);

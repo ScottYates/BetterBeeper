@@ -85,7 +85,9 @@ function lastTag() {
     console.error('warning: could not fetch tags from origin, using what is local');
   }
   try {
-    return git(['describe', '--tags', '--abbrev=0']);
+    // Only the Electron app's own tags (v1.2.3). The Rust version is tagged
+    // rust-v<version> on the same branch and has its own release workflow.
+    return git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*']);
   } catch {
     return null;
   }

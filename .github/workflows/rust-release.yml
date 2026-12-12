@@ -1,0 +1,133 @@
+# Publishes a build of the Rust version (Better Beeper Rust) as a GitHub
+# pre-release. It runs when a tag named rust-v<version> is pushed.
+#
+# The Electron app has its own tags (v<version>) and its own release script.
+# A Rust release is always a pre-release and never "latest", so the Electron
+# updater, which reads releases/latest, is never offered one.
+name: Rust release
+
+on:
+  push:
+    tags:
+      - "rust-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and package without publishing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The package that builds the application window.
+  APP_PACKAGE: better-beeper-app
+  PRODUCT: Better Beeper Rust
+
+jobs:
+  release:
+    name: Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '[.packages[] | select(.source == null) | .version] | first')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Cargo.toml version: $version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "rust-v$version" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version. The tag must be rust-v$version."
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+          case "$version" in
+            *-*) ;;
+            *)
+              echo "::error::$version is not a pre-release version. Side-by-side builds are 2.0.0-rc.N."
+              exit 1
+              ;;
+          esac
+
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Find the application
+        run: |
+          found=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r --arg name "$APP_PACKAGE" '[.packages[] | select(.name == $name)] | length')
+          if [ "$found" != "1" ]; then
+            echo "::error::There is no $APP_PACKAGE package yet, so there is nothing to publish. The lints and tests above did run."
+            exit 1
+          fi
+
+      - name: Build
+        run: cargo build --release --locked -p "$APP_PACKAGE"
+
+      - name: Package
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist/app
+          cp target/release/*.exe dist/app/
+          asset="$PRODUCT-$VERSION-x64-portable.zip"
+          (cd dist/app && 7z a -tzip "../$asset" ./*.exe)
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
+          ls -l dist
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the package with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: better-beeper-rust-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+      - name: Publish the pre-release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSET: ${{ steps.package.outputs.asset }}
+        run: |
+          {
+            echo "A build of the Rust version. It installs nothing and runs beside the Electron app."
+            echo "It keeps its own data in the \"$PRODUCT\" folder."
+            echo
+            echo "Unzip it and run the exe. The .sha256 file is the checksum of the zip."
+          } > dist/notes.md
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --prerelease \
+            --latest=false \
+            --title "$PRODUCT $VERSION" \
+            --notes-file dist/notes.md \
+            "dist/$ASSET" "dist/$ASSET.sha256"

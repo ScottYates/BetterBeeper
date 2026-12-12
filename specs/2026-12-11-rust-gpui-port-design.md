@@ -289,6 +289,17 @@ Each stage ends with something that runs.
 - The DevTools-based dev helpers are dropped.
 - Linux and macOS keep building but are not release targets, as today.
 
+## Approved changes to this design
+
+Scott approved these on 2026-12-11, after stage 1:
+
+- Off Windows the sign-in token is kept in an owner-only file, not in the OS
+  keyring. Windows uses DPAPI.
+- Message HTML is read by a small reader written for the app, not html5ever.
+- Receipt times are formatted en-US and people sort by lowercased name.
+- The work is on `main`. Rust releases are tagged `rust-v<version>` and built
+  by GitHub Actions. See `RUST-RELEASE.md`.
+
 ## Risks
 
 - GPUI 0.3.0 is two days old. An API gap may need a workaround or an

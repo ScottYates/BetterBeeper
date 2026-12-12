@@ -79,7 +79,8 @@ function githubReleases() {
       'release', 'list', '--repo', 'ScottYates/BetterBeeper',
       '--limit', '200', '--json', 'tagName,publishedAt',
     ], { windowsHide: true, cwd: ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-    const list = JSON.parse(out);
+    // The Rust version's pre-releases (rust-v...) are not counted here.
+    const list = JSON.parse(out).filter((r) => /^v\d/.test(r.tagName));
     list.sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1));
     return list;
   } catch {
@@ -165,7 +166,9 @@ function main() {
   // a released repo as unreleased forever.
   tryGit(['fetch', '--tags', '--quiet', 'origin']);
 
-  const tag = tryGit(['describe', '--tags', '--abbrev=0']);
+  // Only the Electron app's own tags (v1.2.3). The Rust version is tagged
+  // rust-v<version> on the same branch and has its own release workflow.
+  const tag = tryGit(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*']);
   if (!tag) {
     problems.push('no tag exists at all, so nothing has ever been released');
   } else {
