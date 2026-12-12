@@ -25,6 +25,8 @@ pub mod read_receipts;
 pub mod search_nav;
 pub mod send_status;
 pub mod settings;
+pub mod share;
+pub mod share_queue;
 pub mod thread_window;
 pub mod type_read;
 pub mod unread;
