@@ -54,7 +54,12 @@ The workflow then:
    both files attached.
 
 Starting the workflow by hand from the Actions tab does steps 1 to 4 and
-keeps the zip with the run. It publishes nothing.
+keeps the zip with the run. It publishes nothing unless "Publish" is ticked.
+
+With "Publish" ticked, and only when started from `main`, the workflow also
+creates the tag `rust-v<version>` on the commit it built and publishes the
+pre-release. No tag has to be pushed. It stops if that tag already exists,
+so the version in `Cargo.toml` has to be raised for each release.
 
 ## What the current build does
 

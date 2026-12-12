@@ -12,10 +12,10 @@ on:
       - "rust-v*"
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: "Build and package without publishing"
+      publish:
+        description: "Publish: create the tag rust-v<version> on this commit and the pre-release (main only)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -48,19 +48,39 @@ jobs:
 
       - name: Read the version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_INPUT: ${{ inputs.publish }}
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked \
             | jq -r '[.packages[] | select(.source == null) | .version] | first')
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Cargo.toml version: $version"
+          tag="rust-v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            if [ "$GITHUB_REF_NAME" != "rust-v$version" ]; then
-              echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version. The tag must be rust-v$version."
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version. The tag must be $tag."
               exit 1
             fi
             echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "create_tag=false" >> "$GITHUB_OUTPUT"
+          elif [ "$PUBLISH_INPUT" = "true" ]; then
+            # Started by hand with "publish": the tag does not exist yet and
+            # is created with the release, on the commit that was built.
+            if [ "$GITHUB_REF_NAME" != "main" ]; then
+              echo "::error::Publishing by hand is only allowed from main, not $GITHUB_REF_NAME."
+              exit 1
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+              echo "::error::The tag $tag already exists. Raise the version in Cargo.toml first."
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "create_tag=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "create_tag=false" >> "$GITHUB_OUTPUT"
           fi
           case "$version" in
             *-*) ;;
@@ -115,6 +135,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          CREATE_TAG: ${{ steps.version.outputs.create_tag }}
           ASSET: ${{ steps.package.outputs.asset }}
         run: |
           {
@@ -123,9 +145,15 @@ jobs:
             echo
             echo "Unzip it and run the exe. The .sha256 file is the checksum of the zip."
           } > dist/notes.md
-          gh release create "$GITHUB_REF_NAME" \
+          if [ "$CREATE_TAG" = "true" ]; then
+            # Creates the tag on the commit this run built.
+            where=(--target "$GITHUB_SHA")
+          else
+            where=(--verify-tag)
+          fi
+          gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
+            "${where[@]}" \
             --prerelease \
             --latest=false \
             --title "$PRODUCT $VERSION" \
