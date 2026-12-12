@@ -90,9 +90,71 @@ pub struct Tokens {
     pub bubble_out_text: Rgba,
     pub radius: f32,
     pub radius_lg: f32,
+    /// The text size setting: 1.0 is the default size.
+    pub scale: f32,
+}
+
+/// The text sizes the settings offer, as the Electron app lists them.
+pub const TEXT_SCALES: [(f32, &str); 5] = [
+    (0.9, "Small (90%)"),
+    (1.0, "Default (100%)"),
+    (1.15, "Large (115%)"),
+    (1.3, "Larger (130%)"),
+    (1.5, "Largest (150%)"),
+];
+
+/// The smallest and largest text size the window is drawn at, whatever the
+/// settings file says.
+pub const SCALE_LIMITS: (f32, f32) = (0.5, 3.0);
+
+/// The `textScale` setting as a factor. Anything that is not a positive
+/// number is the default size.
+pub fn text_scale_from_setting(value: f64) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        (value as f32).clamp(SCALE_LIMITS.0, SCALE_LIMITS.1)
+    } else {
+        1.0
+    }
+}
+
+/// The label of a text size: one of the offered sizes, or `Custom (N%)`.
+pub fn text_scale_label(scale: f32) -> String {
+    TEXT_SCALES
+        .iter()
+        .find(|(value, _)| (value - scale).abs() < 0.001)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_else(|| format!("Custom ({}%)", (scale * 100.0).round()))
+}
+
+/// The next offered size above or below `scale`, for zooming in and out.
+pub fn text_scale_step(scale: f32, up: bool) -> f32 {
+    let sizes = TEXT_SCALES.map(|(value, _)| value);
+    let next = if up {
+        sizes.iter().copied().find(|value| *value > scale + 0.001)
+    } else {
+        sizes
+            .iter()
+            .rev()
+            .copied()
+            .find(|value| *value < scale - 0.001)
+    };
+    next.unwrap_or(scale)
 }
 
 impl Tokens {
+    /// The colours for an appearance, at a text size.
+    pub fn new(appearance: Appearance, scale: f32) -> Tokens {
+        Tokens {
+            scale,
+            ..Tokens::for_appearance(appearance)
+        }
+    }
+
+    /// A length that grows with the text size.
+    pub fn scaled(&self, px: f32) -> f32 {
+        px * self.scale
+    }
+
     pub fn for_appearance(appearance: Appearance) -> Tokens {
         let dark = Tokens {
             appearance: Appearance::Dark,
@@ -117,6 +179,7 @@ impl Tokens {
             bubble_out_text: Rgba::rgb(0xffffff),
             radius: 10.0,
             radius_lg: 16.0,
+            scale: 1.0,
         };
         match appearance {
             Appearance::Dark => dark,
@@ -200,6 +263,29 @@ mod tests {
         assert_eq!(l.bubble_out.hex(), "#d9e5ff");
         assert_eq!((l.danger, l.success, l.warn), (d.danger, d.success, d.warn));
         assert_eq!(l.danger_soft, d.danger_soft);
+    }
+
+    #[test]
+    fn text_sizes_are_read_labelled_and_stepped() {
+        assert_eq!(text_scale_from_setting(1.15), 1.15);
+        assert_eq!(text_scale_from_setting(0.0), 1.0);
+        assert_eq!(text_scale_from_setting(-2.0), 1.0);
+        assert_eq!(text_scale_from_setting(f64::NAN), 1.0);
+        assert_eq!(text_scale_from_setting(40.0), 3.0);
+        assert_eq!(text_scale_from_setting(0.01), 0.5);
+        assert_eq!(text_scale_label(1.0), "Default (100%)");
+        assert_eq!(text_scale_label(1.5), "Largest (150%)");
+        assert_eq!(text_scale_label(1.2), "Custom (120%)");
+        assert_eq!(text_scale_step(1.0, true), 1.15);
+        assert_eq!(text_scale_step(1.0, false), 0.9);
+        assert_eq!(text_scale_step(1.5, true), 1.5);
+        assert_eq!(text_scale_step(0.9, false), 0.9);
+        assert_eq!(text_scale_step(1.2, true), 1.3);
+        assert_eq!(text_scale_step(1.2, false), 1.15);
+        let big = Tokens::new(Appearance::Dark, 1.5);
+        assert_eq!(big.scaled(14.0), 21.0);
+        assert_eq!(big.bg, Tokens::for_appearance(Appearance::Dark).bg);
+        assert_eq!(Tokens::for_appearance(Appearance::Light).scale, 1.0);
     }
 
     #[test]

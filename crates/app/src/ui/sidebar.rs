@@ -109,7 +109,7 @@ impl Sidebar {
                     .bg(color(t.bg_elev_2))
                     .border_1()
                     .border_color(color(t.bg_elev))
-                    .text_size(px(8.5))
+                    .text_size(px(t.scaled(8.5)))
                     .font_weight(FontWeight::BOLD)
                     .text_color(color(t.text_dim))
                     .flex()
@@ -127,7 +127,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.5))
+                    .text_size(px(t.scaled(13.5)))
                     .font_weight(if row.is_unread {
                         FontWeight::BOLD
                     } else {
@@ -138,7 +138,7 @@ impl Sidebar {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(px(t.scaled(11.)))
                     .when_unread(row.is_unread, color(t.accent), color(t.text_faint))
                     .child(row.time.clone()),
             );
@@ -150,7 +150,7 @@ impl Sidebar {
             .children((!row.flags.is_empty()).then(|| {
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(px(t.scaled(11.)))
                     .child(row.flags.join(" "))
             }))
             .child(
@@ -158,7 +158,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(t.scaled(12.5)))
                     .text_color(color(if row.is_unread { t.text } else { t.text_dim }))
                     .child(row.preview.clone()),
             )
@@ -171,7 +171,7 @@ impl Sidebar {
                     .rounded(px(9.))
                     .bg(color(t.accent))
                     .text_color(gpui::white())
-                    .text_size(px(11.))
+                    .text_size(px(t.scaled(11.)))
                     .font_weight(FontWeight::BOLD)
                     .flex()
                     .items_center()
@@ -181,7 +181,7 @@ impl Sidebar {
 
         div()
             .id(gpui::SharedString::from(format!("chat-{id}")))
-            .h(px(ROW_HEIGHT))
+            .h(px(ROW_HEIGHT * t.scale.max(1.0)))
             .px(px(8.))
             .pb(px(2.))
             .child(
@@ -242,7 +242,7 @@ impl Render for Sidebar {
             .pr(px(12.))
             .child(
                 div()
-                    .text_size(px(20.))
+                    .text_size(px(t.scaled(20.)))
                     .font_weight(FontWeight::BOLD)
                     .child(self.view.label()),
             )
@@ -276,7 +276,7 @@ impl Render for Sidebar {
                         .py(px(4.))
                         .rounded(px(999.))
                         .border_1()
-                        .text_size(px(12.))
+                        .text_size(px(t.scaled(12.)))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .border_color(color(if active { t.accent } else { t.border }))
@@ -291,7 +291,7 @@ impl Render for Sidebar {
                 .flex_1()
                 .p_4()
                 .text_color(color(t.text_dim))
-                .text_size(px(13.))
+                .text_size(px(t.scaled(13.)))
                 .child(note)
                 .into_any_element()
         } else {
@@ -318,7 +318,7 @@ impl Render for Sidebar {
             .py(px(8.))
             .border_t_1()
             .border_color(color(t.border_soft))
-            .text_size(px(11.5))
+            .text_size(px(t.scaled(11.5)))
             .child(
                 div()
                     .flex()

@@ -45,15 +45,8 @@ pub fn run_with(
             })
             .detach();
         }
-        let setting = model::theme::ThemeSetting::from_setting(&session.read(cx).settings().theme);
-        let dark = !matches!(
-            cx.window_appearance(),
-            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
-        );
-        ui::theme::apply(
-            &model::theme::Tokens::for_appearance(setting.resolve(dark)),
-            cx,
-        );
+        let settings = session.read(cx).settings().clone();
+        ui::theme::sync(&settings, true, cx);
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {

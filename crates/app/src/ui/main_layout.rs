@@ -84,7 +84,7 @@ fn empty_thread(cx: &gpui::App) -> impl IntoElement {
                 .rounded(px(16.))
                 .bg(color(t.bg_elev_2))
                 .text_color(color(t.text_faint))
-                .text_size(px(26.))
+                .text_size(px(t.scaled(26.)))
                 .font_weight(FontWeight::BOLD)
                 .flex()
                 .items_center()
@@ -93,7 +93,7 @@ fn empty_thread(cx: &gpui::App) -> impl IntoElement {
         )
         .child(
             div()
-                .text_size(px(17.))
+                .text_size(px(t.scaled(17.)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Select a chat"),
         )

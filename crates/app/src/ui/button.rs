@@ -30,7 +30,7 @@ pub fn button(
         .px(px(14.))
         .py(px(8.))
         .rounded(px(t.radius))
-        .text_size(px(13.5))
+        .text_size(px(t.scaled(13.5)))
         .font_weight(FontWeight::MEDIUM)
         .child(label.to_owned());
     let styled = match kind {

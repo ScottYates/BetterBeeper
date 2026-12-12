@@ -37,7 +37,21 @@ impl Shell {
         let thread_view =
             cx.new(|cx| ThreadView::new(thread, session.clone(), avatars, window, cx));
         main.update(cx, |main, cx| main.set_thread(thread_view.into(), cx));
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        // The theme follows the settings and the system. It is applied here
+        // as well as at start-up because building the window's root sets the
+        // component library's own colours.
+        crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
+        cx.observe(&session, |_, session, cx| {
+            let settings = session.read(cx).settings().clone();
+            crate::ui::theme::sync(&settings, false, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_appearance(window, |this, _, cx| {
+            let settings = this.session.read(cx).settings().clone();
+            crate::ui::theme::sync(&settings, true, cx);
+        })
+        .detach();
         // Coming back to the window marks the open chat read and reads a
         // stale chat list again.
         cx.observe_window_activation(window, |this, window, cx| {
@@ -73,7 +87,11 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let root = div().size_full().bg(color(t.bg)).text_color(color(t.text));
+        let root = div()
+            .size_full()
+            .bg(color(t.bg))
+            .text_color(color(t.text))
+            .text_size(gpui::px(t.scaled(14.0)));
         match self.showing(cx) {
             Showing::Starting => root
                 .flex()

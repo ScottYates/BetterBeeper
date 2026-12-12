@@ -39,8 +39,8 @@ pub fn apply(
     cx: &mut App,
 ) {
     match event {
-        ServiceEvent::Events(Event::Status { status, .. }) => {
-            session.update(cx, |session, cx| session.set_live_status(status, cx));
+        ServiceEvent::Events(Event::Status { status, detail }) => {
+            session.update(cx, |session, cx| session.set_live(status, &detail, cx));
         }
         ServiceEvent::Events(Event::Ready(_)) => {
             // A reconnect may have missed messages. The open chat is read

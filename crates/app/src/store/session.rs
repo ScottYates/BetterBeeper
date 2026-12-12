@@ -77,6 +77,9 @@ pub struct Session {
     busy: Busy,
     active_chat: Option<String>,
     live_status: EventStatus,
+    /// What the live stream last said about itself: why it dropped, or
+    /// when it will try again.
+    live_detail: String,
     window_active: bool,
     /// Counts sign-ins and sign-outs, so an answer that belongs to an
     /// earlier session is dropped.
@@ -156,6 +159,7 @@ impl Session {
             busy: Busy::No,
             active_chat: None,
             live_status: EventStatus::Idle,
+            live_detail: String::new(),
             window_active: true,
             epoch: 0,
             chat_load: 0,
@@ -205,11 +209,46 @@ impl Session {
         self.live_status
     }
 
+    /// The reason behind the live status, when the stream gave one. The
+    /// reason a connection was lost is kept while it is being retried, since
+    /// "retrying in 4s" alone does not say what is wrong.
+    pub fn live_detail(&self) -> &str {
+        &self.live_detail
+    }
+
     pub fn set_live_status(&mut self, status: EventStatus, cx: &mut Context<Self>) {
-        if self.live_status != status {
+        self.set_live(status, "", cx);
+    }
+
+    pub fn set_live(&mut self, status: EventStatus, detail: &str, cx: &mut Context<Self>) {
+        let detail = match status {
+            EventStatus::Ready | EventStatus::Connected | EventStatus::Idle => String::new(),
+            // Between attempts the stream only says when the next one is.
+            EventStatus::Reconnecting | EventStatus::Connecting => self.live_detail.clone(),
+            _ => detail.to_owned(),
+        };
+        if self.live_status != status || self.live_detail != detail {
             self.live_status = status;
+            self.live_detail = detail;
             cx.notify();
         }
+    }
+
+    /// Saves a change to the settings and takes the saved settings into use.
+    pub fn save_settings(&mut self, patch: serde_json::Map<String, Value>, cx: &mut Context<Self>) {
+        let work = self
+            .backend
+            .run(move |service| async move { service.settings_set(patch) });
+        cx.spawn(async move |this, cx| {
+            if let Some(Ok(settings)) = work.await {
+                this.update(cx, |this, cx| {
+                    this.apply_settings(settings);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     pub fn window_active(&self) -> bool {
@@ -905,6 +944,41 @@ mod tests {
             s.apply_bootstrap(Some(stale), cx);
             assert_eq!(s.live_status(), EventStatus::Ready);
         });
+    }
+
+    #[gpui::test]
+    fn the_reason_a_connection_dropped_is_kept_while_it_is_retried(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| {
+            s.set_live(EventStatus::Error, "HTTP error: 403 Forbidden", cx);
+            assert_eq!(s.live_detail(), "HTTP error: 403 Forbidden");
+            s.set_live(EventStatus::Disconnected, "HTTP error: 403 Forbidden", cx);
+            s.set_live(EventStatus::Reconnecting, "Retrying in 4s", cx);
+            assert_eq!(s.live_status(), EventStatus::Reconnecting);
+            assert_eq!(s.live_detail(), "HTTP error: 403 Forbidden");
+            s.set_live(EventStatus::Connecting, "", cx);
+            assert_eq!(s.live_detail(), "HTTP error: 403 Forbidden");
+            s.set_live(EventStatus::Ready, "", cx);
+            assert_eq!(s.live_detail(), "");
+        });
+    }
+
+    #[gpui::test]
+    fn saved_settings_are_taken_into_use(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.settings().text_scale), 1.0);
+        let mut patch = serde_json::Map::new();
+        patch.insert("textScale".into(), Value::from(1.3));
+        patch.insert("theme".into(), Value::from("light"));
+        session.update(cx, |s, cx| s.save_settings(patch, cx));
+        until(cx, &session, |s| s.settings().text_scale == 1.3);
+        assert_eq!(
+            session.read_with(cx, |s, _| s.settings().theme.clone()),
+            "light"
+        );
+        assert_eq!(f.backend.service().settings_get().text_scale, 1.3);
     }
 
     #[gpui::test]

@@ -248,7 +248,7 @@ pub fn element(
         if line.code {
             body = body
                 .font_family("Consolas")
-                .text_size(px(12.5))
+                .text_size(px(tokens.scaled(12.5)))
                 .px(px(6.))
                 .bg(color(tokens.bg_elev_2));
         }

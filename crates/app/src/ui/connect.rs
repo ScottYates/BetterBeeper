@@ -103,7 +103,7 @@ impl Render for ConnectScreen {
                     .bg(color(t.accent))
                     .text_color(gpui::white())
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(22.))
+                    .text_size(px(t.scaled(22.)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -113,7 +113,7 @@ impl Render for ConnectScreen {
                 div()
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .text_size(px(t.scaled(20.)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(PRODUCT),
                     )
@@ -135,7 +135,7 @@ impl Render for ConnectScreen {
             .border_1()
             .border_color(color(t.border))
             .child(div().size(px(8.)).rounded(px(4.)).bg(color(dot)))
-            .child(div().text_size(px(13.)).child(pill.label));
+            .child(div().text_size(px(t.scaled(13.))).child(pill.label));
 
         let idle = busy == Busy::No;
         let mut connect = button(
@@ -170,7 +170,7 @@ impl Render for ConnectScreen {
                 .flex_col()
                 .gap_2()
                 .child(div().font_weight(FontWeight::MEDIUM).child("Access token"))
-                .child(div().text_size(px(13.)).text_color(color(t.text_dim)).child(format!(
+                .child(div().text_size(px(t.scaled(13.))).text_color(color(t.text_dim)).child(format!(
                     "In Beeper: Settings \u{2192} Integrations \u{2192} Approved connections \u{2192} +. \
                      Create a token, then paste it here. {TOKEN_STORAGE}"
                 )))
@@ -182,7 +182,7 @@ impl Render for ConnectScreen {
             .flex()
             .flex_col()
             .gap_1()
-            .text_size(px(13.))
+            .text_size(px(t.scaled(13.)))
             .text_color(color(t.text_dim))
             .child(
                 div()

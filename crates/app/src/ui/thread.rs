@@ -178,7 +178,7 @@ impl ThreadView {
             .px(px(20.))
             .pt(px(18.))
             .pb(px(14.))
-            .text_size(px(11.5))
+            .text_size(px(t.scaled(11.5)))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color(t.text_faint))
             .child(rule())
@@ -253,7 +253,7 @@ impl ThreadView {
                 .border_1()
                 .border_color(color(t.border))
                 .text_color(color(t.text))
-                .text_size(px(12.5))
+                .text_size(px(t.scaled(12.5)))
                 .child(div().flex_none().child(glyph))
                 .child(
                     div()
@@ -265,7 +265,7 @@ impl ThreadView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(px(t.scaled(11.5)))
                         .text_color(color(t.text_dim))
                         .child(attachment.size.clone()),
                 )
@@ -283,7 +283,7 @@ impl ThreadView {
                         .py(px(2.))
                         .rounded(px(999.))
                         .border_1()
-                        .text_size(px(11.5))
+                        .text_size(px(t.scaled(11.5)))
                         .text_color(color(t.text))
                         .bg(color(if chip.mine { t.accent_soft } else { t.bg_hover }))
                         .border_color(color(if chip.mine { t.accent } else { t.border }))
@@ -304,7 +304,7 @@ impl ThreadView {
                 .bg(color(t.bg_hover))
                 .border_1()
                 .border_color(color(t.border))
-                .text_size(px(12.5))
+                .text_size(px(t.scaled(12.5)))
                 .text_color(color(t.text_dim))
                 .child(
                     div()
@@ -329,7 +329,7 @@ impl ThreadView {
                 .rounded(px(18.))
                 .bg(bubble_bg)
                 .text_color(bubble_text)
-                .text_size(px(14.))
+                .text_size(px(t.scaled(14.)))
                 .children(attachments)
                 .child(
                     div()
@@ -341,7 +341,7 @@ impl ThreadView {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(10.5))
+                                .text_size(px(t.scaled(10.5)))
                                 .text_color(time_color)
                                 .child(row.time.clone()),
                         ),
@@ -357,7 +357,7 @@ impl ThreadView {
                 .gap(px(6.))
                 .px(px(4.))
                 .pt(px(3.))
-                .text_size(px(10.5))
+                .text_size(px(t.scaled(10.5)))
                 .text_color(color(t.text_faint))
                 .children(row.meta.iter().map(|bit| {
                     match bit {
@@ -400,7 +400,7 @@ impl ThreadView {
                     .pl(px(12.))
                     .pt(px(6.))
                     .pb(px(2.))
-                    .text_size(px(12.))
+                    .text_size(px(t.scaled(12.)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(t.text_dim))
                     .child(author)
@@ -416,7 +416,7 @@ impl ThreadView {
                     .min_w_0()
                     .max_w_full()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(t.scaled(12.5)))
                     .text_color(color(t.text_dim))
                     .child(reply.text)
             }))
@@ -456,7 +456,7 @@ fn missing_note(cx: &gpui::App) -> gpui::Div {
         .border_1()
         .border_dashed()
         .border_color(color(t.border))
-        .text_size(px(12.))
+        .text_size(px(t.scaled(12.)))
         .child(MISSING_TEXT)
 }
 
@@ -517,7 +517,7 @@ impl Render for ThreadView {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(px(t.scaled(12.)))
                                 .text_color(color(t.text_dim))
                                 .child(subtitle(chat)),
                         ),
@@ -578,7 +578,7 @@ impl Render for ThreadView {
                 div()
                     .flex_none()
                     .py_1()
-                    .text_size(px(11.5))
+                    .text_size(px(t.scaled(11.5)))
                     .text_color(color(t.text_faint))
                     .flex()
                     .justify_center()

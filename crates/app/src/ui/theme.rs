@@ -46,6 +46,27 @@ pub fn apply(tokens: &Tokens, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Works the theme out from the settings and the system's appearance, and
+/// applies it when it differs from the one in use. `force` applies it even
+/// then: the component library sets its own colours again when a window
+/// reports its appearance, and they have to be put back.
+pub fn sync(settings: &bb_core::settings::Settings, force: bool, cx: &mut App) {
+    use crate::model::theme::{ThemeSetting, text_scale_from_setting};
+    let dark = !matches!(
+        cx.window_appearance(),
+        gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+    );
+    let appearance = ThemeSetting::from_setting(&settings.theme).resolve(dark);
+    let wanted = Tokens::new(appearance, text_scale_from_setting(settings.text_scale));
+    if force
+        || cx
+            .try_global::<Current>()
+            .is_none_or(|current| current.0 != wanted)
+    {
+        apply(&wanted, cx);
+    }
+}
+
 /// The colours in use. Dark until `apply` has been called.
 pub fn tokens(cx: &App) -> Tokens {
     cx.try_global::<Current>()
