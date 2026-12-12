@@ -20,7 +20,7 @@ pub const NOTIFY_PREVIEWS: [(&str, &str); 3] = [
 
 pub const HISTORY_HINT: &str = "Every message you open is kept on this computer, so history survives a restart and search reaches further back than Beeper can. Beeper still decides what exists.";
 pub const DELETED_HINT: &str = "Deleting on this device removes a message from this app only; Beeper keeps it. Clearing the list makes those messages visible again.";
-pub const UPDATES_HINT: &str = "Once a day. When one is found it asks before downloading anything.";
+pub const UPDATES_HINT: &str = "Once a day. When a newer build is found, a bar at the top links to its download page. Nothing is downloaded by itself.";
 pub const NOTIFY_PENDING_HINT: &str = "Notifications are not in this build yet. These choices are saved and shared with the Electron app's format.";
 
 /// The choices in the dialog before they are saved.
@@ -91,6 +91,19 @@ impl Draft {
         );
         patch.insert("autoUpdates".into(), Value::from(self.auto_updates));
         patch
+    }
+}
+
+impl Draft {
+    /// The settings Save writes: only what was changed in the dialog
+    /// since it opened as `opened`. A setting changed elsewhere in the
+    /// meantime is left as it is.
+    pub fn patch_since(&self, opened: &Draft) -> Map<String, Value> {
+        let before = opened.patch();
+        self.patch()
+            .into_iter()
+            .filter(|(key, value)| before.get(key) != Some(value))
+            .collect()
     }
 }
 
@@ -309,5 +322,18 @@ mod tests {
             ),
             "Beeper at http://localhost:23373 \u{b7} live updates: reconnecting\u{2026} (HTTP error: 403 Forbidden)"
         );
+    }
+
+    #[test]
+    fn save_writes_only_what_the_dialog_changed() {
+        let opened = Draft::from_settings(&bb_core::settings::Settings::default());
+        assert!(opened.patch_since(&opened).is_empty());
+        let mut draft = opened.clone();
+        draft.theme = "light".into();
+        draft.notify_sound = !draft.notify_sound;
+        let patch = draft.patch_since(&opened);
+        assert_eq!(patch.len(), 2, "{patch:?}");
+        assert_eq!(patch["theme"], "light");
+        assert_eq!(patch["notifySound"], draft.notify_sound);
     }
 }

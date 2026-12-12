@@ -5,8 +5,8 @@ use bb_core::send_status::SendState;
 use bb_core::state::chat_title;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, list, px,
+    IntoElement, ListAlignment, ListState, ParentElement, Render, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, list, px,
 };
 
 use crate::model::format::{hue_for, initials};
@@ -270,12 +270,26 @@ impl ThreadView {
                         .overflow_hidden()
                         .cursor_pointer()
                         .bg(color(t.bg_hover))
-                        .child(
+                        .child({
+                            // A file that cannot be drawn is named instead.
+                            let name = attachment.name.clone();
+                            let dim = color(t.text_dim);
                             gpui::img(path)
                                 .w(px(w))
                                 .h(px(h))
-                                .object_fit(gpui::ObjectFit::Cover),
-                        )
+                                .object_fit(gpui::ObjectFit::Cover)
+                                .with_fallback(move || {
+                                    div()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .p_2()
+                                        .text_color(dim)
+                                        .child(name.clone())
+                                        .into_any_element()
+                                })
+                        })
                         .on_click(open)
                         .into_any_element();
                 }
@@ -609,6 +623,9 @@ impl Render for ThreadView {
             .into_any_element(),
         };
 
+        // What went wrong with the last attachment that was clicked.
+        let problem = self.avatars.read(cx).problem().map(str::to_owned);
+
         div()
             .size_full()
             .flex()
@@ -616,11 +633,6 @@ impl Render for ThreadView {
             .bg(color(t.bg))
             .text_color(color(t.text))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close(cx);
-                }
-            }))
             .children(header)
             .children((has_more && !empty).then(|| {
                 div()
@@ -633,6 +645,28 @@ impl Render for ThreadView {
                     .child(crate::model::thread::EARLIER_TEXT)
             }))
             .child(body)
+            .children(problem.map(|text| {
+                div()
+                    .id("attachment-problem")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(14.))
+                    .py(px(7.))
+                    .bg(color(t.bg_elev))
+                    .border_t_1()
+                    .border_color(color(t.border_soft))
+                    .text_size(px(t.scaled(12.5)))
+                    .text_color(color(t.text_dim))
+                    .cursor_pointer()
+                    .child(div().flex_1().min_w_0().child(text))
+                    .child("\u{2715}")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.avatars
+                            .update(cx, |avatars, cx| avatars.clear_problem(cx));
+                    }))
+            }))
     }
 }
 

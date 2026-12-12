@@ -13,6 +13,10 @@ pub struct MenuBar {
     session: Entity<Session>,
     /// Which menu is open.
     open: Option<usize>,
+    /// The menu a press outside it just closed, and when. The press may
+    /// have been on that menu's own label, whose click must not open it
+    /// again.
+    closed: Option<(usize, std::time::Instant)>,
 }
 
 impl MenuBar {
@@ -20,6 +24,7 @@ impl MenuBar {
         MenuBar {
             session,
             open: None,
+            closed: None,
         }
     }
 
@@ -28,6 +33,12 @@ impl MenuBar {
     }
 
     pub fn toggle(&mut self, menu: usize, cx: &mut Context<Self>) {
+        if let Some((closed, at)) = self.closed.take()
+            && closed == menu
+            && at.elapsed() < std::time::Duration::from_millis(400)
+        {
+            return;
+        }
         self.open = if self.open == Some(menu) {
             None
         } else {
@@ -40,6 +51,12 @@ impl MenuBar {
         if self.open.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// A press landed outside the open menu.
+    pub fn pressed_outside(&mut self, cx: &mut Context<Self>) {
+        self.closed = self.open.map(|menu| (menu, std::time::Instant::now()));
+        self.close(cx);
     }
 
     /// Does a command and closes the menu.
@@ -138,7 +155,9 @@ impl Render for MenuBar {
                             .border_color(color(t.border))
                             .text_color(color(t.text))
                             .occlude()
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+                            .on_mouse_down_out(
+                                cx.listener(|this, _, _, cx| this.pressed_outside(cx)),
+                            )
                             .children(entries),
                     )
                     .with_priority(2)
@@ -187,5 +206,28 @@ mod tests {
             .update(cx, |bar, _, cx| bar.choose(Command::TextLarger, cx))
             .unwrap();
         assert_eq!(session.read_with(cx, |s, _| s.text_scale()), 1.15);
+    }
+
+    #[gpui::test]
+    fn pressing_an_open_menus_label_closes_it_and_does_not_reopen_it(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let window = cx.add_window(move |_, cx| MenuBar::new(session, cx));
+        window
+            .update(cx, |bar, _, cx| {
+                bar.toggle(1, cx);
+                // The press closes it; the click that follows is on its label.
+                bar.pressed_outside(cx);
+                bar.toggle(1, cx);
+                assert_eq!(bar.open(), None);
+                // The next click opens it as usual.
+                bar.toggle(1, cx);
+                assert_eq!(bar.open(), Some(1));
+                // A press outside and then a click on another label opens that one.
+                bar.pressed_outside(cx);
+                bar.toggle(2, cx);
+                assert_eq!(bar.open(), Some(2));
+            })
+            .unwrap();
     }
 }

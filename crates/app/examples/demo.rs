@@ -124,7 +124,7 @@ fn seed(fake: &FakeBeeper, picture: &std::path::Path) {
     family[6]["linkedMessageID"] = json!("f6");
     family[6]["seen"] = json!({"@tom:x": at(8)});
     family[3]["attachments"] = json!([{"id": "a1", "fileName": "list.pdf", "fileSize": 48_213, "mimeType": "application/pdf"}]);
-    family[5]["attachments"] = json!([{"id": "a2", "type": "img", "fileName": "garden.png", "mimeType": "image/png",
+    family[1]["attachments"] = json!([{"id": "a2", "type": "img", "fileName": "garden.png", "mimeType": "image/png",
         "srcURL": picture.to_string_lossy(), "size": {"width": 480, "height": 300}}]);
     family[8]["isDeleted"] = json!(true);
     fake.seed_messages("family", family);

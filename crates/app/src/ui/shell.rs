@@ -1,6 +1,6 @@
 //! The root view of the main window.
 
-use crate::model::menu::command_for_key;
+use crate::model::menu::{Mods, command_for_keystroke};
 use crate::store::session::UpdateState;
 use crate::ui::button::{Kind, button};
 use crate::ui::menu_bar::MenuBar;
@@ -32,6 +32,7 @@ pub struct Shell {
     /// The settings dialog, while it is open.
     settings: Option<Entity<SettingsDialog>>,
     focus: gpui::FocusHandle,
+    thread: Entity<ThreadStore>,
 }
 
 impl Shell {
@@ -45,7 +46,7 @@ impl Shell {
         let avatars = cx.new(|cx| Avatars::new(session.read(cx).backend().clone(), cx));
         let main = cx.new(|cx| MainLayout::new(session.clone(), avatars.clone(), cx));
         let thread_view =
-            cx.new(|cx| ThreadView::new(thread, session.clone(), avatars, window, cx));
+            cx.new(|cx| ThreadView::new(thread.clone(), session.clone(), avatars, window, cx));
         main.update(cx, |main, cx| main.set_thread(thread_view.into(), cx));
         // The theme follows the settings and the system. It is applied here
         // as well as at start-up because building the window's root sets the
@@ -87,6 +88,10 @@ impl Shell {
         let menu = cx.new(|cx| MenuBar::new(session.clone(), cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // When the focused view goes away (a chat closes, the sign-in
+        // box is replaced), the keys come back here.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
+            .detach();
         Shell {
             session,
             connect,
@@ -94,6 +99,7 @@ impl Shell {
             menu,
             settings: None,
             focus,
+            thread,
         }
     }
 
@@ -107,7 +113,7 @@ impl Shell {
 
     /// Does what a key means: a menu command, or Escape closing whatever
     /// is open on top.
-    pub fn key(&mut self, key: &str, ctrl: bool, cx: &mut Context<Self>) -> bool {
+    pub fn key(&mut self, key: &str, mods: Mods, cx: &mut Context<Self>) -> bool {
         if key == "escape" {
             if self.menu.read(cx).open().is_some() {
                 self.menu.update(cx, |menu, cx| menu.close(cx));
@@ -118,9 +124,13 @@ impl Shell {
                     .update(cx, |session, cx| session.close_settings(cx));
                 return true;
             }
+            if self.thread.read(cx).chat_id().is_some() {
+                self.thread.update(cx, |thread, cx| thread.close(cx));
+                return true;
+            }
             return false;
         }
-        match command_for_key(key, ctrl) {
+        match command_for_keystroke(key, mods, cfg!(target_os = "macos")) {
             Some(command) => {
                 crate::ui::menu_bar::run(&self.session, command, cx);
                 true
@@ -201,11 +211,13 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let keys = &event.keystroke;
-                if this.key(
-                    &keys.key,
-                    keys.modifiers.control || keys.modifiers.platform,
-                    cx,
-                ) {
+                let mods = Mods {
+                    control: keys.modifiers.control,
+                    alt: keys.modifiers.alt,
+                    shift: keys.modifiers.shift,
+                    platform: keys.modifiers.platform,
+                };
+                if this.key(&keys.key, mods, cx) {
                     cx.stop_propagation();
                 }
             }));
@@ -295,7 +307,7 @@ mod tests {
         );
         assert!(
             window
-                .update(cx, |shell, _, cx| shell.key(",", true, cx))
+                .update(cx, |shell, _, cx| shell.key(",", CTRL, cx))
                 .unwrap()
         );
         cx.run_until_parked();
@@ -306,7 +318,7 @@ mod tests {
         );
         assert!(
             window
-                .update(cx, |shell, _, cx| shell.key("escape", false, cx))
+                .update(cx, |shell, _, cx| shell.key("escape", Mods::default(), cx))
                 .unwrap()
         );
         cx.run_until_parked();
@@ -318,19 +330,129 @@ mod tests {
         // Nothing is open: Escape is left for the thread to use.
         assert!(
             !window
-                .update(cx, |shell, _, cx| shell.key("escape", false, cx))
+                .update(cx, |shell, _, cx| shell.key("escape", Mods::default(), cx))
                 .unwrap()
         );
         assert!(
             window
-                .update(cx, |shell, _, cx| shell.key("=", true, cx))
+                .update(cx, |shell, _, cx| shell.key("=", CTRL, cx))
                 .unwrap()
         );
         assert_eq!(session.read_with(cx, |s, _| s.text_scale()), 1.15);
         assert!(
             !window
-                .update(cx, |shell, _, cx| shell.key("x", false, cx))
+                .update(cx, |shell, _, cx| shell.key("x", Mods::default(), cx))
                 .unwrap()
         );
+    }
+
+    const CTRL: Mods = Mods {
+        control: true,
+        alt: false,
+        shift: false,
+        platform: false,
+    };
+
+    #[gpui::test]
+    fn escape_closes_one_thing_at_a_time_and_the_chat_last(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let chat = session.read_with(cx, |s, _| s.state().chat_list()[0].id.clone());
+        thread.update(cx, |t, cx| t.open(&chat, cx));
+        window
+            .update(cx, |shell, _, cx| {
+                shell.key(",", CTRL, cx);
+                shell
+                    .menu()
+                    .clone()
+                    .update(cx, |menu, cx| menu.toggle(0, cx));
+            })
+            .unwrap();
+        let escape = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| shell.key("escape", Mods::default(), cx))
+                .unwrap()
+        };
+        assert!(escape(cx));
+        assert!(
+            window
+                .read_with(cx, |shell, cx| shell.menu().read(cx).open().is_none())
+                .unwrap()
+        );
+        assert!(session.read_with(cx, |s, _| s.settings_open()));
+        assert!(escape(cx));
+        assert!(!session.read_with(cx, |s, _| s.settings_open()));
+        assert!(thread.read_with(cx, |t, _| t.chat_id().is_some()));
+        assert!(escape(cx));
+        assert!(thread.read_with(cx, |t, _| t.chat_id().is_none()));
+        assert!(!escape(cx));
+    }
+
+    #[gpui::test]
+    fn alt_gr_and_the_windows_key_are_not_shortcuts(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        let alt_gr = Mods { alt: true, ..CTRL };
+        let win = Mods {
+            platform: true,
+            ..Mods::default()
+        };
+        for mods in [alt_gr, win] {
+            assert!(
+                !window
+                    .update(cx, |shell, _, cx| shell.key(",", mods, cx))
+                    .unwrap()
+            );
+            assert!(
+                !window
+                    .update(cx, |shell, _, cx| shell.key("=", mods, cx))
+                    .unwrap()
+            );
+        }
+        assert!(!session.read_with(cx, |s, _| s.settings_open()));
+        assert_eq!(session.read_with(cx, |s, _| s.text_scale()), 1.0);
+    }
+
+    #[gpui::test]
+    fn a_text_size_changed_by_key_while_settings_is_open_survives_save(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        window
+            .update(cx, |shell, _, cx| shell.key(",", CTRL, cx))
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| shell.key("=", CTRL, cx))
+            .unwrap();
+        until(cx, &session, |s| s.text_scale() == 1.15);
+        cx.run_until_parked();
+        let dialog = window
+            .read_with(cx, |shell, _| shell.settings_dialog().cloned())
+            .unwrap()
+            .unwrap();
+        // The dialog shows the size as it is now.
+        assert_eq!(dialog.read_with(cx, |d, _| d.draft().text_scale), 1.15);
+        dialog.update(cx, |d, cx| {
+            d.draft_mut(cx).theme = "light".into();
+            d.save(cx);
+        });
+        let service = f.backend.service().clone();
+        crate::store::testing::until_true(cx, "the theme saved", || {
+            service.settings_get().theme == "light"
+        });
+        cx.run_until_parked();
+        assert_eq!(service.settings_get().text_scale, 1.15);
+        assert_eq!(session.read_with(cx, |s, _| s.text_scale()), 1.15);
     }
 }

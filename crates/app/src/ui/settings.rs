@@ -19,6 +19,9 @@ use crate::ui::theme::{color, tokens};
 pub struct SettingsDialog {
     session: Entity<Session>,
     draft: Draft,
+    /// The choices as they were when the dialog opened. Save writes
+    /// only what differs from them.
+    opened: Draft,
     /// The history figures, once they have been measured.
     history: Option<Option<HistoryStatus>>,
     /// What clearing the deleted list said.
@@ -28,7 +31,20 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let draft = Draft::from_settings(session.read(cx).settings());
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&session, |this, session, cx| {
+            // The text size can change under the open dialog (Ctrl with
+            // plus or minus). The dialog follows unless a size was
+            // picked in it.
+            let now = session.read(cx).text_scale();
+            if now != this.opened.text_scale {
+                if this.draft.text_scale == this.opened.text_scale {
+                    this.draft.text_scale = now;
+                }
+                this.opened.text_scale = now;
+            }
+            cx.notify();
+        })
+        .detach();
         let work = session
             .read(cx)
             .backend()
@@ -44,6 +60,7 @@ impl SettingsDialog {
         .detach();
         SettingsDialog {
             session,
+            opened: draft.clone(),
             draft,
             history: None,
             note: None,
@@ -65,7 +82,7 @@ impl SettingsDialog {
 
     /// Saves the choices and closes the dialog.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let patch = self.draft.patch();
+        let patch = self.draft.patch_since(&self.opened);
         self.session.update(cx, |session, cx| {
             session.save_settings(patch, cx);
             session.close_settings(cx);
@@ -475,6 +492,7 @@ impl Render for SettingsDialog {
 
         div()
             .w(px(t.scaled(560.).min(760.)))
+            .max_w(gpui::relative(0.96))
             .max_h(gpui::relative(0.9))
             .flex()
             .flex_col()

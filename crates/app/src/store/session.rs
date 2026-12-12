@@ -123,6 +123,7 @@ pub struct Session {
     /// The last check for updates was asked for by the user, so its answer
     /// is shown even when there is nothing new.
     update_asked: bool,
+    update_running: bool,
     /// A settings change is being written.
     saving: bool,
     /// Settings changes made while another was being written.
@@ -194,6 +195,7 @@ impl Session {
             width_change: 0,
             settings_open: false,
             update_asked: false,
+            update_running: false,
             saving: false,
             waiting_save: None,
             update: UpdateState::Idle,
@@ -291,6 +293,11 @@ impl Session {
     }
 
     /// Reads the releases from another address. For tests.
+    /// Whether a check for a newer build is under way.
+    pub fn update_running(&self) -> bool {
+        self.update_running
+    }
+
     pub fn set_update_url(&mut self, url: String) {
         self.update_url = url;
     }
@@ -334,15 +341,24 @@ impl Session {
     /// Asks whether a newer build has been published, because the user
     /// asked.
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        self.update_asked = true;
-        self.check_updates(cx);
+        self.check_updates(true, cx);
     }
 
-    fn check_updates(&mut self, cx: &mut Context<Self>) {
-        if self.update == UpdateState::Checking {
+    fn check_updates(&mut self, asked: bool, cx: &mut Context<Self>) {
+        if self.update_running {
             return;
         }
-        self.update = UpdateState::Checking;
+        self.update_running = true;
+        self.update_asked = asked;
+        // A check nobody asked for does not hide the news of a newer
+        // build while it runs, or when it fails.
+        let keep = match &self.update {
+            UpdateState::Available(release) if !asked => Some(release.clone()),
+            _ => None,
+        };
+        if keep.is_none() {
+            self.update = UpdateState::Checking;
+        }
         cx.notify();
         let url = self.update_url.clone();
         let work = self.backend.run(move |_| async move {
@@ -351,11 +367,13 @@ impl Session {
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             this.update(cx, |this, cx| {
-                this.update = match answer {
-                    Some(Ok(Some(release))) => UpdateState::Available(release),
-                    Some(Ok(None)) => UpdateState::UpToDate,
-                    Some(Err(error)) => UpdateState::Failed(error.to_string()),
-                    None => UpdateState::Failed("Could not check for updates.".to_owned()),
+                this.update_running = false;
+                this.update = match (answer, keep) {
+                    (Some(Ok(Some(release))), _) => UpdateState::Available(release),
+                    (Some(Ok(None)), _) => UpdateState::UpToDate,
+                    (_, Some(release)) => UpdateState::Available(release),
+                    (Some(Err(error)), None) => UpdateState::Failed(error.to_string()),
+                    (None, None) => UpdateState::Failed("Could not check for updates.".to_owned()),
                 };
                 cx.notify();
             })
@@ -376,8 +394,7 @@ impl Session {
             loop {
                 let alive = this.update(cx, |this, cx| {
                     if this.settings.auto_updates {
-                        this.update_asked = false;
-                        this.check_updates(cx);
+                        this.check_updates(false, cx);
                     }
                 });
                 if alive.is_err() {
@@ -950,25 +967,16 @@ impl Session {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(layout::SAVE_DELAY_MS))
                 .await;
-            let Some(backend) = this
-                .update(cx, |this, _| {
-                    (this.width_change == change).then(|| this.backend.clone())
-                })
-                .ok()
-                .flatten()
-            else {
-                return;
-            };
-            let saved = backend
-                .run(move |service| async move {
+            // Saved in turn with the other settings, so an answer that
+            // comes late cannot undo a newer one.
+            this.update(cx, |this, cx| {
+                if this.width_change == change {
                     let mut patch = serde_json::Map::new();
                     patch.insert("sidebarWidth".to_owned(), Value::from(f64::from(width)));
-                    service.settings_set(patch)
-                })
-                .await;
-            if let Some(Ok(settings)) = saved {
-                this.update(cx, |this, _| this.settings = settings).ok();
-            }
+                    this.save_settings(patch, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -1388,6 +1396,36 @@ mod tests {
         let service = f.backend.service().clone();
         until_true(cx, "the token forgotten", || {
             !f.block_on(service.auth_status()).authenticated
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_daily_check_does_not_take_the_news_of_a_newer_build_away(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        f.fake.serve_json(
+            "/releases",
+            serde_json::json!([{"tag_name": "rust-v99.0.0"}]),
+        );
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| {
+            s.set_update_url(format!("{}/releases", f.fake.base_url()));
+            s.check_for_updates(cx);
+        });
+        until(cx, &session, |s| {
+            matches!(s.update(), UpdateState::Available(_))
+        });
+        // The next check, not asked for, cannot reach the list.
+        session.update(cx, |s, cx| {
+            s.set_update_url("http://127.0.0.1:9/none".to_owned());
+            s.check_updates(false, cx);
+        });
+        assert!(session.read_with(cx, |s, _| s.update_banner().is_some()));
+        until(cx, &session, |s| !s.update_running());
+        assert!(session.read_with(cx, |s, _| matches!(s.update(), UpdateState::Available(_))));
+        // Asked for by the user, the failure is what is shown.
+        session.update(cx, |s, cx| s.check_for_updates(cx));
+        until(cx, &session, |s| {
+            matches!(s.update(), UpdateState::Failed(_))
         });
     }
 }

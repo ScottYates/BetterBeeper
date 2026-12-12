@@ -92,18 +92,26 @@ pub enum OpenAction {
 }
 
 /// What clicking an attachment of this kind and type does.
-pub fn open_action(kind: MediaKind, mime: &str, name: &str) -> OpenAction {
-    let mime = mime.to_ascii_lowercase();
-    let extension = name
+/// The file endings that are pictures, video or sound.
+const MEDIA: [&str; 22] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff", "mp4", "mov", "m4v",
+    "webm", "mkv", "avi", "mp3", "m4a", "ogg", "oga", "opus", "wav",
+];
+
+/// A file name's ending, in lower case, read the way Windows reads the
+/// name: trailing dots and spaces do not count.
+fn ending(name: &str) -> String {
+    name.trim_end_matches(['.', ' '])
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+pub fn open_action(kind: MediaKind, mime: &str, name: &str) -> OpenAction {
+    let mime = mime.to_ascii_lowercase();
     // A name that ends like a program is never launched, whatever the
     // message says its type is.
-    const MEDIA: [&str; 22] = [
-        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff", "mp4", "mov",
-        "m4v", "webm", "mkv", "avi", "mp3", "m4a", "ogg", "oga", "opus", "wav",
-    ];
+    let extension = ending(name);
     let media_type = matches!(kind, MediaKind::Image | MediaKind::Video)
         || mime.starts_with("audio/")
         || mime.starts_with("video/")
@@ -116,6 +124,24 @@ pub fn open_action(kind: MediaKind, mime: &str, name: &str) -> OpenAction {
     }
 }
 
+/// What may be done with the file an attachment turned out to be. The
+/// message's name for it is only a claim; the file on disk is what would
+/// be launched, so its own name decides.
+pub fn checked_action(action: OpenAction, path: &std::path::Path) -> OpenAction {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if action == OpenAction::Launch && MEDIA.contains(&ending(&name).as_str()) {
+        OpenAction::Launch
+    } else {
+        OpenAction::Reveal
+    }
+}
+
+/// The shortest side a picture in a thread is drawn with.
+pub const PICTURE_MIN: f32 = 48.0;
+
 /// The size a picture is drawn at: no wider or taller than `max`, never
 /// enlarged, in its own proportions. A picture of unknown size gets a
 /// 4:3 box.
@@ -125,7 +151,9 @@ pub fn picture_box(pixels: Option<(u32, u32)>, max: f32) -> (f32, f32) {
         _ => return (max, (max * 0.75).round()),
     };
     let shrink = (max / w).min(max / h).min(1.0);
-    ((w * shrink).round().max(1.0), (h * shrink).round().max(1.0))
+    // A sliver is widened to something that can be seen and clicked.
+    let side = |length: f32| (length * shrink).round().clamp(PICTURE_MIN.min(max), max);
+    (side(w), side(h))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -936,7 +964,21 @@ mod tests {
             open_action(MediaKind::Image, "image/png", "a.png"),
             OpenAction::Launch
         );
+        // Windows drops a trailing dot or space, so the name is judged
+        // without them.
         assert_eq!(open_action(MediaKind::Image, "", ""), OpenAction::Launch);
+        assert_eq!(
+            open_action(MediaKind::Image, "image/png", "holiday.exe."),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            open_action(MediaKind::Image, "image/png", "holiday.exe . "),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            open_action(MediaKind::Image, "image/png", "photo.png."),
+            OpenAction::Launch
+        );
         assert_eq!(
             open_action(MediaKind::Video, "video/mp4", "clip.MP4"),
             OpenAction::Launch
@@ -979,7 +1021,7 @@ mod tests {
         assert_eq!(picture_box(Some((100, 50)), 320.0), (100.0, 50.0));
         assert_eq!(picture_box(None, 320.0), (320.0, 240.0));
         assert_eq!(picture_box(Some((0, 10)), 320.0), (320.0, 240.0));
-        assert_eq!(picture_box(Some((10000, 1)), 320.0), (320.0, 1.0));
+        assert_eq!(picture_box(Some((10000, 1)), 320.0), (320.0, 48.0));
     }
 
     #[test]
@@ -1030,5 +1072,34 @@ mod tests {
             subtitle(&chat(json!({"id": "d", "type": "single"}))),
             "Beeper"
         );
+    }
+
+    #[test]
+    fn the_file_on_disk_decides_whether_it_is_launched() {
+        use std::path::Path;
+        let launch = |path: &str| checked_action(OpenAction::Launch, Path::new(path));
+        assert_eq!(launch("/m/a.png"), OpenAction::Launch);
+        assert_eq!(launch("/m/clip.MP4"), OpenAction::Launch);
+        // The message said picture; the file is a program.
+        assert_eq!(launch("/m/a.exe"), OpenAction::Reveal);
+        assert_eq!(launch("/m/a.png.lnk"), OpenAction::Reveal);
+        assert_eq!(launch("/m/a.bat."), OpenAction::Reveal);
+        // A file with no ending could be anything.
+        assert_eq!(launch("/m/abcdef"), OpenAction::Reveal);
+        assert_eq!(
+            checked_action(OpenAction::Reveal, Path::new("/m/a.png")),
+            OpenAction::Reveal
+        );
+    }
+
+    #[test]
+    fn a_sliver_of_a_picture_is_still_big_enough_to_click() {
+        let (w, h) = picture_box(Some((10_000, 1)), 320.0);
+        assert!(w <= 320.0 && h >= 48.0, "{w}x{h}");
+        let (w, h) = picture_box(Some((600, 12_000)), 320.0);
+        assert!(h <= 320.0 && w >= 48.0, "{w}x{h}");
+        let (w, h) = picture_box(Some((1, 1)), 320.0);
+        assert!(w >= 48.0 && h >= 48.0, "{w}x{h}");
+        assert_eq!(picture_box(Some((480, 300)), 320.0), (320.0, 200.0));
     }
 }

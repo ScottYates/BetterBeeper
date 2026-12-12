@@ -87,6 +87,32 @@ pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
     }
 }
 
+/// The modifier keys held with a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub platform: bool,
+}
+
+/// The command a key stroke means. Only Ctrl alone counts (Cmd alone on
+/// a Mac): AltGr arrives as Ctrl+Alt, and on some layouts AltGr+Q types
+/// "@".
+pub fn command_for_keystroke(key: &str, mods: Mods, mac: bool) -> Option<Command> {
+    let (main, other) = if mac {
+        (mods.platform, mods.control)
+    } else {
+        (mods.control, mods.platform)
+    };
+    if mods.alt || other {
+        return None;
+    }
+    let command = command_for_key(key, main)?;
+    // Shift is only part of the keys that make a plus sign.
+    (!mods.shift || command == Command::TextLarger).then_some(command)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +176,46 @@ mod tests {
         assert_eq!(command_for_key("q", false), None);
         assert_eq!(command_for_key("f5", true), None);
         assert_eq!(command_for_key("+", true), Some(Command::TextLarger));
+    }
+
+    #[test]
+    fn only_ctrl_alone_makes_a_shortcut() {
+        let ctrl = Mods {
+            control: true,
+            ..Mods::default()
+        };
+        let none = Mods::default();
+        let stroke = |key, mods| command_for_keystroke(key, mods, false);
+        assert_eq!(stroke("q", ctrl), Some(Command::Quit));
+        assert_eq!(stroke(",", ctrl), Some(Command::Settings));
+        assert_eq!(stroke("f5", none), Some(Command::RefreshChats));
+        // AltGr is Ctrl+Alt on Windows.
+        let alt_gr = Mods {
+            control: true,
+            alt: true,
+            ..Mods::default()
+        };
+        assert_eq!(stroke("q", alt_gr), None);
+        assert_eq!(stroke("0", alt_gr), None);
+        let win = Mods {
+            platform: true,
+            ..Mods::default()
+        };
+        assert_eq!(stroke("q", win), None);
+        assert_eq!(stroke("=", win), None);
+        let ctrl_shift = Mods {
+            control: true,
+            shift: true,
+            ..Mods::default()
+        };
+        assert_eq!(stroke("q", ctrl_shift), None);
+        // Plus is Shift+= on many keyboards.
+        assert_eq!(stroke("=", ctrl_shift), Some(Command::TextLarger));
+        assert_eq!(stroke("+", ctrl_shift), Some(Command::TextLarger));
+        assert_eq!(stroke("f5", ctrl), None);
+        assert_eq!(stroke("q", none), None);
+        // On a Mac the command key is the one.
+        assert_eq!(command_for_keystroke("q", win, true), Some(Command::Quit));
+        assert_eq!(command_for_keystroke("q", ctrl, true), None);
     }
 }

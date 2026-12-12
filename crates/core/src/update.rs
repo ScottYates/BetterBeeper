@@ -72,7 +72,10 @@ pub fn newest_rust_release(releases: &Value, current: &str) -> Option<Release> {
             Release {
                 version: version.to_string(),
                 tag: tag.to_owned(),
+                // Only this project's own release pages are handed on
+                // to be opened, whatever the list says.
                 page_url: text(release, "html_url")
+                    .filter(|url| url.starts_with(&format!("{RELEASES_PAGE}/")))
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{RELEASES_PAGE}/tag/{tag}")),
                 asset_url,
@@ -140,7 +143,10 @@ mod tests {
         // rc.10 is newer than rc.2: the numbers are compared as numbers.
         assert_eq!(found.version, "2.0.0-rc.10");
         assert_eq!(found.tag, "rust-v2.0.0-rc.10");
-        assert_eq!(found.page_url, "https://example.test/rc10");
+        assert_eq!(
+            found.page_url,
+            format!("{RELEASES_PAGE}/tag/rust-v2.0.0-rc.10")
+        );
         assert_eq!(found.asset_url, None);
     }
 
@@ -216,5 +222,26 @@ mod tests {
                 .starts_with("Could not check for updates: "),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_page_opened_is_always_this_projects_release_page() {
+        let page = |html_url: &str| {
+            let list = json!([{"tag_name": "rust-v3.0.0", "html_url": html_url}]);
+            newest_rust_release(&list, "2.0.0").unwrap().page_url
+        };
+        let own = format!("{RELEASES_PAGE}/tag/rust-v3.0.0");
+        assert_eq!(page(&own), own);
+        for odd in [
+            "https://example.test/rc3",
+            "http://github.com/ScottYates/BetterBeeper/releases/tag/rust-v3.0.0",
+            "https://github.com/ScottYates/BetterBeeper/releases.evil.test/x",
+            "https://github.com/Other/BetterBeeper/releases/tag/rust-v3.0.0",
+            "mailto:someone@example.test",
+            "file:///C:/Windows/System32/calc.exe",
+            "",
+        ] {
+            assert_eq!(page(odd), own, "{odd}");
+        }
     }
 }

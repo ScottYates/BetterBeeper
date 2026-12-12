@@ -23,37 +23,38 @@ pub struct Avatars {
     asked: HashSet<String>,
     clock: u64,
     opener: Opener,
+    /// How often each file that was not found has been asked for.
+    tries: HashMap<String, u8>,
+    /// The attachments a click is waiting on.
+    opening: HashSet<String>,
+    problem: Option<String>,
 }
 
 /// What opening an attachment's file does.
-type Opener = Box<dyn Fn(OpenAction, &std::path::Path)>;
+type Opener = Box<dyn Fn(OpenAction, &std::path::Path, &mut gpui::App) -> Result<(), String>>;
+
+/// What is said when a clicked attachment has no file to open.
+pub const NOT_FOUND_TEXT: &str =
+    "That attachment is not on this computer yet. Beeper could not fetch it.";
+
+/// How often a file that could not be found is asked for again.
+pub const TRIES: u8 = 3;
 
 /// Opens a file in the system's app for it, or shows it in its folder.
-fn system_open(action: OpenAction, path: &std::path::Path) {
-    let done = match action {
-        OpenAction::Launch => open::that_detached(path),
-        OpenAction::Reveal => reveal(path),
-    };
-    if let Err(error) = done {
-        eprintln!(
-            "{}: could not open {}: {error}",
-            crate::PRODUCT,
-            path.display()
-        );
-    }
-}
-
-/// Shows a file in its folder, selected where the system can do that.
-fn reveal(path: &std::path::Path) -> std::io::Result<()> {
-    if cfg!(windows) {
-        // Explorer wants the path in one argument after /select, and
-        // returns a nonzero status even when it worked.
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map(|_| ())
-    } else {
-        open::that_detached(path.parent().unwrap_or(path))
+fn system_open(
+    action: OpenAction,
+    path: &std::path::Path,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    match action {
+        OpenAction::Launch => open::that_detached(path)
+            .map_err(|error| format!("Could not open {}: {error}", path.display())),
+        // The platform selects the file through its own API: no command
+        // line is built from the path.
+        OpenAction::Reveal => {
+            cx.reveal_path(path);
+            Ok(())
+        }
     }
 }
 
@@ -65,6 +66,9 @@ impl Avatars {
             asked: HashSet::new(),
             clock: 0,
             opener: Box::new(system_open),
+            tries: HashMap::new(),
+            opening: HashSet::new(),
+            problem: None,
         }
     }
 
@@ -114,11 +118,12 @@ impl Avatars {
             });
             cx.spawn(async move |this, cx| {
                 let path = work.await.flatten();
-                this.update(cx, |this, cx| {
-                    if let Some(path) = path {
+                this.update(cx, |this, cx| match path {
+                    Some(path) => {
                         this.remember(key, path);
                         cx.notify();
                     }
+                    None => this.not_found(&key),
                 })
                 .ok();
             })
@@ -127,17 +132,41 @@ impl Avatars {
         None
     }
 
+    /// A file was not found. It may be asked for again the next time it
+    /// is wanted, a few times: Beeper may have been busy, or still
+    /// downloading it.
+    fn not_found(&mut self, key: &str) {
+        let tries = self.tries.entry(key.to_owned()).or_insert(0);
+        *tries += 1;
+        if *tries < TRIES {
+            self.asked.remove(key);
+        }
+    }
+
+    /// Hands a found file to the opener. The file's own name has the
+    /// last word on whether it may be launched.
+    fn hand_over(&mut self, action: OpenAction, path: &std::path::Path, cx: &mut Context<Self>) {
+        let action = crate::model::thread::checked_action(action, path);
+        self.problem = (self.opener)(action, path, cx).err();
+        cx.notify();
+    }
+
     /// Opens an attachment the way its row says: in the system's app for
     /// it, or shown in its folder. The file is found first when it is not
     /// known yet, which may make Beeper download it.
     pub fn open(&mut self, source: &str, action: OpenAction, cx: &mut Context<Self>) {
         if let Some((path, _)) = self.resolved.get(source) {
-            (self.opener)(action, path);
+            let path = path.clone();
+            self.hand_over(action, &path, cx);
             return;
         }
         let Ok(attachment) = serde_json::from_str::<serde_json::Value>(source) else {
             return;
         };
+        // A second click while the first is still looking adds nothing.
+        if !self.opening.insert(source.to_owned()) {
+            return;
+        }
         let key = source.to_owned();
         let work = self.backend.run(|service| async move {
             let attachment: Attachment = serde_json::from_value(attachment).ok()?;
@@ -146,10 +175,16 @@ impl Avatars {
         cx.spawn(async move |this, cx| {
             let path = work.await.flatten();
             this.update(cx, |this, cx| {
-                if let Some(path) = path {
-                    (this.opener)(action, &path);
-                    this.remember(key, path);
-                    cx.notify();
+                this.opening.remove(&key);
+                match path {
+                    Some(path) => {
+                        this.hand_over(action, &path, cx);
+                        this.remember(key, path);
+                    }
+                    None => {
+                        this.problem = Some(NOT_FOUND_TEXT.to_owned());
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -157,9 +192,23 @@ impl Avatars {
         .detach();
     }
 
+    /// What went wrong the last time an attachment was clicked.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub fn clear_problem(&mut self, cx: &mut Context<Self>) {
+        if self.problem.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Replaces what opening does. For tests, which must not start
     /// programs.
-    pub fn set_opener(&mut self, opener: impl Fn(OpenAction, &std::path::Path) + 'static) {
+    pub fn set_opener(
+        &mut self,
+        opener: impl Fn(OpenAction, &std::path::Path, &mut gpui::App) -> Result<(), String> + 'static,
+    ) {
         self.opener = Box::new(opener);
     }
 
@@ -189,6 +238,7 @@ impl Avatars {
     pub fn forget(&mut self, src_url: &str) {
         self.resolved.remove(src_url);
         self.asked.remove(src_url);
+        self.tries.remove(src_url);
     }
 }
 
@@ -266,8 +316,9 @@ mod tests {
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
         avatars.update(cx, |a, cx| {
             let opened = opened.clone();
-            a.set_opener(move |action, path| {
-                opened.borrow_mut().push((action, path.to_path_buf()))
+            a.set_opener(move |action, path, _| {
+                opened.borrow_mut().push((action, path.to_path_buf()));
+                Ok(())
             });
             a.open(&source, OpenAction::Launch, cx);
         });
@@ -295,8 +346,9 @@ mod tests {
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
         avatars.update(cx, |a, cx| {
             let opened = opened.clone();
-            a.set_opener(move |action, path| {
-                opened.borrow_mut().push((action, path.to_path_buf()))
+            a.set_opener(move |action, path, _| {
+                opened.borrow_mut().push((action, path.to_path_buf()));
+                Ok(())
             });
             a.open(&source, OpenAction::Reveal, cx);
             a.open("not json", OpenAction::Launch, cx);
@@ -322,5 +374,118 @@ mod tests {
             assert!(a.resolved.contains_key("url-2"));
             assert!(a.resolved.contains_key("url-new"));
         });
+    }
+
+    #[gpui::test]
+    fn a_program_in_the_cache_is_shown_in_its_folder_whatever_the_message_says(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let f = Fixture::signed_in(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("photo.exe");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"MZ").unwrap();
+        let source = serde_json::json!({"id": "att-9", "srcURL": file.to_string_lossy(), "fileName": "photo.png", "mimeType": "image/png"}).to_string();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        avatars.update(cx, |a, cx| {
+            let opened = opened.clone();
+            a.set_opener(move |action, path, _| {
+                opened.borrow_mut().push((action, path.to_path_buf()));
+                Ok(())
+            });
+            a.open(&source, OpenAction::Launch, cx);
+        });
+        until(cx, &avatars, |_| !opened.borrow().is_empty());
+        assert_eq!(opened.borrow()[0], (OpenAction::Reveal, file.clone()));
+        // And again once the file is known.
+        avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
+        assert_eq!(opened.borrow()[1], (OpenAction::Reveal, file));
+    }
+
+    #[gpui::test]
+    fn a_click_that_finds_no_file_says_so_and_a_later_click_can_work(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let f = Fixture::signed_in(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("late.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let source = serde_json::json!({"id": "att-7", "srcURL": file.to_string_lossy(), "fileName": "late.png"}).to_string();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        avatars.update(cx, |a, cx| {
+            let opened = opened.clone();
+            a.set_opener(move |action, path, _| {
+                opened.borrow_mut().push((action, path.to_path_buf()));
+                Ok(())
+            });
+            // Drawn first, as the thread does: the file is not there.
+            assert_eq!(a.attachment(&source, cx), None);
+            a.open(&source, OpenAction::Launch, cx);
+        });
+        until(cx, &avatars, |a| a.problem().is_some());
+        assert_eq!(
+            avatars.read_with(cx, |a, _| a.problem().map(str::to_owned)),
+            Some(NOT_FOUND_TEXT.to_owned())
+        );
+        assert!(opened.borrow().is_empty());
+        // The file arrives. Drawing asks again, and a click opens it.
+        std::fs::write(&file, b"png").unwrap();
+        avatars.update(cx, |a, cx| {
+            a.attachment(&source, cx);
+        });
+        until(cx, &avatars, |a| a.len() == 1);
+        avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
+        assert_eq!(opened.borrow()[0], (OpenAction::Launch, file));
+        assert_eq!(
+            avatars.read_with(cx, |a, _| a.problem().map(str::to_owned)),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_found_is_asked_for_a_few_times_and_no_more(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let asks = || f.fake.requests_to("/v1/assets/download").len();
+        for round in 1..=usize::from(TRIES) + 2 {
+            avatars.update(cx, |a, cx| a.get("mxc://beeper.com/gone", cx));
+            let want = round.min(usize::from(TRIES));
+            crate::store::testing::until_true(cx, "the ask was answered", || asks() >= want);
+            settle(cx, Duration::from_millis(150));
+        }
+        assert_eq!(asks(), usize::from(TRIES));
+    }
+
+    #[gpui::test]
+    fn an_opener_that_fails_is_reported(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("a.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"png").unwrap();
+        let source =
+            serde_json::json!({"id": "att-5", "srcURL": file.to_string_lossy()}).to_string();
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        avatars.update(cx, |a, cx| {
+            a.set_opener(|_, _, _| Err("No app opens this.".to_owned()));
+            a.open(&source, OpenAction::Launch, cx);
+        });
+        until(cx, &avatars, |a| a.problem() == Some("No app opens this."));
     }
 }
