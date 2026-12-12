@@ -7,16 +7,26 @@
 
 pub mod bridge_placeholder;
 pub mod chat_filter;
+pub mod chat_list_refresh;
+pub mod chat_preview;
+pub mod composer_edit_rules;
 pub mod config;
+pub mod contact_refresh;
 pub mod entities;
 pub mod error;
+pub mod focus_read;
+pub mod inbox_chats;
 pub mod jsstr;
+pub mod mark_all_read;
 pub mod media_kind;
 pub mod model;
+pub mod participants;
+pub mod read_receipts;
 pub mod search_nav;
 pub mod send_status;
 pub mod settings;
 pub mod thread_window;
+pub mod type_read;
 pub mod unread;
 
 pub use error::{Error, Result};

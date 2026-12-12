@@ -28,12 +28,24 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+/// Deserialize a list item by item, leaving out the items that are not what
+/// the list holds: a `null` in a participant list is skipped, not fatal.
+fn lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
 }
 
-fn is_zero(value: &u32) -> bool {
-    *value == 0
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Milliseconds since the epoch, from whatever Beeper sent.
@@ -51,7 +63,30 @@ pub fn to_millis(value: &Value) -> Option<i64> {
     }
 }
 
-fn parse_date(text: &str) -> Option<i64> {
+/// `{ ...base, ...over }`: `base` with every key `over` carries laid on top.
+///
+/// The typed structs cannot tell an absent field from a default one, so a
+/// merge that has to respect "the incoming object does not have this key"
+/// is done on the JSON, where absence is still visible. `over` is the object
+/// as it arrived.
+pub fn spread<T>(base: Option<&T>, over: &Value) -> T
+where
+    T: Serialize + DeserializeOwned + Default,
+{
+    let mut merged = match base.map(serde_json::to_value) {
+        Some(Ok(Value::Object(map))) => map,
+        _ => Map::new(),
+    };
+    if let Value::Object(over) = over {
+        for (key, value) in over {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    serde_json::from_value(Value::Object(merged)).unwrap_or_default()
+}
+
+/// `Date.parse` for the strings Beeper sends: milliseconds, or nothing.
+pub fn parse_date(text: &str) -> Option<i64> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -81,6 +116,15 @@ impl Timestamp {
 
     pub fn millis(&self) -> i64 {
         self.ms
+    }
+
+    /// What JavaScript's `String(value)` gave for the original: the text as
+    /// it arrived, or the number of milliseconds.
+    pub fn as_js_string(&self) -> String {
+        match &self.text {
+            Some(text) => text.clone(),
+            None => self.ms.to_string(),
+        }
     }
 
     /// Reads a timestamp out of a JSON value, or nothing if it is not one.
@@ -194,7 +238,7 @@ pub struct Participant {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ParticipantList {
-    #[serde(deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient_vec")]
     pub items: Vec<Participant>,
     #[serde(
         rename = "hasMore",
@@ -421,9 +465,15 @@ pub struct Message {
         skip_serializing_if = "is_false"
     )]
     pub is_hidden: bool,
-    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        deserialize_with = "lenient_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub attachments: Vec<Attachment>,
-    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        deserialize_with = "lenient_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub reactions: Vec<Reaction>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Value>,
@@ -474,12 +524,14 @@ pub struct Chat {
         skip_serializing_if = "Option::is_none"
     )]
     pub type_: Option<String>,
+    /// Nothing when the chat arrived without a count, which is not the same
+    /// as a count of zero: a merge keeps a zero and fills in an absence.
     #[serde(
         rename = "unreadCount",
         deserialize_with = "lenient",
-        skip_serializing_if = "is_zero"
+        skip_serializing_if = "Option::is_none"
     )]
-    pub unread_count: u32,
+    pub unread_count: Option<u32>,
     #[serde(
         rename = "isMuted",
         deserialize_with = "lenient",
@@ -536,6 +588,11 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// The unread count, zero when there is none.
+    pub fn unread(&self) -> u32 {
+        self.unread_count.unwrap_or(0)
+    }
+
     /// The participants, or none when the chat arrived without them.
     pub fn people(&self) -> &[Participant] {
         self.participants.as_ref().map_or(&[], |p| &p.items)
@@ -614,7 +671,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(chat.title.as_deref(), Some("Dana"));
-        assert_eq!(chat.unread_count, 0);
+        assert_eq!(chat.unread(), 0);
         assert!(!chat.is_muted);
         assert_eq!(chat.people().len(), 2);
         assert!(chat.people()[0].is_self);

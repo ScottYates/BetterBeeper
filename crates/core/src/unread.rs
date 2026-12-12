@@ -19,7 +19,7 @@ pub fn total_unread<'a>(
         .into_iter()
         .filter(|chat| !is_archived(chat))
         .filter(|chat| chat.merged_into_chat_id.as_deref().unwrap_or("").is_empty())
-        .map(|chat| chat.unread_count)
+        .map(Chat::unread)
         .sum()
 }
 
@@ -29,7 +29,7 @@ pub fn total_unread_default<'a>(chats: impl IntoIterator<Item = &'a Chat>) -> u3
 }
 
 pub fn chat_is_unread(chat: &Chat) -> bool {
-    chat.unread_count > 0
+    chat.unread() > 0
 }
 
 #[cfg(test)]
