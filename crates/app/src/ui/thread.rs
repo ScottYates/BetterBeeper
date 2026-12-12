@@ -6,13 +6,13 @@ use bb_core::state::chat_title;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, list, px,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, list, px,
 };
 
 use crate::model::format::{hue_for, initials};
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
-    ThreadItem, subtitle,
+    ThreadItem, picture_box, subtitle,
 };
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
@@ -71,6 +71,9 @@ pub fn added_in_front(old: &[(String, u64)], new: &[(String, u64)]) -> usize {
         .position(|(candidate, _)| candidate == key)
         .map_or(0, |now| now.saturating_sub(was))
 }
+
+/// The longest side of a picture in a thread, before the text size scales it.
+pub const PICTURE_MAX: f32 = 320.0;
 
 impl ThreadView {
     pub fn new(
@@ -236,40 +239,85 @@ impl ThreadView {
             Body::Collapsed(_) | Body::None => None,
         };
 
-        let attachments = row.attachments.iter().map(|attachment| {
-            let glyph = match attachment.kind {
-                MediaKind::Image => "\u{1F5BC}",
-                MediaKind::Video => "\u{1F3AC}",
-                MediaKind::File => "\u{1F4CE}",
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .px(px(12.))
-                .py(px(9.))
-                .rounded(px(11.))
-                .bg(color(t.bg_hover))
-                .border_1()
-                .border_color(color(t.border))
-                .text_color(color(t.text))
-                .text_size(px(t.scaled(12.5)))
-                .child(div().flex_none().child(glyph))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(attachment.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(t.scaled(11.5)))
-                        .text_color(color(t.text_dim))
-                        .child(attachment.size.clone()),
-                )
-        });
+        let attachments: Vec<AnyElement> = row
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(n, attachment)| {
+                let source = attachment.source.clone();
+                let action = attachment.open;
+                let open = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    this.avatars
+                        .update(cx, |avatars, cx| avatars.open(&source, action, cx));
+                });
+                let id = gpui::SharedString::from(format!("att-{}-{n}", row.id));
+                // A picture is shown once its file is known. Until then,
+                // and for every other kind, a row names the file.
+                let picture = (attachment.kind == MediaKind::Image)
+                    .then(|| {
+                        self.avatars
+                            .update(cx, |avatars, cx| avatars.attachment(&attachment.source, cx))
+                    })
+                    .flatten();
+                if let Some(path) = picture {
+                    let (w, h) = picture_box(attachment.pixels, t.scaled(PICTURE_MAX));
+                    return div()
+                        .id(id)
+                        .w(px(w))
+                        .h(px(h))
+                        .max_w_full()
+                        .rounded(px(11.))
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .bg(color(t.bg_hover))
+                        .child(
+                            gpui::img(path)
+                                .w(px(w))
+                                .h(px(h))
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
+                        .on_click(open)
+                        .into_any_element();
+                }
+                let glyph = match attachment.kind {
+                    MediaKind::Image => "\u{1F5BC}",
+                    MediaKind::Video => "\u{1F3AC}",
+                    MediaKind::File => "\u{1F4CE}",
+                };
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(11.))
+                    .cursor_pointer()
+                    .bg(color(t.bg_hover))
+                    .hover(|style| style.bg(color(t.bg_elev_2)))
+                    .border_1()
+                    .border_color(color(t.border))
+                    .text_color(color(t.text))
+                    .text_size(px(t.scaled(12.5)))
+                    .child(div().flex_none().child(glyph))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(attachment.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.scaled(11.5)))
+                            .text_color(color(t.text_dim))
+                            .child(attachment.size.clone()),
+                    )
+                    .on_click(open)
+                    .into_any_element()
+            })
+            .collect();
 
         let reactions = (!row.reactions.is_empty()).then(|| {
             div()

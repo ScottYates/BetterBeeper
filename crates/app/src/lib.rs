@@ -15,9 +15,18 @@ pub const PRODUCT: &str = "Better Beeper Rust";
 
 /// Opens the main window on this machine's Beeper Desktop and runs until
 /// the window is closed.
+/// What the window shows when it opens. The demo uses this to show a
+/// particular screen.
+#[derive(Clone, Debug, Default)]
+pub struct Launch {
+    pub open_chat: Option<String>,
+    pub open_settings: bool,
+    pub open_menu: Option<usize>,
+}
+
 pub fn run() {
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
-        Ok((backend, events)) => run_with(backend, events, None),
+        Ok((backend, events)) => run_with(backend, events, Launch::default()),
         Err(error) => eprintln!("{PRODUCT}: could not start: {error}"),
     }
 }
@@ -27,8 +36,13 @@ pub fn run() {
 pub fn run_with(
     backend: store::backend::Backend,
     events: tokio::sync::mpsc::UnboundedReceiver<bb_core::ServiceEvent>,
-    open_chat: Option<String>,
+    launch: Launch,
 ) {
+    let Launch {
+        open_chat,
+        open_settings,
+        open_menu,
+    } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
@@ -62,6 +76,10 @@ pub fn run_with(
             let session = session.clone();
             move |window, cx| {
                 let shell = cx.new(|cx| ui::shell::Shell::new(session, thread, window, cx));
+                if let Some(menu) = open_menu {
+                    let bar = shell.read(cx).menu().clone();
+                    bar.update(cx, |bar, cx| bar.toggle(menu, cx));
+                }
                 cx.new(|cx| gpui_component::Root::new(shell, window, cx))
             }
         });
@@ -72,7 +90,12 @@ pub fn run_with(
             }
         })
         .detach();
-        session.update(cx, |session, cx| session.start(cx));
+        session.update(cx, |session, cx| {
+            session.start(cx);
+            if open_settings {
+                session.open_settings(cx);
+            }
+        });
         cx.on_window_closed({
             let session = session.clone();
             move |cx, _| {

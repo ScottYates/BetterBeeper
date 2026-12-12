@@ -550,13 +550,14 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "better-beeper-app"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "better-beeper-core",
  "chrono",
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "image",
  "open",
  "serde_json",
  "tempfile",
@@ -565,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "better-beeper-core"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "axum",
  "base64 0.22.1",

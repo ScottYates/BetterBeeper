@@ -252,7 +252,6 @@ mod tests {
                 messages,
                 chats,
                 bytes: 5 * 1024 * 1024,
-                ..Stats::default()
             },
             running,
             queued,

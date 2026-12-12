@@ -225,6 +225,7 @@ impl Render for Sidebar {
         let t = tokens(cx);
         let session = self.session.read(cx);
         let live = session.live_status();
+        let detail = session.live_detail().to_owned();
         let note = empty_note(session.state());
         let live_color = match live_label(live) {
             "live" => t.success,
@@ -248,18 +249,39 @@ impl Render for Sidebar {
             )
             .child(
                 div()
-                    .id("refresh-chats")
-                    .px_2()
-                    .py_1()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_color(color(t.text_dim))
-                    .hover(|style| style.bg(color(t.bg_hover)))
-                    .child("\u{21BB}")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session
-                            .update(cx, |session, cx| session.load_chats(cx));
-                    })),
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id("refresh-chats")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .child("\u{21BB}")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session
+                                    .update(cx, |session, cx| session.load_chats(cx));
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("open-settings")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .child("\u{2699}")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session
+                                    .update(cx, |session, cx| session.open_settings(cx));
+                            })),
+                    ),
             );
 
         let chips =
@@ -325,7 +347,21 @@ impl Render for Sidebar {
                     .items_center()
                     .gap(px(6.))
                     .child(div().size(px(7.)).rounded(px(3.5)).bg(color(live_color)))
-                    .child(div().text_color(color(t.text_dim)).child(live_label(live))),
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(color(t.text_dim))
+                            .child(live_label(live)),
+                    )
+                    // Why it is not live, when the stream said why.
+                    .children((!detail.is_empty()).then(|| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color(t.text_faint))
+                            .child(detail.clone())
+                    })),
             )
             .child(
                 div()

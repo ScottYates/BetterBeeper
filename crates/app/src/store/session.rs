@@ -118,6 +118,11 @@ pub struct Session {
     /// The sidebar width the user asked for.
     sidebar_width: f32,
     width_change: u64,
+    /// The settings dialog is showing.
+    settings_open: bool,
+    /// The last check for updates was asked for by the user, so its answer
+    /// is shown even when there is nothing new.
+    update_asked: bool,
     /// A settings change is being written.
     saving: bool,
     /// Settings changes made while another was being written.
@@ -187,6 +192,8 @@ impl Session {
         Session {
             sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
             width_change: 0,
+            settings_open: false,
+            update_asked: false,
             saving: false,
             waiting_save: None,
             update: UpdateState::Idle,
@@ -294,8 +301,44 @@ impl Session {
         cx.notify();
     }
 
-    /// Asks whether a newer build has been published.
+    pub fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_open {
+            self.settings_open = true;
+            cx.notify();
+        }
+    }
+
+    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+            cx.notify();
+        }
+    }
+
+    /// What the bar above the chats says about updates, if anything. A
+    /// newer build is always announced. "Nothing new" and failures are
+    /// only shown for a check the user asked for.
+    pub fn update_banner(&self) -> Option<String> {
+        match &self.update {
+            UpdateState::Idle => None,
+            UpdateState::Available(_) => Some(self.update.text()),
+            _ if self.update_asked => Some(self.update.text()),
+            _ => None,
+        }
+    }
+
+    /// Asks whether a newer build has been published, because the user
+    /// asked.
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.update_asked = true;
+        self.check_updates(cx);
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
         if self.update == UpdateState::Checking {
             return;
         }
@@ -333,7 +376,8 @@ impl Session {
             loop {
                 let alive = this.update(cx, |this, cx| {
                     if this.settings.auto_updates {
-                        this.check_for_updates(cx);
+                        this.update_asked = false;
+                        this.check_updates(cx);
                     }
                 });
                 if alive.is_err() {
@@ -1229,6 +1273,43 @@ mod tests {
             session.read_with(cx, |s, _| s.update().clone()),
             UpdateState::Idle
         );
+    }
+
+    #[gpui::test]
+    fn the_daily_check_only_speaks_up_when_there_is_something_new(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        // The fixture's releases list is empty: nothing newer.
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.update() == &UpdateState::UpToDate);
+        assert_eq!(session.read_with(cx, |s, _| s.update_banner()), None);
+        // Asked for by the user, the same answer is shown.
+        session.update(cx, |s, cx| s.check_for_updates(cx));
+        until(cx, &session, |s| s.update() == &UpdateState::UpToDate);
+        assert_eq!(
+            session.read_with(cx, |s, _| s.update_banner()),
+            Some("You have the newest build.".into())
+        );
+        session.update(cx, |s, cx| s.dismiss_update(cx));
+        assert_eq!(session.read_with(cx, |s, _| s.update_banner()), None);
+    }
+
+    #[gpui::test]
+    fn the_daily_check_does_not_run_when_the_setting_is_off(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let mut patch = serde_json::Map::new();
+        patch.insert("autoUpdates".into(), Value::Bool(false));
+        f.backend.service().settings_set(patch).unwrap();
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| {
+            s.phase() == Phase::Main && s.state().chat_list().len() == 2
+        });
+        assert_eq!(
+            session.read_with(cx, |s, _| s.update().clone()),
+            UpdateState::Idle
+        );
+        assert!(f.fake.requests_to("/no-releases").is_empty());
     }
 
     #[gpui::test]

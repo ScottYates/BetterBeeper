@@ -1,0 +1,566 @@
+//! The settings dialog. Sections and wording follow `openSettings` in the
+//! Electron app's `modals.js`.
+
+use bb_core::service::HistoryStatus;
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use crate::model::settings::{
+    DELETED_HINT, Draft, HISTORY_HINT, NOTIFY_PENDING_HINT, NOTIFY_PREVIEWS, THEMES, UPDATES_HINT,
+    connection_line, deleted_count_text, history_rows, restored_text, version_label,
+};
+use crate::model::theme::{TEXT_SCALES, Tokens, text_scale_label};
+use crate::store::session::{Session, UpdateState};
+use crate::ui::button::{Kind, button};
+use crate::ui::theme::{color, tokens};
+
+pub struct SettingsDialog {
+    session: Entity<Session>,
+    draft: Draft,
+    /// The history figures, once they have been measured.
+    history: Option<Option<HistoryStatus>>,
+    /// What clearing the deleted list said.
+    note: Option<String>,
+}
+
+impl SettingsDialog {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let draft = Draft::from_settings(session.read(cx).settings());
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        let work = session
+            .read(cx)
+            .backend()
+            .run(|service| async move { service.history_status().ok() });
+        cx.spawn(async move |this, cx| {
+            let status = work.await.flatten();
+            this.update(cx, |this, cx| {
+                this.history = Some(status);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        SettingsDialog {
+            session,
+            draft,
+            history: None,
+            note: None,
+        }
+    }
+
+    pub fn draft(&self) -> &Draft {
+        &self.draft
+    }
+
+    pub fn draft_mut(&mut self, cx: &mut Context<Self>) -> &mut Draft {
+        cx.notify();
+        &mut self.draft
+    }
+
+    pub fn history(&self) -> Option<&Option<HistoryStatus>> {
+        self.history.as_ref()
+    }
+
+    /// Saves the choices and closes the dialog.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        let patch = self.draft.patch();
+        self.session.update(cx, |session, cx| {
+            session.save_settings(patch, cx);
+            session.close_settings(cx);
+        });
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |session, cx| session.close_settings(cx));
+    }
+
+    pub fn clear_deleted(&mut self, cx: &mut Context<Self>) {
+        let restored = self
+            .session
+            .update(cx, |session, cx| session.clear_deleted_messages(cx));
+        self.note = Some(restored_text(restored));
+        cx.notify();
+    }
+}
+
+fn heading(text: &'static str, t: &Tokens) -> gpui::Div {
+    div()
+        .pt(px(14.))
+        .pb(px(6.))
+        .text_size(px(t.scaled(13.5)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+fn hint(text: impl Into<gpui::SharedString>, t: &Tokens) -> gpui::Div {
+    div()
+        .pb(px(6.))
+        .text_size(px(t.scaled(12.)))
+        .text_color(color(t.text_dim))
+        .child(text.into())
+}
+
+fn row(label: &'static str, value: impl IntoElement, t: &Tokens) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py(px(4.))
+        .child(
+            div()
+                .w(px(t.scaled(150.)))
+                .flex_none()
+                .text_color(color(t.text_dim))
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(value))
+}
+
+/// A row of choices, one of which is the current one.
+fn choices(
+    id: &'static str,
+    options: Vec<(String, String)>,
+    current: &str,
+    disabled: bool,
+    t: &Tokens,
+    cx: &mut Context<SettingsDialog>,
+    pick: fn(&mut Draft, &str),
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(5.))
+        .children(options.into_iter().enumerate().map(|(ix, (value, label))| {
+            let active = value == current;
+            let chip = div()
+                .id((id, ix))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(999.))
+                .border_1()
+                .text_size(px(t.scaled(12.5)))
+                .border_color(color(if active { t.accent } else { t.border }))
+                .text_color(color(if active { t.accent } else { t.text_dim }))
+                .child(label);
+            let chip = if active {
+                chip.bg(color(t.accent_soft))
+            } else {
+                chip
+            };
+            if disabled {
+                chip.opacity(0.5)
+            } else {
+                chip.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        pick(this.draft_mut(cx), &value);
+                    }))
+            }
+        }))
+}
+
+/// A box that is ticked or not, with its label.
+fn check(
+    id: &'static str,
+    checked: bool,
+    label: &'static str,
+    disabled: bool,
+    t: &Tokens,
+    cx: &mut Context<SettingsDialog>,
+    toggle: fn(&mut Draft),
+) -> AnyElement {
+    let mark = div()
+        .size(px(t.scaled(16.)))
+        .flex_none()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(color(if checked { t.accent } else { t.border }))
+        .bg(color(if checked { t.accent } else { t.bg_elev_2 }))
+        .text_color(gpui::white())
+        .text_size(px(t.scaled(11.)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(if checked { "\u{2713}" } else { "" });
+    let line = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .py(px(4.))
+        .child(mark)
+        .child(label);
+    if disabled {
+        line.opacity(0.5).into_any_element()
+    } else {
+        line.cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| toggle(this.draft_mut(cx))))
+            .into_any_element()
+    }
+}
+
+impl Render for SettingsDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let draft = self.draft.clone();
+        let session = self.session.read(cx);
+        let deleted = session.state().deleted_list().len();
+        let connection = connection_line(
+            &session.backend().service().endpoints().base_url,
+            session.beeper_version().as_deref(),
+            session.live_status(),
+            session.live_detail(),
+        );
+        let update = session.update().clone();
+        let checking = update == UpdateState::Checking;
+        let release_page = match &update {
+            UpdateState::Available(release) => Some(release.page_url.clone()),
+            _ => None,
+        };
+
+        let history: AnyElement = match &self.history {
+            None => hint("Measuring\u{2026}", &t).into_any_element(),
+            Some(None) => hint("History is not available yet.", &t).into_any_element(),
+            Some(Some(status)) => div()
+                .children(
+                    history_rows(status)
+                        .into_iter()
+                        .map(|(label, value)| row(label, value, &t)),
+                )
+                .into_any_element(),
+        };
+
+        let mut clear = button("clear-deleted", "Clear list", Kind::Ghost, deleted == 0, &t);
+        if deleted > 0 {
+            clear = clear.on_click(cx.listener(|this, _, _, cx| this.clear_deleted(cx)));
+        }
+        let deleted_row = row(
+            "Deleted on this device",
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div().text_color(color(t.text_dim)).child(
+                        self.note
+                            .clone()
+                            .unwrap_or_else(|| deleted_count_text(deleted)),
+                    ),
+                )
+                .child(clear),
+            &t,
+        );
+
+        let theme = choices(
+            "theme",
+            THEMES
+                .iter()
+                .map(|v| ((*v).to_owned(), (*v).to_owned()))
+                .collect(),
+            &draft.theme,
+            false,
+            &t,
+            cx,
+            |draft, value| draft.theme = value.to_owned(),
+        );
+        let mut sizes: Vec<(String, String)> = TEXT_SCALES
+            .iter()
+            .map(|(value, label)| (value.to_string(), (*label).to_owned()))
+            .collect();
+        if !TEXT_SCALES
+            .iter()
+            .any(|(value, _)| (value - draft.text_scale).abs() < 0.001)
+        {
+            sizes.push((
+                draft.text_scale.to_string(),
+                text_scale_label(draft.text_scale),
+            ));
+        }
+        let text_size = choices(
+            "text-size",
+            sizes,
+            &draft.text_scale.to_string(),
+            false,
+            &t,
+            cx,
+            |draft, value| {
+                if let Ok(scale) = value.parse() {
+                    draft.text_scale = scale;
+                }
+            },
+        );
+        let quiet = !draft.notify_enabled;
+        let preview = choices(
+            "notify-preview",
+            NOTIFY_PREVIEWS
+                .iter()
+                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+                .collect(),
+            &draft.notify_preview,
+            quiet,
+            &t,
+            cx,
+            |draft, value| draft.notify_preview = value.to_owned(),
+        );
+
+        let mut check_now = button(
+            "check-updates",
+            if checking {
+                "Checking..."
+            } else {
+                "Check for updates"
+            },
+            Kind::Ghost,
+            checking,
+            &t,
+        );
+        if !checking {
+            check_now = check_now.on_click(cx.listener(|this, _, _, cx| {
+                this.session
+                    .update(cx, |session, cx| session.check_for_updates(cx));
+            }));
+        }
+        let about = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .py(px(4.))
+            .child(
+                div()
+                    .text_color(color(t.text_dim))
+                    .child(version_label(env!("CARGO_PKG_VERSION"))),
+            )
+            .child(check_now)
+            .child(
+                div()
+                    .id("releases-link")
+                    .cursor_pointer()
+                    .text_color(color(t.accent))
+                    .child("Get the most recent release")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let url = release_page
+                            .clone()
+                            .unwrap_or_else(|| bb_core::update::RELEASES_PAGE.to_owned());
+                        this.session
+                            .update(cx, |session, cx| session.open_external(&url, cx));
+                    })),
+            );
+        let update_text = update.text();
+
+        let body = div()
+            .id("settings-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(20.))
+            .pb(px(12.))
+            .child(heading("History", &t))
+            .child(history)
+            .child(hint(HISTORY_HINT, &t))
+            .child(heading("Messages", &t))
+            .child(deleted_row)
+            .child(hint(DELETED_HINT, &t))
+            .child(heading("Behaviour", &t))
+            .child(row("Theme", theme, &t))
+            .child(row("Text size", text_size, &t))
+            .child(check(
+                "send-on-enter",
+                draft.send_on_enter,
+                "Press Enter to send (Shift+Enter for a new line)",
+                false,
+                &t,
+                cx,
+                |draft| draft.send_on_enter = !draft.send_on_enter,
+            ))
+            .child(check(
+                "mark-read",
+                draft.mark_read_on_open,
+                "Mark a chat as read when I open it",
+                false,
+                &t,
+                cx,
+                |draft| draft.mark_read_on_open = !draft.mark_read_on_open,
+            ))
+            .child(heading("Notifications", &t))
+            .child(hint(NOTIFY_PENDING_HINT, &t))
+            .child(check(
+                "notify-enabled",
+                draft.notify_enabled,
+                "Show desktop notifications",
+                false,
+                &t,
+                cx,
+                |draft| draft.notify_enabled = !draft.notify_enabled,
+            ))
+            .child(row("Show in the notification", preview, &t))
+            .child(check(
+                "notify-muted",
+                draft.notify_muted_chats,
+                "Also notify for muted chats",
+                quiet,
+                &t,
+                cx,
+                |draft| draft.notify_muted_chats = !draft.notify_muted_chats,
+            ))
+            .child(check(
+                "notify-sound",
+                draft.notify_sound,
+                "Play a sound",
+                quiet,
+                &t,
+                cx,
+                |draft| draft.notify_sound = !draft.notify_sound,
+            ))
+            .child(check(
+                "notify-focused",
+                draft.notify_when_focused,
+                "Notify even while this window is focused",
+                quiet,
+                &t,
+                cx,
+                |draft| draft.notify_when_focused = !draft.notify_when_focused,
+            ))
+            .child(heading("Connection", &t))
+            .child(hint(connection, &t))
+            .child(
+                div().flex().child(
+                    button(
+                        "disconnect",
+                        "Disconnect from Beeper",
+                        Kind::Ghost,
+                        false,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.update(cx, |session, cx| {
+                            session.close_settings(cx);
+                            session.sign_out(cx);
+                        });
+                    })),
+                ),
+            )
+            .child(heading("About", &t))
+            .child(check(
+                "auto-updates",
+                draft.auto_updates,
+                "Check for updates automatically",
+                false,
+                &t,
+                cx,
+                |draft| draft.auto_updates = !draft.auto_updates,
+            ))
+            .child(hint(UPDATES_HINT, &t))
+            .child(about)
+            .children((!update_text.is_empty()).then(|| hint(update_text, &t)));
+
+        let footer = div()
+            .flex()
+            .justify_end()
+            .gap_2()
+            .px(px(20.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(color(t.border_soft))
+            .child(
+                button("settings-cancel", "Cancel", Kind::Ghost, false, &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            )
+            .child(
+                button("settings-save", "Save", Kind::Primary, false, &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            );
+
+        div()
+            .w(px(t.scaled(560.).min(760.)))
+            .max_h(gpui::relative(0.9))
+            .flex()
+            .flex_col()
+            .rounded(px(t.radius_lg))
+            .bg(color(t.bg_elev))
+            .border_1()
+            .border_color(color(t.border))
+            .text_color(color(t.text))
+            .text_size(px(t.scaled(13.5)))
+            .child(
+                div()
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .pb(px(4.))
+                    .text_size(px(t.scaled(17.)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Settings"),
+            )
+            .child(body)
+            .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext, TestAppContext};
+
+    use super::*;
+    use crate::store::testing::{Fixture, until, until_true};
+
+    #[gpui::test]
+    fn saving_writes_the_choices_and_closes_the_dialog(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.open_settings(cx));
+        let window = cx.add_window({
+            let session = session.clone();
+            move |_, cx| SettingsDialog::new(session, cx)
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |dialog, _, cx| {
+                assert_eq!(dialog.draft().theme, "system");
+                let draft = dialog.draft_mut(cx);
+                draft.theme = "light".into();
+                draft.text_scale = 1.3;
+                draft.mark_read_on_open = false;
+                dialog.save(cx);
+            })
+            .unwrap();
+        assert!(!session.read_with(cx, |s, _| s.settings_open()));
+        let service = f.backend.service().clone();
+        until_true(cx, "the settings saved", || {
+            let saved = service.settings_get();
+            saved.theme == "light" && saved.text_scale == 1.3 && !saved.mark_read_on_open
+        });
+        until(cx, &session, |s| s.text_scale() == 1.3);
+    }
+
+    #[gpui::test]
+    fn cancelling_saves_nothing(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.open_settings(cx));
+        let window = cx.add_window({
+            let session = session.clone();
+            move |_, cx| SettingsDialog::new(session, cx)
+        });
+        window
+            .update(cx, |dialog, _, cx| {
+                dialog.draft_mut(cx).theme = "light".into();
+                dialog.cancel(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!session.read_with(cx, |s, _| s.settings_open()));
+        assert_eq!(f.backend.service().settings_get().theme, "system");
+    }
+
+    #[gpui::test]
+    fn the_history_figures_arrive_after_the_dialog_opens(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let dialog = cx.new(|cx| SettingsDialog::new(session.clone(), cx));
+        assert!(dialog.read_with(cx, |d, _| d.history().is_none()));
+        until(cx, &dialog, |d| d.history().is_some());
+        assert!(dialog.read_with(cx, |d, _| d.history().unwrap().is_some()));
+    }
+}

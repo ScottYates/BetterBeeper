@@ -6,7 +6,9 @@
 //!     cargo run -p better-beeper-app --example demo
 //!
 //! `BB_DEMO_OPEN=<chat id>` opens a chat at start (`family`, `sam`, `work`).
-//! `BB_DEMO_THEME=light` or `dark` picks the theme.
+//! `BB_DEMO_THEME=light` or `dark` picks the theme. `BB_DEMO_SCALE=1.3` sets
+//! the text size, `BB_DEMO_SETTINGS=1` opens the settings, `BB_DEMO_MENU=0`
+//! opens the first menu, and `BB_DEMO_UPDATE=1` has a newer build to find.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use bb_core::Service;
@@ -26,7 +28,7 @@ fn at(minutes_ago: i64) -> Value {
     json!(now - minutes_ago * 60_000)
 }
 
-fn seed(fake: &FakeBeeper) {
+fn seed(fake: &FakeBeeper, picture: &std::path::Path) {
     fake.seed_account(json!({"accountID": "signal-1", "network": "Signal",
         "user": {"id": ME, "fullName": "Scott"}, "status": "connected"}));
     let me = json!({"id": ME, "fullName": "Scott", "isSelf": true});
@@ -122,6 +124,8 @@ fn seed(fake: &FakeBeeper) {
     family[6]["linkedMessageID"] = json!("f6");
     family[6]["seen"] = json!({"@tom:x": at(8)});
     family[3]["attachments"] = json!([{"id": "a1", "fileName": "list.pdf", "fileSize": 48_213, "mimeType": "application/pdf"}]);
+    family[5]["attachments"] = json!([{"id": "a2", "type": "img", "fileName": "garden.png", "mimeType": "image/png",
+        "srcURL": picture.to_string_lossy(), "size": {"width": 480, "height": 300}}]);
     family[8]["isDeleted"] = json!(true);
     fake.seed_messages("family", family);
 
@@ -160,10 +164,37 @@ fn main() {
         .build()
         .expect("the demo's runtime could not start");
     let fake = runtime.block_on(FakeBeeper::start());
-    seed(&fake);
 
     let root = std::env::temp_dir().join(format!("better-beeper-rust-demo-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("the demo's folder could not be made");
+    // A made-up picture, in the folder Beeper keeps media in.
+    let picture = root.join("BeeperTexts").join("media").join("garden.png");
+    std::fs::create_dir_all(picture.parent().unwrap())
+        .expect("the demo's media folder could not be made");
+    image::RgbImage::from_fn(480, 300, |x, y| {
+        let sky = y < 170;
+        let sun = (x as i32 - 360).pow(2) + (y as i32 - 70).pow(2) < 34 * 34;
+        match (sun, sky) {
+            (true, _) => image::Rgb([250, 214, 90]),
+            (false, true) => image::Rgb([96, 160 + (y / 4) as u8, 232]),
+            (false, false) => image::Rgb([60 + (x % 40) as u8, 150 - ((y - 170) / 3) as u8, 70]),
+        }
+    })
+    .save(&picture)
+    .expect("the demo's picture could not be written");
+    seed(&fake, &picture);
+    // A newer build to find, so the update bar can be seen.
+    fake.serve_json(
+        "/releases",
+        json!([{"tag_name": "rust-v99.0.0", "html_url": "https://github.com/ScottYates/BetterBeeper/releases"}]),
+    );
+    let releases = if std::env::var("BB_DEMO_UPDATE").is_ok() {
+        "/releases"
+    } else {
+        "/no-releases"
+    };
+    fake.serve_json("/no-releases", json!([]));
+    let update_url = format!("{}{releases}", fake.base_url());
     let (service, events) = Service::start_on(
         runtime.handle().clone(),
         data_dirs_under(&root),
@@ -180,16 +211,28 @@ fn main() {
             .block_on(service.auth_manual(&fake.token()))
             .expect("the fake refused its own token");
     }
+    let mut patch = serde_json::Map::new();
     if let Ok(theme) = std::env::var("BB_DEMO_THEME") {
-        let mut patch = serde_json::Map::new();
         patch.insert("theme".to_owned(), Value::from(theme));
-        let _ = service.settings_set(patch);
     }
+    if let Some(scale) = std::env::var("BB_DEMO_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        patch.insert("textScale".to_owned(), Value::from(scale));
+    }
+    let _ = service.settings_set(patch);
 
     better_beeper_app::run_with(
-        Backend::from_service(service),
+        Backend::from_service(service).with_update_url(update_url),
         events,
-        std::env::var("BB_DEMO_OPEN").ok(),
+        better_beeper_app::Launch {
+            open_chat: std::env::var("BB_DEMO_OPEN").ok(),
+            open_settings: std::env::var("BB_DEMO_SETTINGS").is_ok(),
+            open_menu: std::env::var("BB_DEMO_MENU")
+                .ok()
+                .and_then(|n| n.parse().ok()),
+        },
     );
     let _ = std::fs::remove_dir_all(&root);
 }
