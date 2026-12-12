@@ -2,4 +2,5 @@
 //! Nothing here depends on GPUI, so every rule is tested without a window.
 
 pub mod format;
+pub mod sidebar;
 pub mod theme;

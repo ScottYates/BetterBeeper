@@ -1,0 +1,370 @@
+//! The rows of the chat list and the labels around it. Ported from
+//! `sidebar.js` (`renderChats`, `chatItem`, `noteItem`, `rowFlags`,
+//! `unreadBadge`, `setLiveStatus`, `renderAccountBadges`).
+
+use bb_core::entities::decode_entities;
+use bb_core::events::EventStatus;
+use bb_core::inbox_chats::inbox_order;
+use bb_core::jsstr::utf16_prefix;
+use bb_core::model::Chat;
+use bb_core::state::{State, chat_title, is_note_to_self, note_label};
+use bb_core::unread::chat_is_unread;
+use chrono::{DateTime, FixedOffset};
+use serde_json::Value;
+
+use super::format::{hue_for, initials, list_time};
+
+/// Which chats the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Inbox,
+    Unread,
+    Archive,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::Inbox, View::Unread, View::Archive];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Inbox => "Inbox",
+            View::Unread => "Unread",
+            View::Archive => "Archive",
+        }
+    }
+}
+
+pub const FLAG_PINNED: &str = "\u{1F4CC}";
+pub const FLAG_MUTED: &str = "\u{1F515}";
+pub const FLAG_DRAFT: &str = "\u{270F}\u{FE0F}";
+
+/// Everything one row of the chat list draws.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ChatRow {
+    pub id: String,
+    pub title: String,
+    pub time: String,
+    pub preview: String,
+    pub flags: Vec<&'static str>,
+    /// The unread count as drawn, when the chat is unread.
+    pub unread: Option<String>,
+    pub is_unread: bool,
+    pub is_active: bool,
+    pub is_note: bool,
+    pub initials: String,
+    pub hue: u16,
+    /// Where Beeper says the chat's picture is.
+    pub avatar_url: Option<String>,
+    pub network: String,
+}
+
+fn draft_text(chat: &Chat) -> Option<&str> {
+    chat.draft
+        .as_ref()
+        .and_then(|draft| draft.get("text"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+}
+
+/// What the list says when a view has no rows.
+pub fn empty_note(state: &State) -> &'static str {
+    if state.chat_list().is_empty() {
+        "No chats loaded yet."
+    } else {
+        "Nothing in this view."
+    }
+}
+
+/// The chats of a view, in the order they are listed: pinned first, then
+/// newest activity first.
+pub fn rows(
+    state: &State,
+    view: View,
+    active: Option<&str>,
+    now: DateTime<FixedOffset>,
+) -> Vec<ChatRow> {
+    let mut shown: Vec<&Chat> = state
+        .chat_list()
+        .iter()
+        .filter(|chat| chat.merged_into_chat_id.as_deref().unwrap_or("").is_empty())
+        .filter(|chat| match view {
+            View::Inbox => !state.is_archived(chat),
+            View::Unread => chat.unread() > 0,
+            View::Archive => state.is_archived(chat),
+        })
+        .collect();
+    shown.sort_by(|a, b| inbox_order(a, b, &|chat: &Chat| state.is_pinned(chat)));
+    shown
+        .into_iter()
+        .map(|chat| row(state, chat, active, now))
+        .collect()
+}
+
+fn row(state: &State, chat: &Chat, active: Option<&str>, now: DateTime<FixedOffset>) -> ChatRow {
+    let name = chat_title(chat);
+    let is_note = is_note_to_self(chat);
+    let draft = draft_text(chat);
+    let mut flags = Vec::new();
+    if state.is_pinned(chat) {
+        flags.push(FLAG_PINNED);
+    }
+    if chat.is_muted {
+        flags.push(FLAG_MUTED);
+    }
+    if draft.is_some() {
+        flags.push(FLAG_DRAFT);
+    }
+    let is_unread = chat_is_unread(chat);
+    let title = if is_note {
+        note_label(chat)
+    } else if name.is_empty() {
+        "Untitled chat".to_owned()
+    } else {
+        name.clone()
+    };
+    let preview = match draft {
+        // A note row shows its preview even when it has a draft.
+        Some(text) if !is_note => format!("Draft: {}", decode_entities(text)),
+        _ => state.chat_preview_text(chat),
+    };
+    // The avatar is seeded from the chat's id and lettered from its name.
+    let label = if name.is_empty() { "?" } else { name.as_str() };
+    let seed = if chat.id.is_empty() {
+        label
+    } else {
+        chat.id.as_str()
+    };
+    ChatRow {
+        id: chat.id.clone(),
+        title,
+        time: list_time(chat.last_activity.as_ref().map(|ts| ts.millis()), now),
+        preview,
+        flags,
+        unread: is_unread.then(|| match chat.unread() {
+            count if count > 99 => "99+".to_owned(),
+            count => count.to_string(),
+        }),
+        is_unread,
+        is_active: active == Some(chat.id.as_str()),
+        is_note,
+        initials: initials(label),
+        hue: hue_for(seed),
+        avatar_url: chat
+            .extra
+            .get("imgURL")
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned),
+        network: state.network_name_for(chat.network.as_deref(), chat.account_id.as_deref()),
+    }
+}
+
+/// The word in the sidebar's footer for the state of the live stream.
+pub fn live_label(status: EventStatus) -> &'static str {
+    match status {
+        EventStatus::Ready | EventStatus::Connected => "live",
+        EventStatus::Connecting => "connecting\u{2026}",
+        EventStatus::Reconnecting => "reconnecting\u{2026}",
+        EventStatus::Disconnected | EventStatus::Idle => "offline",
+        EventStatus::Error => "connection error",
+        EventStatus::Unauthenticated => "signed out",
+    }
+}
+
+/// One connected account, as the sidebar's header names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Badge {
+    pub text: String,
+    pub title: String,
+}
+
+pub fn account_badges(state: &State) -> Vec<Badge> {
+    let text_of = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    state
+        .accounts()
+        .iter()
+        .map(|account| {
+            let name = account
+                .network
+                .clone()
+                .filter(|n| !n.is_empty())
+                .or_else(|| text_of(account.extra.get("bridge").and_then(|b| b.get("id"))))
+                .unwrap_or_else(|| account.account_id.clone());
+            let who = account
+                .user
+                .as_ref()
+                .and_then(|user| user.full_name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| account.account_id.clone());
+            let status =
+                text_of(account.extra.get("status")).unwrap_or_else(|| "undefined".to_owned());
+            Badge {
+                text: utf16_prefix(&name, 10).to_owned(),
+                title: format!("{who} \u{b7} {status}"),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Friday 2026-12-11, 18:00 UTC.
+    fn now() -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-12-11T18:00:00Z").unwrap()
+    }
+
+    fn state_with(chats: Value) -> State {
+        let mut state = State::new();
+        for chat in chats.as_array().unwrap() {
+            state.upsert_chat(chat);
+        }
+        state
+    }
+
+    #[test]
+    fn a_row_carries_what_the_electron_row_shows() {
+        let state = state_with(json!([
+            {"id": "c1", "title": "Sam Lee", "unreadCount": 3, "lastActivity": "2026-12-11T12:17:00Z",
+             "preview": {"id": "m1", "text": "see you &amp; Ana at 5", "senderName": "Sam"}, "network": "Signal",
+             "imgURL": "mxc://beeper.com/abc"},
+        ]));
+        let row = &rows(&state, View::Inbox, Some("c1"), now())[0];
+        assert_eq!(
+            (row.title.as_str(), row.time.as_str()),
+            ("Sam Lee", "12:17 PM")
+        );
+        assert_eq!(row.unread.as_deref(), Some("3"));
+        assert!(row.is_unread && row.is_active && !row.is_note);
+        assert_eq!((row.initials.as_str(), row.hue), ("SL", hue_for("c1")));
+        assert!(
+            row.preview.contains("see you & Ana at 5"),
+            "{}",
+            row.preview
+        );
+        assert!(row.flags.is_empty());
+        assert_eq!(row.avatar_url.as_deref(), Some("mxc://beeper.com/abc"));
+        assert_eq!(row.network, "Signal");
+    }
+
+    #[test]
+    fn flags_drafts_and_large_counts() {
+        let mut state = state_with(json!([
+            {"id": "c1", "title": "", "unreadCount": 250, "isMuted": true, "draft": {"text": "half a &lt;thought&gt;"}},
+        ]));
+        state.set_pinned("c1", true);
+        let row = &rows(&state, View::Inbox, None, now())[0];
+        assert_eq!(row.title, "Untitled chat");
+        assert_eq!(row.initials, "?");
+        assert_eq!(row.unread.as_deref(), Some("99+"));
+        assert_eq!(row.preview, "Draft: half a <thought>");
+        assert_eq!(row.flags, vec![FLAG_PINNED, FLAG_MUTED, FLAG_DRAFT]);
+        assert!(!row.is_active);
+        assert_eq!(row.time, "");
+    }
+
+    #[test]
+    fn each_view_lists_its_own_chats() {
+        let mut state = state_with(json!([
+            {"id": "read", "title": "Read", "lastActivity": "2026-12-11T10:00:00Z"},
+            {"id": "new", "title": "New", "unreadCount": 1, "lastActivity": "2026-12-11T09:00:00Z"},
+            {"id": "old", "title": "Old", "isArchived": true, "lastActivity": "2026-12-01T09:00:00Z"},
+            {"id": "part", "title": "Part", "mergedIntoChatID": "read", "unreadCount": 4},
+        ]));
+        let ids = |state: &State, view| {
+            rows(state, view, None, now())
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&state, View::Inbox), ["read", "new"]);
+        assert_eq!(ids(&state, View::Unread), ["new"]);
+        assert_eq!(ids(&state, View::Archive), ["old"]);
+        state.set_pinned("new", true);
+        assert_eq!(ids(&state, View::Inbox), ["new", "read"]);
+    }
+
+    #[test]
+    fn an_archived_chat_with_unread_messages_is_in_the_unread_view() {
+        let state = state_with(
+            json!([{"id": "old", "title": "Old", "isArchived": true, "unreadCount": 2}]),
+        );
+        assert_eq!(rows(&state, View::Unread, None, now()).len(), 1);
+        assert!(rows(&state, View::Inbox, None, now()).is_empty());
+    }
+
+    #[test]
+    fn a_note_to_self_is_labelled_as_a_note() {
+        let state = state_with(json!([
+            {"id": "n", "title": "Note to self", "type": "single", "draft": {"text": "later"},
+             "participants": {"items": [{"id": "me", "isSelf": true}]}},
+        ]));
+        let row = &rows(&state, View::Inbox, None, now())[0];
+        assert!(row.is_note);
+        assert_eq!(row.title, "Note");
+        assert!(!row.preview.starts_with("Draft: "), "{}", row.preview);
+        // The note chat is pinned unless the user unpinned it.
+        assert_eq!(row.flags, vec![FLAG_PINNED, FLAG_DRAFT]);
+    }
+
+    #[test]
+    fn the_empty_list_says_why_it_is_empty() {
+        assert_eq!(empty_note(&State::new()), "No chats loaded yet.");
+        assert_eq!(
+            empty_note(&state_with(json!([{"id": "c"}]))),
+            "Nothing in this view."
+        );
+    }
+
+    #[test]
+    fn live_status_labels() {
+        assert_eq!(live_label(EventStatus::Ready), "live");
+        assert_eq!(live_label(EventStatus::Connected), "live");
+        assert_eq!(live_label(EventStatus::Connecting), "connecting\u{2026}");
+        assert_eq!(
+            live_label(EventStatus::Reconnecting),
+            "reconnecting\u{2026}"
+        );
+        assert_eq!(live_label(EventStatus::Disconnected), "offline");
+        assert_eq!(live_label(EventStatus::Idle), "offline");
+        assert_eq!(live_label(EventStatus::Error), "connection error");
+        assert_eq!(live_label(EventStatus::Unauthenticated), "signed out");
+    }
+
+    #[test]
+    fn account_badges_are_short_and_say_who_and_how() {
+        let mut state = State::new();
+        let accounts = json!([
+            {"accountID": "wa-1", "network": "WhatsApp Business", "user": {"id": "u", "fullName": "Me Myself"}, "status": "connected"},
+            {"accountID": "local-signal", "bridge": {"id": "signal"}},
+            {"accountID": "bare"},
+        ]);
+        state.set_accounts(serde_json::from_value(accounts).unwrap());
+        assert_eq!(
+            account_badges(&state),
+            vec![
+                Badge {
+                    text: "WhatsApp B".into(),
+                    title: "Me Myself \u{b7} connected".into()
+                },
+                Badge {
+                    text: "signal".into(),
+                    title: "local-signal \u{b7} undefined".into()
+                },
+                Badge {
+                    text: "bare".into(),
+                    title: "bare \u{b7} undefined".into()
+                },
+            ]
+        );
+    }
+}
