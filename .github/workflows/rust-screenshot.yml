@@ -1,9 +1,16 @@
 # Runs the Rust app on made-up data on a Windows runner and keeps pictures
-# of its window. Started by hand. Nothing is published.
+# of its window. Started by hand, or by a push to a stage branch that
+# changes this file or the demo. Nothing is published.
 name: Rust screenshots
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - "rust-stage-*"
+    paths:
+      - ".github/workflows/rust-screenshot.yml"
+      - "crates/app/examples/**"
 
 permissions:
   contents: read
