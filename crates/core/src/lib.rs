@@ -18,6 +18,7 @@ pub mod focus_read;
 pub mod inbox_chats;
 pub mod jsstr;
 pub mod mark_all_read;
+pub mod media;
 pub mod media_kind;
 pub mod model;
 pub mod notify;
