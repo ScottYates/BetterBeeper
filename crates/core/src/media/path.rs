@@ -241,7 +241,15 @@ impl MediaRoots {
         if !roots.iter().any(|root| within_root(&resolved, root)) {
             return false;
         }
-        real_path(&resolved).is_some_and(|real| roots.iter().any(|root| within_root(&real, root)))
+        // A folder's real path is looked up now, not only when it was
+        // allowed: it may not have existed then, and its real path can be
+        // spelled differently from the one it was allowed by.
+        real_path(&resolved).is_some_and(|real| {
+            roots.iter().any(|root| {
+                within_root(&real, root)
+                    || real_path(root).is_some_and(|root| within_root(&real, &root))
+            })
+        })
     }
 }
 

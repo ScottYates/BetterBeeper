@@ -279,3 +279,26 @@ fn the_long_form_windows_gives_a_real_path_is_the_same_folder() {
         PathBuf::from("/home/me")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_allowed_before_it_exists_is_matched_by_its_real_path_later() {
+    // Windows hands out temp paths in a short form (RUNNER~1) whose real
+    // path is spelled differently, and Beeper's folder may not exist when
+    // the app starts. A link stands in for the short form here.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let roots = MediaRoots::new();
+    roots.allow(&link.join("media"));
+    std::fs::create_dir_all(real.join("media")).unwrap();
+    std::fs::write(real.join("media").join("a.png"), "png").unwrap();
+    std::fs::write(real.join("outside.txt"), "no").unwrap();
+
+    assert!(roots.is_allowed(&link.join("media").join("a.png")));
+    assert!(!roots.is_allowed(&link.join("outside.txt")));
+    assert!(!roots.is_allowed(&link.join("media").join("..").join("outside.txt")));
+}

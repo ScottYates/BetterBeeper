@@ -86,8 +86,15 @@ async fn a_pushed_frame_arrives_with_its_kind() {
             frame
         }
     );
+    // The answer to the subscription can arrive after the pushed frame, so
+    // the frame is looked for by its type, not by its place.
     let recent = &events.debug_state()["recentFrames"];
-    let last = recent.as_array().unwrap().last().unwrap();
+    let last = recent
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|f| f["type"] == "message.upserted")
+        .expect("the pushed frame is not among the recent frames");
     assert_eq!(
         (&last["type"], &last["chatID"], &last["ids"]),
         (&json!("message.upserted"), &json!("c1"), &json!(2))
@@ -242,7 +249,9 @@ async fn a_lost_connection_is_retried_with_a_growing_delay_and_never_in_a_tight_
 
     // Nobody is listening for a while. Count the attempts: with delays of
     // 20, 40, 80, 80... ms there can be only a handful in 400 ms.
-    let window = Duration::from_millis(400);
+    // Windows takes about two seconds to report that nothing is listening,
+    // so each attempt is that much longer there.
+    let window = Duration::from_millis(if cfg!(windows) { 6000 } else { 400 });
     let mut connecting = 0;
     let _ = timeout(window, async {
         loop {
@@ -258,7 +267,7 @@ async fn a_lost_connection_is_retried_with_a_growing_delay_and_never_in_a_tight_
     .await;
     assert!(
         (2..=8).contains(&connecting),
-        "{connecting} attempts in 400 ms at the 80 ms maximum delay"
+        "{connecting} attempts in {window:?} at the 80 ms maximum delay"
     );
 
     // Beeper comes back on the same port: the stream recovers on its own and

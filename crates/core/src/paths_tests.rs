@@ -10,7 +10,15 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
             if meta.is_dir() {
                 stack.push(entry.path());
             }
-            out.push((entry.path(), meta.len(), meta.modified().unwrap()));
+            // A folder's own time is left out: Windows sets it some time
+            // after a file is written into the folder, which reads as a
+            // change nobody made. A file added or removed still shows.
+            let modified = if meta.is_dir() {
+                SystemTime::UNIX_EPOCH
+            } else {
+                meta.modified().unwrap()
+            };
+            out.push((entry.path(), meta.len(), modified));
         }
     }
     out.sort();

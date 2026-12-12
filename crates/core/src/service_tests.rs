@@ -87,8 +87,14 @@ async fn with_no_token_bootstrap_says_not_connected_and_what_discovery_found() {
 #[tokio::test]
 async fn an_unreachable_beeper_is_an_answer_not_an_error() {
     let f = fixture().await;
-    let port = f.fake.port();
-    f.service.inner.endpoints.lock().unwrap().base_url = format!("http://127.0.0.1:{}", port + 1);
+    // A port nothing listens on: taken from the system, then given back.
+    // (The port after the fake's is no good: Windows hands ports out in
+    // order, so it is likely another test's server.)
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    f.service.inner.endpoints.lock().unwrap().base_url = format!("http://127.0.0.1:{port}");
     let Fixture { fake, service, .. } = f;
     fake.stop().await;
     let discovery = service.discover().await;
@@ -660,7 +666,8 @@ async fn the_apps_own_media_folder_exists_and_is_allowed_from_the_first_start() 
         root.is_dir(),
         "the media folder is not there until something is stored"
     );
-    let canonical = std::fs::canonicalize(&root).unwrap();
+    // Windows gives the real path in its long form; the roots hold the plain one.
+    let canonical = crate::media::path::strip_verbatim(&std::fs::canonicalize(&root).unwrap());
     assert!(f.service.media_roots().roots().contains(&canonical));
     f.service.shutdown();
 }
