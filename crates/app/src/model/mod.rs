@@ -5,3 +5,4 @@ pub mod format;
 pub mod layout;
 pub mod sidebar;
 pub mod theme;
+pub mod thread;

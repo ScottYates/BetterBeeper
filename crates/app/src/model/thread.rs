@@ -1,0 +1,866 @@
+//! What a thread draws: day separators and message rows. Ported from
+//! `thread.js` (`renderAll`, `messageNode`, `collapsedNode`,
+//! `messageSummary`, `metaNode`, `reactionsNode`, `attachmentsNode`,
+//! `replyQuoteNode`, `chatSubtitle`, `renderableFrom`).
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use bb_core::bridge_placeholder::split_bridge_placeholder;
+use bb_core::entities::{clip_text, decode_entities};
+use bb_core::jsstr::utf16_prefix;
+use bb_core::media_kind::{MediaKind, media_kind};
+use bb_core::model::{Attachment, Chat, Message, parse_date};
+use bb_core::read_receipts::{delivery_text, delivery_time, self_reader_ids};
+use bb_core::rich_text::{RichText, render};
+use bb_core::send_status::{SendState, send_state};
+use bb_core::state::State;
+use chrono::{DateTime, FixedOffset};
+use serde_json::Value;
+
+use super::format::{day_key, day_label, file_size, full_time, hue_for, initials, message_time};
+
+pub const DELETED_TEXT: &str = "This message was deleted";
+pub const MISSING_TEXT: &str = "Attachment could not be downloaded";
+pub const EMPTY_TEXT: &str = "No messages here yet.";
+pub const EARLIER_TEXT: &str = "Scroll up for earlier messages";
+pub const LOADING_TEXT: &str = "Loading messages\u{2026}";
+pub const FAILED_TEXT: &str = "Could not load messages. Beeper may still be indexing this chat.";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThreadItem {
+    Day(String),
+    Message(Box<MessageRow>),
+}
+
+impl ThreadItem {
+    /// What tells this item from any other, for matching one drawing of the
+    /// thread with the next.
+    pub fn key(&self) -> String {
+        match self {
+            ThreadItem::Day(label) => format!("day:{label}"),
+            ThreadItem::Message(row) => format!("msg:{}", row.id),
+        }
+    }
+
+    pub fn signature(&self) -> u64 {
+        match self {
+            ThreadItem::Day(label) => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                label.hash(&mut hasher);
+                hasher.finish()
+            }
+            ThreadItem::Message(row) => row.signature,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    Text(RichText),
+    /// The sender's words, under a note that an attachment is missing.
+    TextWithMissing(RichText),
+    Missing,
+    Deleted,
+    /// A message with nothing to show but its kind, such as `[location]`.
+    Kind(String),
+    /// Hidden on this device: one line that says what it was.
+    Collapsed(String),
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentRow {
+    pub kind: MediaKind,
+    pub name: String,
+    pub size: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionChip {
+    pub label: String,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetaBit {
+    Edited,
+    Status {
+        state: SendState,
+        label: &'static str,
+    },
+    Seen {
+        text: String,
+        title: String,
+    },
+    /// The links of the message, by address.
+    Links {
+        title: String,
+        first_url: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyQuote {
+    pub text: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageRow {
+    pub id: String,
+    pub outgoing: bool,
+    /// The first message of a run by one sender, or of a day.
+    pub first_of_run: bool,
+    /// The sender's name, where the Electron app writes it above the bubble.
+    pub author: Option<String>,
+    pub initials: String,
+    pub hue: u16,
+    pub reply: Option<ReplyQuote>,
+    pub body: Body,
+    pub attachments: Vec<AttachmentRow>,
+    pub time: String,
+    pub full_time: String,
+    pub reactions: Vec<ReactionChip>,
+    pub meta: Vec<MetaBit>,
+    /// Changes when anything the row draws changes.
+    pub signature: u64,
+}
+
+pub fn status_label(state: SendState) -> &'static str {
+    match state {
+        SendState::Pending => "\u{23F3} sending\u{2026}",
+        SendState::Sent => "\u{2713}",
+        SendState::Failed => "\u{2715} failed",
+    }
+}
+
+fn is_image(attachment: &Attachment) -> bool {
+    attachment.type_.as_deref() == Some("img")
+        || attachment
+            .mime_type
+            .as_deref()
+            .is_some_and(|mime| mime.to_ascii_lowercase().starts_with("image/"))
+}
+
+fn kind_label(message: &Message) -> Option<String> {
+    message
+        .type_
+        .as_deref()
+        .filter(|kind| !kind.is_empty())
+        .map(|kind| format!("[{}]", kind.to_lowercase()))
+}
+
+fn attachment_name(attachment: &Attachment) -> Option<&str> {
+    attachment
+        .file_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+}
+
+/// One line that says what a message is, for a message shown collapsed.
+pub fn message_summary(message: &Message) -> String {
+    let text = message.text.as_deref().unwrap_or("").trim();
+    if !text.is_empty() {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return utf16_prefix(&flat, 120).to_owned();
+    }
+    if let Some(first) = message.attachments.first() {
+        if is_image(first) {
+            return "Photo".to_owned();
+        }
+        return attachment_name(first).unwrap_or("Attachment").to_owned();
+    }
+    kind_label(message).unwrap_or_else(|| "Message".to_owned())
+}
+
+/// The line under the chat's name in the thread header.
+pub fn subtitle(chat: &Chat) -> String {
+    let text = |value: Option<&str>| value.filter(|v| !v.is_empty()).map(str::to_owned);
+    let mut parts = vec![
+        text(chat.network.as_deref())
+            .or_else(|| text(chat.account_id.as_deref()))
+            .unwrap_or_else(|| "Beeper".to_owned()),
+    ];
+    if chat.type_.as_deref() == Some("group") {
+        let total = chat
+            .participants
+            .as_ref()
+            .and_then(|p| p.total)
+            .filter(|n| *n > 0);
+        parts.push(match total {
+            Some(total) => format!("{total} members"),
+            None => "Group".to_owned(),
+        });
+    } else if let Some(phone) = chat
+        .people()
+        .iter()
+        .find(|person| !person.is_self)
+        .and_then(|person| text(person.phone_number.as_deref()))
+    {
+        parts.push(phone);
+    }
+    if chat.is_read_only {
+        parts.push("read-only".to_owned());
+    }
+    if let Some(seconds) = chat.message_expiry_seconds.filter(|s| *s > 0) {
+        parts.push(format!("disappearing ({seconds}s)"));
+    }
+    parts.join(" \u{b7} ")
+}
+
+/// The messages a thread shows: not hidden by Beeper, and not deleted on
+/// this device.
+pub fn renderable<'a>(messages: &'a [Message], state: &State) -> Vec<&'a Message> {
+    messages
+        .iter()
+        .filter(|m| !m.is_hidden && !state.is_message_deleted(&m.id))
+        .collect()
+}
+
+fn body_of(message: &Message, state: &State) -> Body {
+    if state.is_message_hidden(&message.id) {
+        return Body::Collapsed(message_summary(message));
+    }
+    let split = split_bridge_placeholder(message.text.as_deref().unwrap_or(""));
+    if !message.is_deleted && !split.text.is_empty() {
+        let rich = render(&split.text, None);
+        return if split.missing {
+            Body::TextWithMissing(rich)
+        } else {
+            Body::Text(rich)
+        };
+    }
+    if message.is_deleted {
+        Body::Deleted
+    } else if split.missing {
+        Body::Missing
+    } else if message.attachments.is_empty() {
+        Body::Kind(kind_label(message).unwrap_or_default())
+    } else {
+        Body::None
+    }
+}
+
+fn reply_of(message: &Message, by_id: &HashMap<&str, &Message>) -> Option<ReplyQuote> {
+    let linked = message
+        .linked_message_id
+        .as_deref()
+        .filter(|id| !id.is_empty())?;
+    let original = by_id.get(linked);
+    let raw = original
+        .map(|m| {
+            m.text
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .or(m.type_.as_deref())
+                .unwrap_or("")
+        })
+        .unwrap_or("");
+    let text = if raw.is_empty() {
+        "Original message".to_owned()
+    } else {
+        decode_entities(raw)
+    };
+    let who = original
+        .and_then(|m| m.sender_name.as_deref())
+        .filter(|name| !name.is_empty());
+    let clipped = clip_text(&text, 90);
+    Some(ReplyQuote {
+        text: match who {
+            Some(who) => format!("{who}: {clipped}"),
+            None => clipped,
+        },
+        title: clip_text(&text, 300),
+    })
+}
+
+fn reactions_of(message: &Message, self_id: Option<&str>) -> Vec<ReactionChip> {
+    message
+        .reactions
+        .iter()
+        .map(|reaction| {
+            let mine = reaction
+                .is_self
+                .unwrap_or_else(|| match (&reaction.user_ids, self_id) {
+                    (Some(ids), Some(me)) if !me.is_empty() => ids.iter().any(|id| id == me),
+                    _ => false,
+                });
+            ReactionChip {
+                label: format!(
+                    "{} {}",
+                    reaction.key().unwrap_or("?"),
+                    reaction.count().unwrap_or(1)
+                ),
+                mine,
+            }
+        })
+        .collect()
+}
+
+fn meta_of(message: &Message, chat: &Chat, zone: FixedOffset) -> Vec<MetaBit> {
+    let mut bits = Vec::new();
+    if message.edited_timestamp.is_some() {
+        bits.push(MetaBit::Edited);
+    }
+    let delivery = message
+        .is_sender
+        .then(|| delivery_time(message, &self_reader_ids(chat, message)))
+        .flatten();
+    let sent = message.timestamp.as_ref().map(|ts| ts.as_js_string());
+    let receipt = match &delivery {
+        Some(when) => delivery_text(Some(when), sent.as_deref(), &zone),
+        None => String::new(),
+    };
+    if message.is_sender {
+        let state = send_state(message);
+        if receipt.is_empty() || state != SendState::Sent {
+            bits.push(MetaBit::Status {
+                state,
+                label: status_label(state),
+            });
+        }
+    }
+    if !receipt.is_empty() {
+        let at = delivery.as_deref().and_then(parse_date);
+        bits.push(MetaBit::Seen {
+            text: receipt,
+            title: format!("Read by them at {}", full_time(at, zone)),
+        });
+    }
+    if !message.links.is_empty() {
+        let field = |link: &Value, name: &str| {
+            link.get(name)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let title = message
+            .links
+            .iter()
+            .map(|link| {
+                field(link, "url")
+                    .or_else(|| field(link, "title"))
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first_url = message.links.iter().find_map(|link| field(link, "url"));
+        bits.push(MetaBit::Links { title, first_url });
+    }
+    bits
+}
+
+/// The items of a thread, oldest first.
+pub fn items(
+    chat: &Chat,
+    messages: &[Message],
+    state: &State,
+    now: DateTime<FixedOffset>,
+) -> Vec<ThreadItem> {
+    let zone = *now.offset();
+    let is_single = chat.type_.as_deref() == Some("single");
+    let mut by_id: HashMap<&str, &Message> = HashMap::new();
+    for message in messages {
+        by_id.entry(message.id.as_str()).or_insert(message);
+    }
+
+    let mut out = Vec::new();
+    let mut last_day = None;
+    let mut previous: Option<&Message> = None;
+    for message in renderable(messages, state) {
+        let ts = message.timestamp.as_ref().map(|ts| ts.millis());
+        let day = ts.map(|ts| day_key(ts, zone));
+        if day != last_day || out.is_empty() {
+            if let Some(ts) = ts.filter(|ts| *ts != 0) {
+                out.push(ThreadItem::Day(day_label(Some(ts), now)));
+            }
+            last_day = day;
+            previous = None;
+        }
+        let first_of_run = previous.is_none_or(|p| p.sender_id != message.sender_id);
+        let self_id = message
+            .account_id
+            .as_deref()
+            .and_then(|id| state.self_user_id_for(id));
+        let sender = message.sender_name.as_deref().filter(|n| !n.is_empty());
+        let sender_id = message.sender_id.as_deref().filter(|n| !n.is_empty());
+        let author = (!message.is_sender && first_of_run && !is_single)
+            .then(|| sender.or(sender_id).unwrap_or("Unknown").to_owned());
+        let hidden = state.is_message_hidden(&message.id);
+        let mut row = MessageRow {
+            id: message.id.clone(),
+            outgoing: message.is_sender,
+            first_of_run,
+            author,
+            initials: initials(sender.unwrap_or("?")),
+            hue: hue_for(sender_id.or(sender).unwrap_or("?")),
+            reply: reply_of(message, &by_id),
+            body: body_of(message, state),
+            // A collapsed message shows only its one line.
+            attachments: if hidden {
+                Vec::new()
+            } else {
+                message
+                    .attachments
+                    .iter()
+                    .map(|a| AttachmentRow {
+                        kind: media_kind(a),
+                        name: attachment_name(a).unwrap_or("Attachment").to_owned(),
+                        size: file_size(a.file_size),
+                    })
+                    .collect()
+            },
+            time: if hidden {
+                String::new()
+            } else {
+                message_time(ts, zone)
+            },
+            full_time: if hidden {
+                String::new()
+            } else {
+                full_time(ts, zone)
+            },
+            reactions: if hidden {
+                Vec::new()
+            } else {
+                reactions_of(message, self_id)
+            },
+            meta: if hidden {
+                Vec::new()
+            } else {
+                meta_of(message, chat, zone)
+            },
+            signature: 0,
+        };
+        row.signature = signature_of(&row);
+        out.push(ThreadItem::Message(Box::new(row)));
+        previous = Some(message);
+    }
+    out
+}
+
+fn signature_of(row: &MessageRow) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // Every field is drawn, and all of them print, so the printed form
+    // covers the row.
+    format!("{row:?}").hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Friday 2026-12-11, 18:00 UTC.
+    fn now() -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-12-11T18:00:00Z").unwrap()
+    }
+
+    fn msg(value: Value) -> Message {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn chat(value: Value) -> Chat {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn single() -> Chat {
+        chat(
+            json!({"id": "d", "type": "single", "participants": {"items": [
+            {"id": "@me:x", "isSelf": true}, {"id": "@them:x"}]}}),
+        )
+    }
+
+    fn only_row(message: Value, state: &State) -> MessageRow {
+        let list = [msg(message)];
+        match items(&single(), &list, state, now()).pop().unwrap() {
+            ThreadItem::Message(row) => *row,
+            other => panic!("not a message: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn days_and_runs_are_marked() {
+        let c = chat(json!({"id": "g", "type": "group"}));
+        let list = [
+            msg(
+                json!({"id": "1", "senderID": "a", "senderName": "Ana", "text": "hi", "timestamp": "2026-12-10T22:00:00Z"}),
+            ),
+            msg(
+                json!({"id": "2", "senderID": "a", "senderName": "Ana", "text": "there", "timestamp": "2026-12-10T22:01:00Z"}),
+            ),
+            msg(
+                json!({"id": "3", "senderID": "b", "text": "yo", "timestamp": "2026-12-11T09:00:00Z"}),
+            ),
+            msg(
+                json!({"id": "4", "senderID": "me", "isSender": true, "text": "ok", "timestamp": "2026-12-11T09:01:00Z"}),
+            ),
+            msg(
+                json!({"id": "5", "senderID": "me", "isSender": true, "text": "bye", "timestamp": "2026-12-11T09:02:00Z"}),
+            ),
+        ];
+        let got = items(&c, &list, &State::new(), now());
+        let shape: Vec<String> = got
+            .iter()
+            .map(|i| match i {
+                ThreadItem::Day(label) => format!("day:{label}"),
+                ThreadItem::Message(m) => format!("{}:{}:{:?}", m.id, m.first_of_run, m.author),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "day:Yesterday",
+                "1:true:Some(\"Ana\")",
+                "2:false:None",
+                "day:Today",
+                "3:true:Some(\"b\")",
+                "4:true:None",
+                "5:false:None",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_day_starts_a_new_run_for_the_same_sender() {
+        let c = chat(json!({"id": "g", "type": "group"}));
+        let list = [
+            msg(
+                json!({"id": "1", "senderID": "a", "senderName": "Ana", "text": "late", "timestamp": "2026-12-10T23:59:00Z"}),
+            ),
+            msg(
+                json!({"id": "2", "senderID": "a", "senderName": "Ana", "text": "early", "timestamp": "2026-12-11T00:01:00Z"}),
+            ),
+        ];
+        let got = items(&c, &list, &State::new(), now());
+        let ThreadItem::Message(second) = &got[3] else {
+            panic!()
+        };
+        assert!(second.first_of_run);
+        assert_eq!(second.author.as_deref(), Some("Ana"));
+    }
+
+    #[test]
+    fn a_direct_chat_names_nobody() {
+        let row = only_row(
+            json!({"id": "1", "senderID": "a", "senderName": "Ana Lee", "text": "hi", "timestamp": "2026-12-11T09:00:00Z"}),
+            &State::new(),
+        );
+        assert_eq!(row.author, None);
+        assert_eq!(row.time, "9:00 AM");
+        assert_eq!(row.full_time, "Fri, Dec 11, 9:00 AM");
+        assert_eq!((row.initials.as_str(), row.hue), ("AL", hue_for("a")));
+        assert!(!row.outgoing);
+    }
+
+    #[test]
+    fn a_sender_with_no_name_is_shown_by_id_or_as_unknown() {
+        let c = chat(json!({"id": "g", "type": "group"}));
+        let list = [msg(
+            json!({"id": "1", "text": "x", "timestamp": "2026-12-11T09:00:00Z"}),
+        )];
+        let ThreadItem::Message(row) = &items(&c, &list, &State::new(), now())[1] else {
+            panic!()
+        };
+        assert_eq!(row.author.as_deref(), Some("Unknown"));
+    }
+
+    #[test]
+    fn the_body_follows_the_electron_order() {
+        let plain = State::new();
+        let body = |m: Value, state: &State| only_row(m, state).body;
+        assert!(matches!(
+            body(json!({"id": "1", "text": "hello"}), &plain),
+            Body::Text(_)
+        ));
+        assert_eq!(
+            body(
+                json!({"id": "1", "text": "gone", "isDeleted": true}),
+                &plain
+            ),
+            Body::Deleted
+        );
+        assert_eq!(
+            body(json!({"id": "1", "type": "LOCATION"}), &plain),
+            Body::Kind("[location]".into())
+        );
+        assert_eq!(body(json!({"id": "1"}), &plain), Body::Kind(String::new()));
+        assert_eq!(
+            body(
+                json!({"id": "1", "attachments": [{"id": "a", "fileName": "a.pdf"}]}),
+                &plain
+            ),
+            Body::None
+        );
+        assert!(matches!(
+            body(
+                json!({"id": "1", "text": "Failed to download attachment\n\nhere's a deer"}),
+                &plain
+            ),
+            Body::TextWithMissing(_)
+        ));
+        assert_eq!(
+            body(
+                json!({"id": "1", "text": "Failed to download attachment\n\n"}),
+                &plain
+            ),
+            Body::Missing
+        );
+        let mut hidden = State::new();
+        hidden.set_message_hidden("1", true);
+        assert_eq!(
+            body(json!({"id": "1", "text": "  a\n\n b  "}), &hidden),
+            Body::Collapsed("a b".into())
+        );
+    }
+
+    #[test]
+    fn messages_deleted_here_or_hidden_by_beeper_are_not_listed() {
+        let mut state = State::new();
+        state.set_message_deleted("1", true);
+        let list = [
+            msg(json!({"id": "1", "text": "x", "timestamp": "2026-12-11T09:00:00Z"})),
+            msg(
+                json!({"id": "2", "text": "y", "isHidden": true, "timestamp": "2026-12-11T09:00:00Z"}),
+            ),
+        ];
+        assert!(items(&single(), &list, &state, now()).is_empty());
+    }
+
+    #[test]
+    fn summaries() {
+        assert_eq!(
+            message_summary(&msg(json!({"id": "1", "text": "x".repeat(300)}))).len(),
+            120
+        );
+        assert_eq!(
+            message_summary(&msg(
+                json!({"id": "1", "attachments": [{"id": "a", "type": "img"}]})
+            )),
+            "Photo"
+        );
+        assert_eq!(
+            message_summary(&msg(
+                json!({"id": "1", "attachments": [{"id": "a", "mimeType": "IMAGE/png"}]})
+            )),
+            "Photo"
+        );
+        assert_eq!(
+            message_summary(&msg(
+                json!({"id": "1", "attachments": [{"id": "a", "fileName": "a.pdf"}]})
+            )),
+            "a.pdf"
+        );
+        assert_eq!(
+            message_summary(&msg(json!({"id": "1", "attachments": [{"id": "a"}]}))),
+            "Attachment"
+        );
+        assert_eq!(
+            message_summary(&msg(json!({"id": "1", "type": "STICKER"}))),
+            "[sticker]"
+        );
+        assert_eq!(message_summary(&msg(json!({"id": "1"}))), "Message");
+    }
+
+    #[test]
+    fn meta_bits_for_an_outgoing_message() {
+        let bits = |m: Value| only_row(m, &State::new()).meta;
+        assert_eq!(
+            bits(json!({"id": "1", "text": "x", "isSender": true})),
+            vec![MetaBit::Status {
+                state: SendState::Sent,
+                label: "\u{2713}"
+            }]
+        );
+        assert_eq!(
+            bits(json!({"id": "local-1", "text": "x", "isSender": true, "sendStatus": "pending"})),
+            vec![MetaBit::Status {
+                state: SendState::Pending,
+                label: "\u{23F3} sending\u{2026}"
+            }]
+        );
+        assert_eq!(
+            bits(json!({"id": "local-1", "text": "x", "isSender": true, "sendStatus": "failed"})),
+            vec![MetaBit::Status {
+                state: SendState::Failed,
+                label: "\u{2715} failed"
+            }]
+        );
+        assert_eq!(
+            bits(json!({"id": "1", "text": "x", "editedTimestamp": "2026-12-11T09:00:00Z"})),
+            vec![MetaBit::Edited]
+        );
+        assert!(bits(json!({"id": "1", "text": "x"})).is_empty());
+    }
+
+    #[test]
+    fn a_read_receipt_takes_the_place_of_the_sent_tick() {
+        let row = only_row(
+            json!({"id": "1", "text": "x", "isSender": true, "senderID": "@me:x",
+                "timestamp": "2026-12-11T09:00:00Z", "seen": {"@them:x": "2026-12-11T09:05:00Z", "@me:x": "2026-12-11T09:00:01Z"}}),
+            &State::new(),
+        );
+        assert_eq!(
+            row.meta,
+            vec![MetaBit::Seen {
+                text: "\u{2713}\u{2713} 9:05 AM".into(),
+                title: "Read by them at Fri, Dec 11, 9:05 AM".into()
+            }]
+        );
+        // Someone else's message never carries a receipt.
+        let incoming = only_row(
+            json!({"id": "1", "text": "x", "senderID": "@them:x", "seen": {"@me:x": "2026-12-11T09:05:00Z"}}),
+            &State::new(),
+        );
+        assert!(incoming.meta.is_empty());
+    }
+
+    #[test]
+    fn links_are_listed_by_address() {
+        let row = only_row(
+            json!({"id": "1", "text": "x", "links": [{"title": "No address"}, {"url": "https://a.example", "title": "A"}]}),
+            &State::new(),
+        );
+        assert_eq!(
+            row.meta,
+            vec![MetaBit::Links {
+                title: "No address, https://a.example".into(),
+                first_url: Some("https://a.example".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn reaction_chips() {
+        let mut state = State::new();
+        state.set_accounts(
+            serde_json::from_value(json!([{"accountID": "acc", "user": {"id": "@me:x"}}])).unwrap(),
+        );
+        let row = only_row(
+            json!({"id": "1", "accountID": "acc", "text": "x", "reactions": [
+                {"reactionKey": "\u{1F44D}", "userIDs": ["@me:x", "@them:x"]},
+                {"key": "\u{2764}", "count": 5, "isSelf": false, "userIDs": ["@me:x"]},
+                {"userIDs": ["@them:x"]},
+                {},
+            ]}),
+            &state,
+        );
+        assert_eq!(
+            row.reactions,
+            vec![
+                ReactionChip {
+                    label: "\u{1F44D} 2".into(),
+                    mine: true
+                },
+                ReactionChip {
+                    label: "\u{2764} 5".into(),
+                    mine: false
+                },
+                ReactionChip {
+                    label: "? 1".into(),
+                    mine: false
+                },
+                ReactionChip {
+                    label: "? 1".into(),
+                    mine: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reply_quotes_the_message_it_answers() {
+        let list = [
+            msg(
+                json!({"id": "1", "senderName": "Ana", "text": "Tom &amp; Jerry at 5?", "timestamp": "2026-12-11T09:00:00Z"}),
+            ),
+            msg(
+                json!({"id": "2", "linkedMessageID": "1", "text": "yes", "timestamp": "2026-12-11T09:01:00Z"}),
+            ),
+            msg(
+                json!({"id": "3", "linkedMessageID": "not-loaded", "text": "what?", "timestamp": "2026-12-11T09:02:00Z"}),
+            ),
+            msg(json!({"id": "4", "type": "LOCATION", "timestamp": "2026-12-11T09:03:00Z"})),
+            msg(
+                json!({"id": "5", "linkedMessageID": "4", "text": "where", "timestamp": "2026-12-11T09:04:00Z"}),
+            ),
+        ];
+        let got = items(&single(), &list, &State::new(), now());
+        let reply = |ix: usize| match &got[ix] {
+            ThreadItem::Message(row) => row.reply.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(reply(1), None);
+        assert_eq!(reply(2).unwrap().text, "Ana: Tom & Jerry at 5?");
+        assert_eq!(reply(3).unwrap().text, "Original message");
+        assert_eq!(reply(5).unwrap().text, "LOCATION");
+    }
+
+    #[test]
+    fn attachments_are_rows_with_a_name_and_a_size() {
+        let row = only_row(
+            json!({"id": "1", "attachments": [
+                {"id": "a", "fileName": "plan.pdf", "fileSize": 1536, "mimeType": "application/pdf"},
+                {"id": "b", "type": "img", "mimeType": "image/png"},
+            ]}),
+            &State::new(),
+        );
+        assert_eq!(
+            row.attachments,
+            vec![
+                AttachmentRow {
+                    kind: MediaKind::File,
+                    name: "plan.pdf".into(),
+                    size: "1.5 KB".into()
+                },
+                AttachmentRow {
+                    kind: MediaKind::Image,
+                    name: "Attachment".into(),
+                    size: String::new()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_to_what_a_row_draws_changes_its_signature() {
+        let base = json!({"id": "1", "text": "x", "timestamp": "2026-12-11T09:00:00Z"});
+        let mut reacted = base.clone();
+        reacted["reactions"] = json!([{"key": "+", "count": 1}]);
+        let a = only_row(base.clone(), &State::new());
+        let b = only_row(reacted, &State::new());
+        let again = only_row(base, &State::new());
+        assert_ne!(a.signature, b.signature);
+        assert_eq!(a.signature, again.signature);
+    }
+
+    #[test]
+    fn subtitles() {
+        assert_eq!(
+            subtitle(&chat(
+                json!({"id": "g", "type": "group", "network": "Signal", "participants": {"total": 7}})
+            )),
+            "Signal \u{b7} 7 members"
+        );
+        assert_eq!(
+            subtitle(&chat(
+                json!({"id": "g", "type": "group", "accountID": "wa-1"})
+            )),
+            "wa-1 \u{b7} Group"
+        );
+        assert_eq!(
+            subtitle(&chat(
+                json!({"id": "d", "type": "single", "isReadOnly": true, "messageExpirySeconds": 3600,
+                "participants": {"items": [{"id": "me", "isSelf": true}, {"id": "x", "phoneNumber": "+1 555 0100"}]}})
+            )),
+            "Beeper \u{b7} +1 555 0100 \u{b7} read-only \u{b7} disappearing (3600s)"
+        );
+        assert_eq!(
+            subtitle(&chat(json!({"id": "d", "type": "single"}))),
+            "Beeper"
+        );
+    }
+}
