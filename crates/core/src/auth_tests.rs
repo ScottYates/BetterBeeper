@@ -283,3 +283,41 @@ async fn revoking_tells_beeper_and_never_fails() {
     assert_eq!(gone.status, 0);
     assert!(gone.error.is_some());
 }
+
+#[tokio::test]
+async fn a_connection_that_says_nothing_does_not_hold_up_the_approval() {
+    // Browsers open connections ahead of need and may never use them.
+    let fake = FakeBeeper::start().await;
+    let open = |url: &str| {
+        let consent = reqwest::Url::parse(url).unwrap();
+        let redirect = consent
+            .query_pairs()
+            .find(|(k, _)| k == "redirect_uri")
+            .unwrap()
+            .1
+            .into_owned();
+        let port = reqwest::Url::parse(&redirect).unwrap().port().unwrap();
+        let url = url.to_owned();
+        tokio::spawn(async move {
+            let idle = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(url)
+                .send()
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(idle);
+        });
+        Ok(())
+    };
+    let credentials = authorize_within(&fake.base_url(), open, Duration::from_millis(1500))
+        .await
+        .unwrap();
+    assert_eq!(credentials["accessToken"], fake.token());
+}

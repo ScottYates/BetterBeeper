@@ -451,3 +451,30 @@ fn the_oldest_of_a_page_reads_every_timestamp_shape() {
     assert_eq!(oldest_of(&[]), None);
     assert_eq!(PAGE_LIMIT, 20);
 }
+
+#[tokio::test]
+async fn a_walk_that_panics_fails_its_job_and_frees_its_slot() {
+    let page = |chat_id: &str, _: &Paging, _: usize| {
+        assert!(!chat_id.starts_with("bad"), "a page that cannot be handled");
+        Ok(json!({"items": [msg(1)], "hasMore": false}))
+    };
+    let (_dir, store, _io, sync) = scripted(page, Duration::ZERO);
+    for chat in ["bad1", "bad2", "bad3", "good1", "good2"] {
+        sync.request(chat);
+    }
+    tokio::time::timeout(Duration::from_secs(5), sync.drain())
+        .await
+        .expect("the queue never emptied");
+    let status = sync.status().unwrap();
+    assert_eq!(
+        status.running, 0,
+        "a panicked walk kept its slot: {:?}",
+        status.running_chats
+    );
+    let state = |id: &str| status.jobs.iter().find(|j| j.chat_id == id).unwrap().state;
+    assert_eq!(state("bad1"), JobState::Failed);
+    assert_eq!(state("good2"), JobState::Done);
+    assert!(store.is_complete("good1").unwrap());
+    // The chat can be asked for again.
+    assert!(sync.request("bad1"));
+}

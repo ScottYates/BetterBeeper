@@ -192,13 +192,29 @@ async fn answer(mut socket: tokio::net::TcpStream) -> Option<Callback> {
     callback.filter(|c| c.code.is_some() || c.error.is_some())
 }
 
+/// How long one connection to the listener is given to send its request.
+const CONNECTION_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Waits for the browser to arrive at the loopback listener.
+///
+/// Every connection is answered on its own. A browser opens connections
+/// ahead of need and may never send anything on them, and one such
+/// connection must not keep the real redirect waiting behind it.
 async fn wait_for_callback(listener: &TcpListener) -> Callback {
+    let (found, mut callbacks) = tokio::sync::mpsc::unbounded_channel();
     loop {
-        if let Ok((socket, _)) = listener.accept().await
-            && let Some(callback) = answer(socket).await
-        {
-            return callback;
+        tokio::select! {
+            Some(callback) = callbacks.recv() => return callback,
+            accepted = listener.accept() => {
+                let Ok((socket, _)) = accepted else { continue };
+                let found = found.clone();
+                tokio::spawn(async move {
+                    let answered = tokio::time::timeout(CONNECTION_READ_TIMEOUT, answer(socket)).await;
+                    if let Ok(Some(callback)) = answered {
+                        let _ = found.send(callback);
+                    }
+                });
+            }
         }
     }
 }

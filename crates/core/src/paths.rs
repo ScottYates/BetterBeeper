@@ -104,24 +104,58 @@ pub fn seed_from_legacy(dirs: &DataDirs) -> Result<SeedReport> {
             report.settings = true;
         }
 
-        // The database and, when the Electron app is running, the two files
-        // that hold what it has not yet folded into it.
-        let history = legacy.join("history.db");
-        if history.is_file() && !dirs.data.join("history.db").exists() {
-            for suffix in ["", "-wal", "-shm"] {
-                let from = legacy.join(format!("history.db{suffix}"));
-                if from.is_file() {
-                    fs::copy(&from, dirs.data.join(format!("history.db{suffix}")))?;
-                }
-            }
-            report.history = true;
-        }
+        report.history = copy_history(legacy, &dirs.data);
     }
     fs::write(
         &marker,
         "The settings and message history of Better Beeper were copied here on first launch.\n",
     )?;
     Ok(report)
+}
+
+/// The files that make up the database: the file itself and the log of
+/// what the Electron app has not yet folded into it. The third file SQLite
+/// keeps beside them is an index it rebuilds, and is not copied.
+const HISTORY_FILES: [&str; 2] = ["history.db", "history.db-wal"];
+
+/// Whether a database file can be read all the way through.
+fn history_checks_out(file: &Path) -> bool {
+    let check = || -> rusqlite::Result<String> {
+        let db = rusqlite::Connection::open(file)?;
+        db.query_row("PRAGMA quick_check", [], |row| row.get(0))
+    };
+    check().is_ok_and(|answer| answer == "ok")
+}
+
+fn remove_history(data: &Path) {
+    for name in ["history.db", "history.db-wal", "history.db-shm"] {
+        let _ = fs::remove_file(data.join(name));
+    }
+}
+
+/// Copies the Electron app's history and keeps the copy only if it reads
+/// cleanly. Returns whether there is now a history in `data`.
+///
+/// The Electron app may be writing while the copy is made, and a copy
+/// caught between two of its writes can open and then fail on every read.
+/// So the copy is checked, made once more if it fails, and thrown away if
+/// it fails again: the app then starts with an empty history and fills it
+/// from Beeper. Nothing here is allowed to stop the app from starting.
+fn copy_history(legacy: &Path, data: &Path) -> bool {
+    if !legacy.join("history.db").is_file() || data.join("history.db").exists() {
+        return false;
+    }
+    for _attempt in 0..2 {
+        let copied = HISTORY_FILES.iter().all(|name| {
+            let from = legacy.join(name);
+            !from.is_file() || fs::copy(&from, data.join(name)).is_ok()
+        });
+        if copied && history_checks_out(&data.join("history.db")) {
+            return true;
+        }
+        remove_history(data);
+    }
+    false
 }
 
 #[cfg(test)]

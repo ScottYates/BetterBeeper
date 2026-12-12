@@ -185,3 +185,74 @@ fn files_already_here_are_not_overwritten() {
         "light"
     );
 }
+
+/// An Electron folder whose history is damaged past its first page: it
+/// opens, and then fails when read.
+fn with_damaged_history() -> (tempfile::TempDir, DataDirs) {
+    let (root, dirs) = with_electron("{}");
+    let legacy = dirs.legacy.clone().unwrap();
+    {
+        let store = crate::history::Store::open(&legacy, |_, _| {}).unwrap();
+        let rows: Vec<serde_json::Value> = (0..3000)
+            .map(|i| serde_json::json!({"id": format!("m{i}"), "timestamp": i, "text": "padding ".repeat(20)}))
+            .collect();
+        store.upsert_messages("big", &rows, None).unwrap();
+    }
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(legacy.join(format!("history.db{suffix}")));
+    }
+    let file = legacy.join("history.db");
+    let mut bytes = fs::read(&file).unwrap();
+    assert!(
+        bytes.len() > 64 * 1024,
+        "the fixture is too small to damage past its first pages"
+    );
+    for byte in &mut bytes[8192..] {
+        *byte = 0x5a;
+    }
+    fs::write(&file, bytes).unwrap();
+    (root, data_dirs_under(root_path(&dirs)))
+}
+
+fn root_path(dirs: &DataDirs) -> &Path {
+    &dirs.beeper_app_data
+}
+
+#[test]
+fn a_history_that_does_not_check_out_is_not_kept() {
+    let (_root, dirs) = with_damaged_history();
+    let legacy = dirs.legacy.clone().unwrap();
+    let before = listing(&legacy);
+    let report = seed_from_legacy(&dirs).unwrap();
+    assert!(!report.history, "a damaged history was kept");
+    assert!(!dirs.data.join("history.db").exists());
+    assert_eq!(listing(&legacy), before);
+    // The app starts with an empty history it can read and fill.
+    let store = crate::history::Store::open(&dirs.data, |_, _| {
+        panic!("a damaged copy was left to be found later")
+    })
+    .unwrap();
+    assert_eq!(store.chat_status("big").unwrap().count, 0);
+}
+
+#[test]
+fn only_the_database_and_its_log_are_copied() {
+    let (_root, dirs) = with_electron("{}");
+    let legacy = dirs.legacy.clone().unwrap();
+    fs::write(legacy.join("history.db-shm"), vec![0_u8; 32768]).unwrap();
+    assert!(seed_from_legacy(&dirs).unwrap().history);
+    let store = crate::history::Store::open(&dirs.data, |_, _| panic!("unreadable")).unwrap();
+    assert_eq!(store.page("c1", None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_history_that_cannot_be_copied_does_not_stop_the_app_from_starting() {
+    let (_root, dirs) = with_electron(r#"{"theme": "dark"}"#);
+    // Something is in the way where the copy would go.
+    fs::create_dir_all(dirs.data.join("history.db-wal")).unwrap();
+    let legacy = dirs.legacy.clone().unwrap();
+    fs::write(legacy.join("history.db-wal"), b"not a log").unwrap();
+    let report = seed_from_legacy(&dirs).unwrap();
+    assert!(report.settings);
+    assert!(!report.history);
+}

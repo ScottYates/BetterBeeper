@@ -234,3 +234,48 @@ fn a_root_that_is_a_link_allows_the_folder_it_points_at() {
     assert!(f.roots.is_allowed(&link.join("ab").join("photo.png")));
     assert!(f.roots.is_allowed(&f.allowed_file));
 }
+
+#[test]
+fn names_that_are_not_ascii_are_read_without_panicking() {
+    // A scheme is looked for in the first few bytes, which can fall inside a
+    // character when the path is not ASCII.
+    assert_eq!(
+        local_path_from("D:\\Фото\\cat.jpg"),
+        Some(PathBuf::from("D:\\Фото\\cat.jpg"))
+    );
+    assert_eq!(
+        local_path_from("/изображения/a.png"),
+        Some(PathBuf::from("/изображения/a.png"))
+    );
+    assert_eq!(local_path_from("abcé.jpg"), None);
+    assert_eq!(local_path_from("fileé"), None);
+    assert_eq!(
+        local_path_from("file:///home/José/a%20b.png"),
+        Some(PathBuf::from("/home/José/a b.png"))
+    );
+    for text in ["é", "файл", "dat\u{e9}:x", "htt\u{1F600}", "\u{1F600}"] {
+        assert!(!is_copyable_url(text), "{text}");
+        assert!(!is_remote_url(text), "{text}");
+        assert_eq!(data_url_bytes(text), None, "{text}");
+    }
+}
+
+#[test]
+fn the_long_form_windows_gives_a_real_path_is_the_same_folder() {
+    assert_eq!(
+        strip_verbatim(Path::new(r"\\?\C:\Users\me\media")),
+        PathBuf::from(r"C:\Users\me\media")
+    );
+    assert_eq!(
+        strip_verbatim(Path::new(r"\\?\UNC\server\share\a")),
+        PathBuf::from(r"\\server\share\a")
+    );
+    assert_eq!(
+        strip_verbatim(Path::new(r"C:\plain")),
+        PathBuf::from(r"C:\plain")
+    );
+    assert_eq!(
+        strip_verbatim(Path::new("/home/me")),
+        PathBuf::from("/home/me")
+    );
+}

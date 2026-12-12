@@ -298,6 +298,9 @@ impl Service {
             .as_ref()
             .map(|legacy| legacy.join("history-media"));
         let media = Arc::new(MediaStore::open(&dirs.data, legacy_media.as_deref()));
+        // The folder has to exist before it is allowed: the folder a link
+        // really points at can only be found for one that is there.
+        std::fs::create_dir_all(media.root())?;
         let roots = MediaRoots::new();
         for root in media.roots() {
             roots.allow(root);
@@ -835,7 +838,8 @@ impl Service {
     }
 
     /// Where an attachment can be shown from: the app's own copy, a file
-    /// Beeper already has, or whatever Beeper's download returns.
+    /// Beeper already has, or whatever Beeper's download returns. A file is
+    /// only ever named when it exists inside the folders media is kept in.
     pub async fn assets_resolve(&self, attachment: &Attachment) -> Resolved {
         let found = |path: Option<PathBuf>, url: Option<String>, owned_by_us: bool| Resolved {
             path,
@@ -853,7 +857,8 @@ impl Service {
             .filter(|src| !src.is_empty())
             .or_else(|| attachment.extra.get("imgURL").and_then(Value::as_str))
             .unwrap_or("");
-        if let Some(local) = crate::media::path::local_path_from(named) {
+        let allowed = |path: PathBuf| Some(path).filter(|path| self.inner.roots.is_allowed(path));
+        if let Some(local) = crate::media::path::local_path_from(named).and_then(allowed) {
             return found(Some(local), None, false);
         }
         if crate::media::path::is_remote_url(named) || named.starts_with("data:") {
@@ -869,8 +874,10 @@ impl Service {
             Ok(answer) => {
                 let src = answer.get("srcURL").and_then(Value::as_str).unwrap_or("");
                 match crate::media::path::local_path_from(src) {
-                    Some(path) => found(Some(path), None, false),
-                    None if !src.is_empty() => found(None, Some(src.to_owned()), false),
+                    Some(path) => found(allowed(path), None, false),
+                    None if crate::media::path::is_remote_url(src) => {
+                        found(None, Some(src.to_owned()), false)
+                    }
                     None => found(None, None, false),
                 }
             }
@@ -881,6 +888,18 @@ impl Service {
                 error: Some(err.to_string()),
             },
         }
+    }
+
+    /// Reads a media file for showing. Only a file inside the folders media
+    /// is kept in can be read: a path comes from a message, and a message is
+    /// not a trusted source of paths.
+    pub async fn read_media(&self, path: &Path) -> Result<Vec<u8>> {
+        if !self.inner.roots.is_allowed(path) {
+            return Err(Error::other(
+                "That file is not in a folder Better Beeper reads media from.",
+            ));
+        }
+        Ok(tokio::fs::read(path).await?)
     }
 
     // ---- history

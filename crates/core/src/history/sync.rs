@@ -418,7 +418,20 @@ fn pump<Io: SyncIo>(inner: &Arc<Inner<Io>>) {
         inner.announce(&chat_id, JobState::Started, kind);
         let task = inner.clone();
         inner.runtime.spawn(async move {
-            task.run_one(&chat_id, kind).await;
+            // The walk runs as a task of its own, so that if it panics the
+            // chat still gives its slot back and the queue keeps moving.
+            let walk = {
+                let (task, chat_id) = (task.clone(), chat_id.clone());
+                task.runtime
+                    .clone()
+                    .spawn(async move { task.run_one(&chat_id, kind).await })
+            };
+            if walk.await.is_err() {
+                task.note(&chat_id, true, |job| {
+                    job.state = JobState::Failed;
+                    job.error = Some("The sync of this chat stopped unexpectedly.".to_owned());
+                });
+            }
             let refresh_again = {
                 let mut queue = task.queue();
                 queue.in_flight.retain(|id| id != &chat_id);

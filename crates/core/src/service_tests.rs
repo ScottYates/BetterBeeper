@@ -423,7 +423,8 @@ async fn history_stored_before_its_attachments_were_copied_is_swept() {
 #[tokio::test]
 async fn an_attachment_is_resolved_saved_and_uploaded_again() {
     let f = signed_in().await;
-    let file = f.root.path().join("shared.txt");
+    let file = f.root.path().join("BeeperTexts").join("shared.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "share me").unwrap();
     let attachment: Attachment =
         serde_json::from_value(json!({"id": "mxc://x", "fileName": "..\\..\\shared.txt", "srcURL": file.to_string_lossy()})).unwrap();
@@ -624,4 +625,42 @@ fn the_last_handle_to_a_service_can_be_dropped_from_one_of_its_own_tasks() {
         finished.recv_timeout(Duration::from_secs(5)).is_ok(),
         "dropping the service inside its own runtime panicked"
     );
+}
+
+#[tokio::test]
+async fn a_file_outside_the_media_folders_is_not_handed_to_the_interface() {
+    let f = signed_in().await;
+    let private = f.root.path().join("private.txt");
+    std::fs::write(&private, "not media").unwrap();
+    let attachment: Attachment = serde_json::from_value(
+        json!({"id": "mxc://x", "fileName": "a.png", "srcURL": private.to_string_lossy()}),
+    )
+    .unwrap();
+    let resolved = f.service.assets_resolve(&attachment).await;
+    assert_eq!(
+        resolved.path, None,
+        "a path a message named was handed over unchecked"
+    );
+    assert!(f.service.read_media(&private).await.is_err());
+    let token = f.root.path().join("Better Beeper Rust").join("auth.json");
+    assert!(f.service.read_media(&token).await.is_err());
+
+    let media = f.root.path().join("BeeperTexts").join("ok.png");
+    std::fs::create_dir_all(media.parent().unwrap()).unwrap();
+    std::fs::write(&media, "png").unwrap();
+    assert_eq!(f.service.read_media(&media).await.unwrap(), b"png");
+    f.service.shutdown();
+}
+
+#[tokio::test]
+async fn the_apps_own_media_folder_exists_and_is_allowed_from_the_first_start() {
+    let f = fixture().await;
+    let root = f.service.media().root().to_path_buf();
+    assert!(
+        root.is_dir(),
+        "the media folder is not there until something is stored"
+    );
+    let canonical = std::fs::canonicalize(&root).unwrap();
+    assert!(f.service.media_roots().roots().contains(&canonical));
+    f.service.shutdown();
 }

@@ -15,10 +15,13 @@ use percent_encoding::percent_decode_str;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+/// Whether the text starts with `scheme:`, in any letter case. Compared as
+/// bytes, because the first few bytes of a path need not end on a character.
 fn has_scheme(value: &str, scheme: &str) -> bool {
-    value.get(..scheme.len() + 1).is_some_and(|head| {
-        head[..scheme.len()].eq_ignore_ascii_case(scheme) && head.ends_with(':')
-    })
+    let bytes = value.as_bytes();
+    bytes.len() > scheme.len()
+        && bytes[scheme.len()] == b':'
+        && bytes[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
 }
 
 /// Whether "Copy image" can read the picture behind this address: only
@@ -159,6 +162,27 @@ fn resolve(path: &Path) -> PathBuf {
     out
 }
 
+/// A path without the `\\?\` prefix Windows puts on the real path of a
+/// file. `\\?\C:\media` and `C:\media` are the same folder, and comparing
+/// one form with the other would find every file outside every root.
+pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{share}"))
+    } else if let Some(plain) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(plain)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// The path a file really has, links followed, in its plain form.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()
+        .map(|real| strip_verbatim(&real))
+}
+
 fn fold(path: &Path) -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
@@ -189,8 +213,8 @@ impl MediaRoots {
         if root.as_os_str().is_empty() {
             return;
         }
-        let resolved = resolve(root);
-        let real = std::fs::canonicalize(&resolved).ok();
+        let resolved = strip_verbatim(&resolve(root));
+        let real = real_path(&resolved);
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         for candidate in [Some(resolved), real].into_iter().flatten() {
             if !roots.contains(&candidate) {
@@ -213,14 +237,11 @@ impl MediaRoots {
             return false;
         }
         let roots = self.roots();
-        let resolved = resolve(file);
+        let resolved = strip_verbatim(&resolve(file));
         if !roots.iter().any(|root| within_root(&resolved, root)) {
             return false;
         }
-        match std::fs::canonicalize(&resolved) {
-            Ok(real) => roots.iter().any(|root| within_root(&real, root)),
-            Err(_) => false,
-        }
+        real_path(&resolved).is_some_and(|real| roots.iter().any(|root| within_root(&real, root)))
     }
 }
 
