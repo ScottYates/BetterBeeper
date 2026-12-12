@@ -8,5 +8,6 @@
 pub mod config;
 pub mod error;
 pub mod jsstr;
+pub mod model;
 
 pub use error::{Error, Result};
