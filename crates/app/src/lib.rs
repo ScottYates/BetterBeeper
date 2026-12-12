@@ -13,21 +13,38 @@ use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
 /// The name the side-by-side build goes by.
 pub const PRODUCT: &str = "Better Beeper Rust";
 
-/// Opens the main window and runs until it is closed.
+/// Opens the main window on this machine's Beeper Desktop and runs until
+/// the window is closed.
 pub fn run() {
-    gpui_platform::application().run(|cx| {
+    match store::backend::Backend::start(bb_core::paths::data_dirs()) {
+        Ok((backend, events)) => run_with(backend, events, None),
+        Err(error) => eprintln!("{PRODUCT}: could not start: {error}"),
+    }
+}
+
+/// Opens the main window on a service that is already running. `open_chat`
+/// names a chat to open once the chat list has it.
+pub fn run_with(
+    backend: store::backend::Backend,
+    events: tokio::sync::mpsc::UnboundedReceiver<bb_core::ServiceEvent>,
+    open_chat: Option<String>,
+) {
+    gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
-        let (backend, events) = match store::backend::Backend::start(bb_core::paths::data_dirs()) {
-            Ok(started) => started,
-            Err(error) => {
-                eprintln!("{PRODUCT}: could not start: {error}");
-                cx.quit();
-                return;
-            }
-        };
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
         let thread = cx.new(|cx| store::thread::ThreadStore::new(session.clone(), cx));
         store::live::pump(events, session.clone(), thread.clone(), cx);
+        if let Some(chat_id) = open_chat {
+            let thread = thread.clone();
+            let mut opened = false;
+            cx.observe(&session, move |session, cx| {
+                if !opened && session.read(cx).state().chat(&chat_id).is_some() {
+                    opened = true;
+                    thread.update(cx, |thread, cx| thread.open(&chat_id, cx));
+                }
+            })
+            .detach();
+        }
         let setting = model::theme::ThemeSetting::from_setting(&session.read(cx).settings().theme);
         let dark = !matches!(
             cx.window_appearance(),

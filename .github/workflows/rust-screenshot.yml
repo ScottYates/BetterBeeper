@@ -1,0 +1,60 @@
+# Runs the Rust app on made-up data on a Windows runner and keeps pictures
+# of its window. Started by hand. Nothing is published.
+name: Rust screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  screenshots:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the demo
+        run: cargo build --locked -p better-beeper-app --example demo
+
+      - name: Take the pictures
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force shots | Out-Null
+          function Shot($name, $vars) {
+            foreach ($key in 'BB_DEMO_OPEN', 'BB_DEMO_THEME', 'BB_DEMO_SIGNED_OUT') { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
+            foreach ($key in $vars.Keys) { Set-Item "Env:$key" $vars[$key] }
+            $app = Start-Process -FilePath target\debug\examples\demo.exe -PassThru
+            Start-Sleep -Seconds 12
+            $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.CopyFromScreen($screen.Left, $screen.Top, 0, 0, $bitmap.Size)
+            $bitmap.Save("shots\$name.png")
+            $graphics.Dispose(); $bitmap.Dispose()
+            "$name running=$(-not $app.HasExited)"
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Start-Sleep -Seconds 2
+          }
+          Shot 'dark-group' @{ BB_DEMO_OPEN = 'family'; BB_DEMO_THEME = 'dark' }
+          Shot 'light-group' @{ BB_DEMO_OPEN = 'family'; BB_DEMO_THEME = 'light' }
+          Shot 'dark-direct' @{ BB_DEMO_OPEN = 'sam'; BB_DEMO_THEME = 'dark' }
+          Shot 'dark-no-chat' @{ BB_DEMO_THEME = 'dark' }
+          Shot 'dark-connect' @{ BB_DEMO_THEME = 'dark'; BB_DEMO_SIGNED_OUT = '1' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-screenshots
+          path: shots/*.png
+          if-no-files-found: error

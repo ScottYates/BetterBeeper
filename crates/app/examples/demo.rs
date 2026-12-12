@@ -1,0 +1,195 @@
+//! The app window on made-up data, with no Beeper Desktop needed.
+//!
+//! A fake Beeper is started inside this process and filled with a few
+//! chats. Nothing is read from or written to the real data folders.
+//!
+//!     cargo run -p better-beeper-app --example demo
+//!
+//! `BB_DEMO_OPEN=<chat id>` opens a chat at start (`family`, `sam`, `work`).
+//! `BB_DEMO_THEME=light` or `dark` picks the theme.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use bb_core::Service;
+use bb_core::paths::data_dirs_under;
+use bb_core::service::Endpoints;
+use bb_core::testing::FakeBeeper;
+use bb_core::token_store::NoProtector;
+use better_beeper_app::store::backend::Backend;
+use serde_json::{Value, json};
+
+const ME: &str = "@me:beeper.com";
+
+fn at(minutes_ago: i64) -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    json!(now - minutes_ago * 60_000)
+}
+
+fn seed(fake: &FakeBeeper) {
+    fake.seed_account(json!({"accountID": "signal-1", "network": "Signal",
+        "user": {"id": ME, "fullName": "Scott"}, "status": "connected"}));
+    let me = json!({"id": ME, "fullName": "Scott", "isSelf": true});
+
+    fake.seed_chat(json!({"id": "family", "title": "Family", "type": "group", "network": "WhatsApp",
+        "accountID": "signal-1", "unreadCount": 3, "lastActivity": at(2),
+        "participants": {"total": 5, "items": [me, {"id": "@ana:x", "fullName": "Ana"}, {"id": "@tom:x", "fullName": "Tom"}]}}));
+    fake.seed_chat(json!({"id": "sam", "title": "Sam Lee", "type": "single", "network": "Signal",
+        "accountID": "signal-1", "isPinned": true, "lastActivity": at(40),
+        "participants": {"items": [me, {"id": "@sam:x", "fullName": "Sam Lee", "phoneNumber": "+1 555 0100"}]}}));
+    fake.seed_chat(
+        json!({"id": "work", "title": "Platform team", "type": "group", "network": "Slack",
+        "accountID": "signal-1", "isMuted": true, "unreadCount": 120, "lastActivity": at(60 * 26),
+        "draft": {"text": "I can take the on-call swap"},
+        "participants": {"total": 42, "items": [me, {"id": "@priya:x", "fullName": "Priya"}]}}),
+    );
+    fake.seed_chat(
+        json!({"id": "note", "title": "Note to self", "type": "single", "network": "Signal",
+        "accountID": "signal-1", "lastActivity": at(60 * 24 * 3), "participants": {"items": [me]}}),
+    );
+    for i in 0..30 {
+        fake.seed_chat(json!({"id": format!("old-{i}"), "title": format!("Older chat {}", i + 1), "type": "single",
+            "network": "Telegram", "accountID": "signal-1", "lastActivity": at(60 * 24 * (8 + i * 9))}));
+    }
+    fake.seed_chat(
+        json!({"id": "archived", "title": "Old project", "type": "group", "isArchived": true,
+        "accountID": "signal-1", "lastActivity": at(60 * 24 * 400)}),
+    );
+
+    let msg = |id: &str, chat: &str, who: (&str, &str), minutes_ago: i64, text: &str| {
+        json!({"id": id, "chatID": chat, "accountID": "signal-1", "senderID": who.0, "senderName": who.1,
+            "isSender": who.0 == ME, "timestamp": at(minutes_ago), "text": text})
+    };
+    let (ana, tom, scott) = (("@ana:x", "Ana"), ("@tom:x", "Tom"), (ME, "Scott"));
+    let mut family = vec![
+        msg(
+            "f1",
+            "family",
+            ana,
+            60 * 30,
+            "Is everyone still coming on Saturday?",
+        ),
+        msg(
+            "f2",
+            "family",
+            tom,
+            60 * 29,
+            "Yes. I will bring the **big** cooler and the folding chairs.",
+        ),
+        msg(
+            "f3",
+            "family",
+            scott,
+            60 * 28,
+            "Count me in. Directions are here: https://example.com/park/north-entrance",
+        ),
+        msg(
+            "f4",
+            "family",
+            ana,
+            60 * 5,
+            "<p>Shopping list:</p><ul><li>Charcoal</li><li>Corn</li><li>Lemonade</li></ul><blockquote>and <em>no</em> more paper plates</blockquote>",
+        ),
+        msg(
+            "f5",
+            "family",
+            ana,
+            60 * 5 - 1,
+            "A long one to check wrapping: Supercalifragilisticexpialidocious_and_a_file_name_with_no_spaces_at_all_that_keeps_going_and_going_and_going_past_the_edge.tar.gz and then normal words follow so the line has to wrap more than once inside the bubble.",
+        ),
+        msg(
+            "f6",
+            "family",
+            tom,
+            12,
+            "Failed to download attachment\n\nhere is the map",
+        ),
+        msg("f7", "family", scott, 10, "Got it, thanks."),
+        msg("f8", "family", scott, 9, "I will be there at 5."),
+        msg("f9", "family", tom, 3, "See you then"),
+        msg(
+            "f10",
+            "family",
+            ana,
+            2,
+            "`code` and ~~struck~~ and _italic_",
+        ),
+    ];
+    family[1]["reactions"] =
+        json!([{"key": "\u{1F44D}", "userIDs": [ME, "@ana:x"]}, {"key": "\u{2764}", "count": 1}]);
+    family[2]["seen"] = json!({"@ana:x": at(60 * 27), "@tom:x": at(60 * 26)});
+    family[2]["editedTimestamp"] = at(60 * 27);
+    family[6]["linkedMessageID"] = json!("f6");
+    family[6]["seen"] = json!({"@tom:x": at(8)});
+    family[3]["attachments"] = json!([{"id": "a1", "fileName": "list.pdf", "fileSize": 48_213, "mimeType": "application/pdf"}]);
+    family[8]["isDeleted"] = json!(true);
+    fake.seed_messages("family", family);
+
+    let sam = ("@sam:x", "Sam Lee");
+    fake.seed_messages(
+        "sam",
+        (0..60)
+            .map(|i| {
+                let who = if i % 3 == 0 { scott } else { sam };
+                msg(
+                    &format!("s{i}"),
+                    "sam",
+                    who,
+                    60 * 24 * 2 - i * 45,
+                    &format!("Message number {} in this chat", i + 1),
+                )
+            })
+            .collect(),
+    );
+    fake.seed_messages(
+        "work",
+        vec![msg(
+            "w1",
+            "work",
+            ("@priya:x", "Priya"),
+            60 * 26,
+            "Who can swap on-call this weekend?",
+        )],
+    );
+}
+
+fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("the demo's runtime could not start");
+    let fake = runtime.block_on(FakeBeeper::start());
+    seed(&fake);
+
+    let root = std::env::temp_dir().join(format!("better-beeper-rust-demo-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("the demo's folder could not be made");
+    let (service, events) = Service::start_on(
+        runtime.handle().clone(),
+        data_dirs_under(&root),
+        Box::new(NoProtector),
+    )
+    .expect("the service could not start");
+    service.set_endpoints(Endpoints {
+        base_url: fake.base_url(),
+        mcp_url: fake.mcp_url(),
+        ws_url: fake.ws_url(),
+    });
+    if std::env::var("BB_DEMO_SIGNED_OUT").is_err() {
+        runtime
+            .block_on(service.auth_manual(&fake.token()))
+            .expect("the fake refused its own token");
+    }
+    if let Ok(theme) = std::env::var("BB_DEMO_THEME") {
+        let mut patch = serde_json::Map::new();
+        patch.insert("theme".to_owned(), Value::from(theme));
+        let _ = service.settings_set(patch);
+    }
+
+    better_beeper_app::run_with(
+        Backend::from_service(service),
+        events,
+        std::env::var("BB_DEMO_OPEN").ok(),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
