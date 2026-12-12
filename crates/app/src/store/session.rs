@@ -2,12 +2,18 @@
 //! which chat is open. Ported from `main.js` (`boot`, `enterApp`,
 //! `loadChats`, `subscribeVisibleChats`, `wireConnectScreen`).
 
+use std::collections::HashSet;
+
+use bb_core::chat_preview::merge_chat_summary;
 use bb_core::client::Paging;
 use bb_core::events::EventStatus;
+use bb_core::focus_read::{FocusRead, should_mark_on_return};
 use bb_core::model::Account;
+use bb_core::model::Message;
 use bb_core::service::Discovery;
 use bb_core::settings::Settings;
 use bb_core::state::State;
+use bb_core::unread::chat_is_unread;
 use gpui::Context;
 use serde_json::Value;
 
@@ -16,6 +22,9 @@ use crate::model::layout;
 
 /// How many chats one page of the list holds.
 pub const CHAT_PAGE: u32 = 100;
+/// How stale the chat list may be before returning to the window reads it
+/// again.
+pub const INBOX_REFRESH_AGE_MS: i64 = 60_000;
 /// How many chats the live stream follows, besides the open one.
 pub const SUBSCRIBE_LIMIT: usize = 50;
 
@@ -78,6 +87,10 @@ pub struct Session {
     /// The sidebar width the user asked for.
     sidebar_width: f32,
     width_change: u64,
+    /// Chats Beeper is being told have been read.
+    marks_in_flight: HashSet<String>,
+    /// When the chat list was last read again for a returning user.
+    last_inbox_refresh_ms: i64,
 }
 
 /// The pill for an answer from discovery.
@@ -124,6 +137,8 @@ impl Session {
         Session {
             sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
             width_change: 0,
+            marks_in_flight: HashSet::new(),
+            last_inbox_refresh_ms: 0,
             backend,
             state: State::new(),
             settings,
@@ -193,11 +208,127 @@ impl Session {
         self.window_active
     }
 
+    /// Records whether the window is in front. Coming back marks the open
+    /// chat read, since a message that arrived in the background was not.
     pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.window_active != active {
             self.window_active = active;
+            if active {
+                self.mark_active_read(cx);
+            }
             cx.notify();
         }
+    }
+
+    /// Tells Beeper the open chat has been read, when the rules allow it:
+    /// the window is in front, the chat is unread, and the setting is on.
+    pub fn mark_active_read(&mut self, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.active_chat.clone() else {
+            return;
+        };
+        let unread = self.state.chat(&chat_id).is_some_and(chat_is_unread);
+        let should = should_mark_on_return(FocusRead {
+            window_focused: self.window_active,
+            window_visible: self.window_active,
+            has_open_chat: true,
+            chat_unread: unread,
+            mark_read_enabled: self.settings.mark_read_on_open,
+        });
+        if !should || !self.marks_in_flight.insert(chat_id.clone()) {
+            return;
+        }
+        let work = self.backend.run({
+            let chat_id = chat_id.clone();
+            |s| async move { s.chats_mark_read(&chat_id, None).await }
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                this.marks_in_flight.remove(&chat_id);
+                if matches!(answer, Some(Ok(_))) && this.state.chat(&chat_id).is_some() {
+                    this.state
+                        .upsert_chat(&serde_json::json!({"id": chat_id, "unreadCount": 0}));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads one chat again after something changed in it. `preview` is the
+    /// newest message of the event that caused this; Beeper's answer cannot
+    /// be trusted to bring one.
+    pub fn refresh_chat_summary(
+        &mut self,
+        chat_id: &str,
+        preview: Option<Message>,
+        cx: &mut Context<Self>,
+    ) {
+        if chat_id.is_empty() {
+            return;
+        }
+        let chat_id = chat_id.to_owned();
+        let work = self.backend.run({
+            let chat_id = chat_id.clone();
+            |s| async move { s.chats_get(&chat_id, None).await }
+        });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let Some(Ok(fresh)) = work.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                let merged = merge_chat_summary(
+                    this.state.chat(&chat_id),
+                    &fresh,
+                    preview.as_ref(),
+                    &chat_id,
+                );
+                this.state.put_chat(merged);
+                this.subscribe_visible(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the first page of the chat list again when the last such read
+    /// is more than a minute old. A contact renamed while the window was
+    /// away is otherwise shown by the old name until its chat next changes.
+    pub fn refresh_inbox_if_stale(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main || now_ms - self.last_inbox_refresh_ms < INBOX_REFRESH_AGE_MS {
+            return;
+        }
+        self.last_inbox_refresh_ms = now_ms;
+        let work = self.backend.run(|s| async move {
+            let paging = Paging {
+                limit: Some(CHAT_PAGE),
+                ..Paging::default()
+            };
+            s.chats_list(&paging, &[]).await
+        });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let Some(Ok(page)) = work.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                for chat in items_of(&page) {
+                    this.state.upsert_chat(chat);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Reads what the app needs for its first frame and goes to the chat

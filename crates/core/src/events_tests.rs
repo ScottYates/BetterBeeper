@@ -357,3 +357,14 @@ async fn connect_twice_opens_one_socket_and_connect_after_disconnect_opens_anoth
     assert_eq!(fake.ws_connections().len(), 2);
     events.disconnect();
 }
+
+#[tokio::test]
+async fn a_fake_that_is_shut_drops_its_connections() {
+    let mut fake = FakeBeeper::start().await;
+    let (events, mut rx) = stream(fake.ws_url(), Some("test-token"));
+    events.connect();
+    until_status(&mut rx, EventStatus::Ready).await;
+    fake.shut();
+    until_status(&mut rx, EventStatus::Disconnected).await;
+    events.disconnect();
+}

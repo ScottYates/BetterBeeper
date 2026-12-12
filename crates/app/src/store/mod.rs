@@ -2,7 +2,9 @@
 
 pub mod avatars;
 pub mod backend;
+pub mod live;
 pub mod session;
+pub mod thread;
 
 #[cfg(test)]
 pub mod testing;

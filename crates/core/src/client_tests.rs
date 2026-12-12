@@ -528,3 +528,21 @@ async fn the_base_url_and_token_are_asked_on_every_request() {
         "on-the-second"
     );
 }
+
+#[tokio::test]
+async fn seeding_a_chat_again_replaces_it_at_the_fake() {
+    let fake = FakeBeeper::start().await;
+    fake.seed_chat(json!({"id": "c1", "title": "Before"}));
+    fake.seed_chat(json!({"id": "c2", "title": "Other"}));
+    fake.seed_chat(json!({"id": "c1", "title": "After"}));
+    let client = client_for(&fake);
+    let page = client.list_chats(&Paging::default(), &[]).await.unwrap();
+    let titles: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 2);
+    assert!(titles.contains(&"After") && !titles.contains(&"Before"));
+}

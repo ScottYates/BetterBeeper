@@ -46,6 +46,16 @@ impl Fixture {
             fake.seed_chat(json!({"id": "c2", "title": "Team chat", "type": "group",
                 "lastActivity": "2026-12-11T11:00:00Z"}));
             fake.seed_messages("c1", (0..240).map(|i| message("c1", i)).collect());
+            fake.seed_messages(
+                "c2",
+                (0..3)
+                    .map(|i| {
+                        let mut m = message("c2", i);
+                        m["id"] = json!(format!("t{i:04}"));
+                        m
+                    })
+                    .collect(),
+            );
         })
     }
 
@@ -122,6 +132,22 @@ impl Fixture {
         self.block_on(async move { service.auth_manual(&token).await })
             .unwrap();
         self
+    }
+
+    /// Whether Beeper was told that a chat has been read.
+    pub fn marked_read(&self, chat_id: &str) -> bool {
+        let path = format!("/v1/chats/{chat_id}/read");
+        !self.fake.requests_to(&path).is_empty()
+    }
+
+    /// Stores a message at the fake and pushes the frame Beeper would push.
+    pub fn deliver(&self, chat_id: &str, mut message: Value) {
+        message["chatID"] = json!(chat_id);
+        self.fake.seed_messages(chat_id, vec![message.clone()]);
+        self.fake.push_event(json!({
+            "type": "message.upserted", "chatID": chat_id,
+            "ids": [message["id"].clone()], "entries": [message],
+        }));
     }
 
     /// Runs a future to its end on the fixture's runtime.

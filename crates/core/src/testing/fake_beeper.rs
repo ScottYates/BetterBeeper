@@ -164,8 +164,18 @@ impl FakeBeeper {
         self.shared.data().contacts.push(contact);
     }
 
+    /// Adds a chat, or replaces the chat that has the same id.
     pub fn seed_chat(&self, chat: Value) {
-        self.shared.data().chats.push(chat);
+        let mut data = self.shared.data();
+        let id = chat.get("id").cloned();
+        match data
+            .chats
+            .iter_mut()
+            .find(|c| id.is_some() && c.get("id") == id.as_ref())
+        {
+            Some(existing) => *existing = chat,
+            None => data.chats.push(chat),
+        }
     }
 
     /// Adds messages to a chat. They are served newest first.
@@ -263,6 +273,12 @@ impl FakeBeeper {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+    }
+
+    /// Stops answering and drops every connection, without waiting for the
+    /// server to finish. For a test that keeps the fake in a struct.
+    pub fn shut(&mut self) {
+        self.close();
     }
 
     fn close(&mut self) {
