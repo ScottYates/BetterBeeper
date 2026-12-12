@@ -23,6 +23,7 @@ pub mod history;
 pub mod inbox_chats;
 pub mod jsstr;
 pub mod mark_all_read;
+pub mod mcp;
 pub mod media;
 pub mod media_kind;
 pub mod model;
