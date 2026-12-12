@@ -5,6 +5,7 @@
 //! and the rules the interface applies. Nothing here depends on a UI crate,
 //! so all of it is tested without a window.
 
+pub mod auth;
 pub mod bridge_placeholder;
 pub mod chat_filter;
 pub mod chat_list_refresh;
@@ -36,6 +37,7 @@ pub mod share_queue;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod thread_window;
+pub mod token_store;
 pub mod type_read;
 pub mod unread;
 pub mod window_bounds;

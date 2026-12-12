@@ -99,6 +99,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "getrandom 0.4.4",
  "percent-encoding",
  "reqwest",
  "rusqlite",
@@ -109,6 +110,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
