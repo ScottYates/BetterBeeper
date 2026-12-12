@@ -12,10 +12,10 @@ pub struct Rgba {
 
 impl Rgba {
     pub const fn rgb(value: u32) -> Rgba {
-        Rgba::rgba(value, 1.0)
+        Rgba::with_alpha(value, 1.0)
     }
 
-    pub const fn rgba(value: u32, a: f32) -> Rgba {
+    pub const fn with_alpha(value: u32, a: f32) -> Rgba {
         Rgba {
             r: (value >> 16) as u8,
             g: (value >> 8) as u8,
@@ -107,9 +107,9 @@ impl Tokens {
             text_faint: Rgba::rgb(0x6a6a74),
             accent: Rgba::rgb(0x0b6cf0),
             accent_hover: Rgba::rgb(0x2b82ff),
-            accent_soft: Rgba::rgba(0x0b6cf0, 0.16),
+            accent_soft: Rgba::with_alpha(0x0b6cf0, 0.16),
             danger: Rgba::rgb(0xff5f56),
-            danger_soft: Rgba::rgba(0xff5f56, 0.14),
+            danger_soft: Rgba::with_alpha(0xff5f56, 0.14),
             success: Rgba::rgb(0x3ecf8e),
             warn: Rgba::rgb(0xf5b445),
             bubble_in: Rgba::rgb(0x26262b),
@@ -133,7 +133,7 @@ impl Tokens {
                 text_faint: Rgba::rgb(0x8b95a5),
                 accent: Rgba::rgb(0x2f6bff),
                 accent_hover: Rgba::rgb(0x1f57e6),
-                accent_soft: Rgba::rgba(0x2f6bff, 0.1),
+                accent_soft: Rgba::with_alpha(0x2f6bff, 0.1),
                 bubble_in: Rgba::rgb(0xffffff),
                 bubble_out: Rgba::rgb(0xd9e5ff),
                 bubble_out_text: Rgba::rgb(0x161a22),

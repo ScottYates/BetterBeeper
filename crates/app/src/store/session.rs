@@ -1,0 +1,666 @@
+//! The signed-in session: whether the app is connected, the chats, and
+//! which chat is open. Ported from `main.js` (`boot`, `enterApp`,
+//! `loadChats`, `subscribeVisibleChats`, `wireConnectScreen`).
+
+use bb_core::client::Paging;
+use bb_core::events::EventStatus;
+use bb_core::model::Account;
+use bb_core::service::Discovery;
+use bb_core::settings::Settings;
+use bb_core::state::State;
+use gpui::Context;
+use serde_json::Value;
+
+use super::backend::Backend;
+
+/// How many chats one page of the list holds.
+pub const CHAT_PAGE: u32 = 100;
+/// How many chats the live stream follows, besides the open one.
+pub const SUBSCRIBE_LIMIT: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Starting,
+    Connect,
+    Main,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillState {
+    Unknown,
+    Ok,
+    Bad,
+    Busy,
+}
+
+/// The status line of the connect screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pill {
+    pub state: PillState,
+    pub label: String,
+}
+
+impl Pill {
+    fn new(state: PillState, label: impl Into<String>) -> Pill {
+        Pill {
+            state,
+            label: label.into(),
+        }
+    }
+}
+
+/// What the connect screen is waiting for, if anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    No,
+    Approval,
+    Token,
+}
+
+pub struct Session {
+    backend: Backend,
+    state: State,
+    settings: Settings,
+    phase: Phase,
+    pill: Pill,
+    connect_error: Option<String>,
+    busy: Busy,
+    active_chat: Option<String>,
+    live_status: EventStatus,
+    window_active: bool,
+    /// Counts sign-ins and sign-outs, so an answer that belongs to an
+    /// earlier session is dropped.
+    epoch: u64,
+    /// Counts chat list loads, so an older load cannot overwrite a newer one.
+    chat_load: u64,
+    discovery_load: u64,
+}
+
+/// The pill for an answer from discovery.
+pub fn pill_for(discovery: Option<&Discovery>) -> Pill {
+    let Some(discovery) = discovery else {
+        return Pill::new(PillState::Bad, "Could not reach Beeper Desktop");
+    };
+    if !discovery.reachable {
+        let reason = discovery.error.clone().filter(|e| !e.is_empty());
+        return Pill::new(
+            PillState::Bad,
+            reason.unwrap_or_else(|| "Beeper Desktop is not reachable".to_owned()),
+        );
+    }
+    let info = discovery.info.as_ref();
+    let version = info
+        .and_then(|i| i.pointer("/app/version"))
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string())
+        })
+        .unwrap_or_else(|| "undefined".to_owned());
+    let mcp = info
+        .and_then(|i| i.pointer("/server/mcp_enabled"))
+        .is_some_and(|v| v.as_bool().unwrap_or(false));
+    let mcp = if mcp { " \u{b7} MCP on" } else { "" };
+    Pill::new(PillState::Ok, format!("Beeper {version} detected{mcp}"))
+}
+
+/// The items of a list answer: Beeper sends either an array or an object
+/// with `items`.
+fn items_of(value: &Value) -> &[Value] {
+    value
+        .as_array()
+        .or_else(|| value.get("items").and_then(Value::as_array))
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+impl Session {
+    pub fn new(backend: Backend, _cx: &mut Context<Session>) -> Session {
+        let settings = backend.service().settings_get();
+        Session {
+            backend,
+            state: State::new(),
+            settings,
+            phase: Phase::Starting,
+            pill: Pill::new(PillState::Unknown, "Checking Beeper Desktop\u{2026}"),
+            connect_error: None,
+            busy: Busy::No,
+            active_chat: None,
+            live_status: EventStatus::Idle,
+            window_active: true,
+            epoch: 0,
+            chat_load: 0,
+            discovery_load: 0,
+        }
+    }
+
+    pub fn backend(&self) -> &Backend {
+        &self.backend
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn pill(&self) -> &Pill {
+        &self.pill
+    }
+
+    pub fn connect_error(&self) -> Option<&str> {
+        self.connect_error.as_deref()
+    }
+
+    pub fn busy(&self) -> Busy {
+        self.busy
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The state, to change. Everything drawn from it is drawn again.
+    pub fn state_mut(&mut self, cx: &mut Context<Self>) -> &mut State {
+        cx.notify();
+        &mut self.state
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn active_chat(&self) -> Option<&str> {
+        self.active_chat.as_deref()
+    }
+
+    pub fn live_status(&self) -> EventStatus {
+        self.live_status
+    }
+
+    pub fn set_live_status(&mut self, status: EventStatus, cx: &mut Context<Self>) {
+        if self.live_status != status {
+            self.live_status = status;
+            cx.notify();
+        }
+    }
+
+    pub fn window_active(&self) -> bool {
+        self.window_active
+    }
+
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active != active {
+            self.window_active = active;
+            cx.notify();
+        }
+    }
+
+    /// Reads what the app needs for its first frame and goes to the chat
+    /// list or the connect screen. No chat is opened: nothing is open
+    /// because the user has not opened anything.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        let work = self.backend.run(|s| async move { s.app_bootstrap().await });
+        cx.spawn(async move |this, cx| {
+            let bootstrap = work.await;
+            this.update(cx, |this, cx| {
+                let Some(bootstrap) = bootstrap else {
+                    this.phase = Phase::Connect;
+                    this.pill = pill_for(None);
+                    cx.notify();
+                    return;
+                };
+                this.apply_settings(bootstrap.settings);
+                this.pill = pill_for(Some(&bootstrap.discovery));
+                this.live_status = bootstrap.events_status;
+                if bootstrap.authenticated {
+                    this.enter_app(cx);
+                } else {
+                    this.phase = Phase::Connect;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        self.state.load_pins(&settings.pinned_chats);
+        self.state
+            .load_archived(&Value::from(settings.archived_chats.clone()));
+        self.state
+            .load_hidden_messages(&Value::from(settings.hidden_messages.clone()));
+        self.state
+            .load_deleted_messages(&Value::from(settings.deleted_messages.clone()));
+        self.settings = settings;
+    }
+
+    /// Asks Beeper whether it is there, for the connect screen.
+    pub fn refresh_discovery(&mut self, cx: &mut Context<Self>) {
+        self.discovery_load += 1;
+        let load = self.discovery_load;
+        let work = self.backend.run(|s| async move { s.discover().await });
+        cx.spawn(async move |this, cx| {
+            let discovery = work.await;
+            this.update(cx, |this, cx| {
+                if this.discovery_load == load && this.busy == Busy::No {
+                    this.pill = pill_for(discovery.as_ref());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Signs in through Beeper's approval page in the system browser.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        if self.busy != Busy::No {
+            return;
+        }
+        self.busy = Busy::Approval;
+        self.connect_error = None;
+        self.pill = Pill::new(PillState::Busy, "Approve this app inside Beeper Desktop");
+        cx.notify();
+        let work = self.backend.run(|s| async move {
+            s.auth_connect(|url| open::that(url).map_err(bb_core::Error::from))
+                .await
+        });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.busy = Busy::No;
+                match answer {
+                    Some(Ok(accounts)) => {
+                        this.pill = Pill::new(PillState::Ok, "Connected");
+                        this.signed_in(&accounts, cx);
+                    }
+                    _ => {
+                        this.pill = Pill::new(PillState::Bad, "Connection failed");
+                        this.connect_error = Some(
+                            "Could not complete the connection. Check that Beeper is running and try again."
+                                .to_owned(),
+                        );
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Signs in with a token the user pasted.
+    pub fn connect_with_token(&mut self, token: String, cx: &mut Context<Self>) {
+        if self.busy != Busy::No {
+            return;
+        }
+        let token = token.trim().to_owned();
+        if token.is_empty() {
+            self.connect_error = Some("Paste a token first.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.busy = Busy::Token;
+        self.connect_error = None;
+        cx.notify();
+        let work = self
+            .backend
+            .run(|s| async move { s.auth_manual(&token).await });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.busy = Busy::No;
+                match answer {
+                    Some(Ok(accounts)) => this.signed_in(&accounts, cx),
+                    _ => this.connect_error = Some("Beeper rejected that token.".to_owned()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn signed_in(&mut self, accounts: &Value, cx: &mut Context<Self>) {
+        self.epoch += 1;
+        self.connect_error = None;
+        self.set_accounts(accounts);
+        self.phase = Phase::Main;
+        self.load_chats(cx);
+    }
+
+    fn set_accounts(&mut self, accounts: &Value) {
+        let accounts: Vec<Account> = items_of(accounts)
+            .iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect();
+        self.state.set_accounts(accounts);
+    }
+
+    /// Shows the main window and reads the accounts and the chats.
+    fn enter_app(&mut self, cx: &mut Context<Self>) {
+        self.phase = Phase::Main;
+        let work = self.backend.run(|s| async move { s.accounts_list().await });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let accounts = work.await;
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                if let Some(Ok(accounts)) = accounts {
+                    this.set_accounts(&accounts);
+                    cx.notify();
+                }
+                this.load_chats(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Forgets the token and returns to the connect screen.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.epoch += 1;
+        self.chat_load += 1;
+        self.state = State::new();
+        let settings = self.settings.clone();
+        self.apply_settings(settings);
+        self.active_chat = None;
+        self.phase = Phase::Connect;
+        self.busy = Busy::No;
+        self.connect_error = None;
+        cx.notify();
+        let work = self
+            .backend
+            .run(|s| async move { s.auth_disconnect().await });
+        cx.spawn(async move |this, cx| {
+            work.await;
+            this.update(cx, |this, cx| this.refresh_discovery(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Reads the chat list: one page, and a second when there is more, so
+    /// the sidebar has some depth.
+    pub fn load_chats(&mut self, cx: &mut Context<Self>) {
+        self.chat_load += 1;
+        let load = self.chat_load;
+        let first = self.backend.run(|s| async move {
+            let paging = Paging {
+                limit: Some(CHAT_PAGE),
+                ..Paging::default()
+            };
+            s.chats_list(&paging, &[]).await
+        });
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let Some(Ok(page)) = first.await else {
+                return;
+            };
+            let more = this
+                .update(cx, |this, cx| {
+                    (this.chat_load == load).then(|| this.apply_chat_page(&page, cx))
+                })
+                .ok()
+                .flatten()
+                .flatten();
+            let Some(cursor) = more else {
+                return;
+            };
+            let second = backend.run(|s| async move {
+                let paging = Paging {
+                    limit: Some(CHAT_PAGE),
+                    ..Paging::before(cursor)
+                };
+                s.chats_list(&paging, &[]).await
+            });
+            if let Some(Ok(page)) = second.await {
+                this.update(cx, |this, cx| {
+                    if this.chat_load == load {
+                        this.apply_chat_page(&page, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Takes one page of the chat list. Returns where the next page starts
+    /// when there is one.
+    fn apply_chat_page(&mut self, page: &Value, cx: &mut Context<Self>) -> Option<String> {
+        for chat in items_of(page) {
+            self.state.upsert_chat(chat);
+        }
+        let cursor = page.get("oldestCursor").and_then(Value::as_str);
+        let has_more = page
+            .get("hasMore")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.state.note_chat_page(cursor, has_more);
+        self.subscribe_visible(cx);
+        cx.notify();
+        cursor.filter(|_| has_more).map(str::to_owned)
+    }
+
+    /// The chats the live stream should follow: the first of the list and
+    /// the open chat, which is not always among them.
+    pub fn subscription_set(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .state
+            .chat_list()
+            .iter()
+            .take(SUBSCRIBE_LIMIT)
+            .map(|chat| chat.id.clone())
+            .collect();
+        if let Some(active) = &self.active_chat
+            && !ids.contains(active)
+        {
+            ids.insert(0, active.clone());
+        }
+        ids
+    }
+
+    pub fn subscribe_visible(&mut self, _cx: &mut Context<Self>) {
+        self.backend
+            .service()
+            .events_subscribe(self.subscription_set());
+    }
+
+    pub fn set_active_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
+        if self.active_chat == chat_id {
+            return;
+        }
+        self.active_chat = chat_id;
+        self.subscribe_visible(cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext, TestAppContext};
+    use serde_json::json;
+
+    use super::*;
+    use crate::store::testing::{Fixture, until, until_true};
+
+    #[test]
+    fn the_pill_says_what_discovery_found() {
+        let found = |info: Value| Discovery {
+            reachable: true,
+            info: Some(info),
+            error: None,
+            endpoints: Default::default(),
+        };
+        assert_eq!(
+            pill_for(Some(&found(json!({"app": {"version": "4.2.1"}})))),
+            Pill::new(PillState::Ok, "Beeper 4.2.1 detected")
+        );
+        assert_eq!(
+            pill_for(Some(&found(
+                json!({"app": {"version": "4.2.1"}, "server": {"mcp_enabled": true}})
+            ))),
+            Pill::new(PillState::Ok, "Beeper 4.2.1 detected \u{b7} MCP on")
+        );
+        let missing = |error: Option<&str>| Discovery {
+            reachable: false,
+            info: None,
+            error: error.map(str::to_owned),
+            endpoints: Default::default(),
+        };
+        assert_eq!(
+            pill_for(Some(&missing(Some(
+                "Could not reach Beeper Desktop at http://x"
+            )))),
+            Pill::new(PillState::Bad, "Could not reach Beeper Desktop at http://x")
+        );
+        assert_eq!(
+            pill_for(Some(&missing(None))),
+            Pill::new(PillState::Bad, "Beeper Desktop is not reachable")
+        );
+        assert_eq!(
+            pill_for(None),
+            Pill::new(PillState::Bad, "Could not reach Beeper Desktop")
+        );
+    }
+
+    #[gpui::test]
+    fn a_fresh_install_starts_on_the_connect_screen_with_beeper_detected(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.phase(), Phase::Starting);
+            assert_eq!(s.pill().state, PillState::Unknown);
+        });
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.phase() == Phase::Connect);
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.pill().state, PillState::Ok);
+            assert!(s.pill().label.starts_with("Beeper "), "{}", s.pill().label);
+            assert!(s.pill().label.contains(" detected"));
+            assert!(s.state().chat_list().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn beeper_not_running_is_said_on_the_connect_screen(cx: &mut TestAppContext) {
+        let f = Fixture::unreachable(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.phase() == Phase::Connect);
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.pill().state, PillState::Bad);
+            assert!(
+                s.pill()
+                    .label
+                    .starts_with("Could not reach Beeper Desktop at "),
+                "{}",
+                s.pill().label
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_token_signs_in_and_fills_the_chat_list(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.phase() == Phase::Connect);
+        let token = f.fake.token();
+        session.update(cx, |s, cx| s.connect_with_token(format!("  {token}\n"), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.busy()), Busy::Token);
+        until(cx, &session, |s| {
+            s.phase() == Phase::Main && s.state().chat_list().len() == 2
+        });
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.busy(), Busy::No);
+            assert_eq!(s.state().accounts().len(), 1);
+            assert_eq!(s.active_chat(), None);
+            assert_eq!(s.connect_error(), None);
+        });
+        until_true(cx, "the subscription", || {
+            f.fake.subscribed() == ["c1", "c2"]
+        });
+    }
+
+    #[gpui::test]
+    fn a_stored_token_goes_straight_to_the_chat_list(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| {
+            s.phase() == Phase::Main && s.state().chat_list().len() == 2
+        });
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.state().accounts().len(), 1);
+            assert_eq!(s.active_chat(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_or_wrong_token_stays_on_the_connect_screen_with_a_reason(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.phase() == Phase::Connect);
+        session.update(cx, |s, cx| s.connect_with_token("   ".into(), cx));
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.connect_error(), Some("Paste a token first."));
+            assert_eq!(s.busy(), Busy::No);
+        });
+        session.update(cx, |s, cx| s.connect_with_token("wrong".into(), cx));
+        until(cx, &session, |s| s.busy() == Busy::No);
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.phase(), Phase::Connect);
+            assert_eq!(s.connect_error(), Some("Beeper rejected that token."));
+        });
+    }
+
+    #[gpui::test]
+    fn a_long_chat_list_is_read_in_two_pages_and_the_first_fifty_are_followed(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in_with_chats(cx, 150);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 150);
+        until_true(cx, "fifty chats followed", || {
+            f.fake.subscribed().len() == 50
+        });
+        session.update(cx, |s, cx| s.set_active_chat(Some("chat-149".into()), cx));
+        until_true(cx, "the open chat followed first", || {
+            f.fake
+                .subscribed()
+                .first()
+                .is_some_and(|id| id == "chat-149")
+        });
+        assert_eq!(f.fake.subscribed().len(), 51);
+    }
+
+    #[gpui::test]
+    fn signing_out_returns_to_the_connect_screen_and_forgets_the_chats(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| s.sign_out(cx));
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.phase(), Phase::Connect);
+            assert!(s.state().chat_list().is_empty());
+        });
+        let service = f.backend.service().clone();
+        until_true(cx, "the token forgotten", || {
+            !f.block_on(service.auth_status()).authenticated
+        });
+    }
+}

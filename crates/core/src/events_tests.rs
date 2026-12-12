@@ -157,6 +157,7 @@ async fn a_change_of_subscriptions_is_sent_at_once_and_the_same_set_is_not_resen
     })
     .await;
     assert_eq!(fake.ws_subscriptions()[1]["chatIDs"], json!(["c1", "c2"]));
+    assert_eq!(fake.subscribed(), ["c1", "c2"]);
 
     // The same set in another order is the same set.
     events.set_subscriptions(vec!["c2".into(), "c1".into()]);

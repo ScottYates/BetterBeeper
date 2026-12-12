@@ -229,6 +229,21 @@ impl FakeBeeper {
         self.shared.data().ws_subscriptions.clone()
     }
 
+    /// The chats the newest `subscriptions.set` frame asked for.
+    pub fn subscribed(&self) -> Vec<String> {
+        self.ws_subscriptions()
+            .last()
+            .and_then(|frame| frame.get("chatIDs"))
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn seed_mcp_tool(&self, tool: Value) {
         self.shared.data().mcp_tools.push(tool);
     }

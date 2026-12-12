@@ -23,6 +23,7 @@ gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "1bc793
 chrono = "0.4"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+open = "5"
 
 [dev-dependencies]
 better-beeper-core = { path = "../core", features = ["test-support"] }

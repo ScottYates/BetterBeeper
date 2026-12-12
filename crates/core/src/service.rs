@@ -401,6 +401,17 @@ impl Service {
             .clone()
     }
 
+    /// Points the service at another Beeper, as discovery would. For tests
+    /// of code built on the service.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_endpoints(&self, endpoints: Endpoints) {
+        *self
+            .inner
+            .endpoints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = endpoints;
+    }
+
     /// Runs a future on the service's runtime.
     pub fn spawn<F>(&self, future: F) -> tokio::task::JoinHandle<F::Output>
     where

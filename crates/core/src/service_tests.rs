@@ -671,3 +671,18 @@ async fn the_apps_own_media_folder_exists_and_is_allowed_from_the_first_start() 
     assert!(f.service.media_roots().roots().contains(&canonical));
     f.service.shutdown();
 }
+
+#[tokio::test]
+async fn a_service_can_be_pointed_at_another_beeper() {
+    let f = fixture().await;
+    let other = FakeBeeper::start().await;
+    f.service.set_endpoints(Endpoints {
+        base_url: other.base_url(),
+        mcp_url: other.mcp_url(),
+        ws_url: other.ws_url(),
+    });
+    assert_eq!(f.service.endpoints().base_url, other.base_url());
+    assert!(f.service.discover().await.reachable);
+    assert_eq!(other.requests().len(), 1);
+    f.service.shutdown();
+}

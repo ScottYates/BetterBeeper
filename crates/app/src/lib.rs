@@ -5,6 +5,7 @@
 //! `ui` draws.
 
 pub mod model;
+pub mod store;
 pub mod ui;
 
 use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
