@@ -58,8 +58,10 @@ impl Avatars {
             let work = self.backend.run({
                 let url = url.clone();
                 |service| async move {
+                    // The address is also the id: that is what Beeper is
+                    // asked to download when the picture is not a local file.
                     let attachment: Attachment =
-                        serde_json::from_value(json!({"srcURL": url})).ok()?;
+                        serde_json::from_value(json!({"srcURL": url, "id": url})).ok()?;
                     service.assets_resolve(&attachment).await.path
                 }
             });
@@ -132,6 +134,22 @@ mod tests {
         assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
         until(cx, &avatars, |a| a.len() == 1);
         assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), Some(file));
+    }
+
+    #[gpui::test]
+    fn a_picture_that_is_not_a_local_file_is_asked_for_by_its_address(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        assert_eq!(
+            avatars.update(cx, |a, cx| a.get("mxc://beeper.com/abc", cx)),
+            None
+        );
+        crate::store::testing::until_true(cx, "Beeper asked for the picture", || {
+            f.fake
+                .requests_to("/v1/assets/download")
+                .iter()
+                .any(|request| request.body["url"] == "mxc://beeper.com/abc")
+        });
     }
 
     #[gpui::test]

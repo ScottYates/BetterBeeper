@@ -154,3 +154,34 @@ fn the_systems_own_protection_round_trips_when_there_is_any() {
         assert_ne!(cipher, b"token");
     }
 }
+
+#[test]
+fn a_reader_during_sign_out_does_not_bring_the_token_back() {
+    // Clearing forgets the cached token and then removes the file. A read
+    // between the two steps used to find the file and cache the token again.
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(TokenStore::new(dir.path(), Box::new(NoProtector)));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (store, stop) = (store.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = store.access_token();
+            }
+        })
+    };
+    let mut came_back = 0;
+    for _ in 0..20_000 {
+        store.write(&credentials()).unwrap();
+        store.clear();
+        if store.access_token().is_some() {
+            came_back += 1;
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    reader.join().unwrap();
+    assert_eq!(
+        came_back, 0,
+        "the token was still there after clearing, {came_back} times in 20000"
+    );
+}

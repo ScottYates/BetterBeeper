@@ -54,6 +54,24 @@ pub fn changed_range(
     Some((prefix..old.len() - suffix, new.len() - prefix - suffix))
 }
 
+/// How many items were put in front of the ones already listed. A reader
+/// part way up a thread must stay on the message they were reading when
+/// older messages are added above it.
+pub fn added_in_front(old: &[(String, u64)], new: &[(String, u64)]) -> usize {
+    // The first message that was listed, and where it is now.
+    let Some((was, key)) = old
+        .iter()
+        .enumerate()
+        .find(|(_, (key, _))| key.starts_with("msg:"))
+        .map(|(ix, (key, _))| (ix, key))
+    else {
+        return 0;
+    };
+    new.iter()
+        .position(|(candidate, _)| candidate == key)
+        .map_or(0, |now| now.saturating_sub(was))
+}
+
 impl ThreadView {
     pub fn new(
         store: Entity<ThreadStore>,
@@ -111,7 +129,18 @@ impl ThreadView {
                 self.focus.focus(window, cx);
             }
         } else if let Some((old, count)) = changed_range(&self.listed, &fresh) {
+            let added = added_in_front(&self.listed, &fresh);
+            let top = self.list.logical_scroll_top();
             self.list.splice(old, count);
+            // The list moves its place itself when the change is wholly
+            // above it. Older messages under a day label that stays first
+            // are not, so there the place is put back by hand.
+            if added > 0 && self.list.logical_scroll_top().item_ix == top.item_ix {
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: top.item_ix + added,
+                    offset_in_item: top.offset_in_item,
+                });
+            }
         }
         self.listed = fresh;
         cx.notify();
@@ -561,6 +590,42 @@ impl Render for ThreadView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn older_messages_are_counted_as_added_in_front() {
+        let item = |key: &str| (key.to_owned(), 1_u64);
+        let old = vec![item("day:Today"), item("msg:5"), item("msg:6")];
+        // The same day continues upward: the day label stays first.
+        let same_day = vec![
+            item("day:Today"),
+            item("msg:3"),
+            item("msg:4"),
+            item("msg:5"),
+            item("msg:6"),
+        ];
+        assert_eq!(added_in_front(&old, &same_day), 2);
+        // An earlier day is added above.
+        let other_day = vec![
+            item("day:Yesterday"),
+            item("msg:4"),
+            item("day:Today"),
+            item("msg:5"),
+            item("msg:6"),
+        ];
+        assert_eq!(added_in_front(&old, &other_day), 2);
+        // A new message at the end adds nothing in front.
+        let newer = vec![
+            item("day:Today"),
+            item("msg:5"),
+            item("msg:6"),
+            item("msg:7"),
+        ];
+        assert_eq!(added_in_front(&old, &newer), 0);
+        assert_eq!(added_in_front(&old, &old), 0);
+        assert_eq!(added_in_front(&[], &old), 0);
+        // The message that was first is gone: nothing can be said.
+        assert_eq!(added_in_front(&old, &[item("day:Today"), item("msg:9")]), 0);
+    }
+
     use gpui::{AppContext, TestAppContext};
     use serde_json::json;
 

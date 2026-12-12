@@ -598,3 +598,27 @@ fn a_known_network_gets_its_badge_and_an_unknown_one_a_monogram() {
     assert_eq!(state.network_meta(None, Some("signal-1")).name, "Signal");
     assert_eq!(meta("\u{1F600}\u{1F600}x").abbr, "\u{1F600}");
 }
+
+#[test]
+fn each_chat_counts_the_changes_to_its_own_messages() {
+    let mut state = State::new();
+    state.upsert_chat(&json!({"id": "a"}));
+    state.upsert_chat(&json!({"id": "b"}));
+    let (a0, b0) = (state.messages_revision("a"), state.messages_revision("b"));
+    state.upsert_messages("a", &[json!({"id": "1", "text": "x", "timestamp": 1})], 0);
+    let a1 = state.messages_revision("a");
+    assert!(a1 > a0);
+    assert_eq!(state.messages_revision("b"), b0);
+    // Nothing changed: the same message again.
+    state.upsert_messages("a", &[json!({"id": "1", "text": "x", "timestamp": 1})], 0);
+    assert_eq!(state.messages_revision("a"), a1);
+    // A change to the chat record is not a change to its messages.
+    state.upsert_chat(&json!({"id": "a", "title": "Renamed"}));
+    assert_eq!(state.messages_revision("a"), a1);
+    assert!(state.mark_send_failed("a", "1"));
+    let a2 = state.messages_revision("a");
+    assert!(a2 > a1);
+    state.remove_message("a", "1");
+    assert!(state.messages_revision("a") > a2);
+    assert_eq!(state.messages_revision("b"), b0);
+}

@@ -34,9 +34,11 @@ pub struct ThreadStore {
     loading_older: bool,
     items: Vec<ThreadItem>,
     /// The state the items were worked out from.
-    drawn_from: Option<(u64, u64)>,
+    drawn_from: Option<(u64, u64, u64)>,
     /// Counts openings, so an answer for an earlier chat is dropped.
     opening: u64,
+    /// How many times the items were worked out.
+    rebuilds: u64,
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
 }
@@ -62,6 +64,7 @@ impl ThreadStore {
             items: Vec::new(),
             drawn_from: None,
             opening: 0,
+            rebuilds: 0,
             settled: false,
         }
     }
@@ -80,6 +83,11 @@ impl ThreadStore {
 
     pub fn loading_older(&self) -> bool {
         self.loading_older
+    }
+
+    /// How many times the items have been worked out from the state.
+    pub fn rebuilds(&self) -> u64 {
+        self.rebuilds
     }
 
     pub fn items(&self) -> &[ThreadItem] {
@@ -166,8 +174,7 @@ impl ThreadStore {
             let opened = work.await;
             let proceed = this
                 .update(cx, |this, cx| {
-                    this.opening == opening
-                        && this.apply_opened(&chat_id, opened.and_then(Result::ok), cx)
+                    this.apply_opened_for(opening, &chat_id, opened.and_then(Result::ok), cx)
                 })
                 .unwrap_or(false);
             if !proceed {
@@ -180,6 +187,19 @@ impl ThreadStore {
             .ok();
         })
         .detach();
+    }
+
+    /// Takes the answer to the opening numbered `opening`. An answer to an
+    /// earlier opening is for a chat that is no longer the open one, and is
+    /// dropped.
+    fn apply_opened_for(
+        &mut self,
+        opening: u64,
+        chat_id: &str,
+        opened: Option<Opened>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.opening == opening && self.apply_opened(chat_id, opened, cx)
     }
 
     /// Takes the answer to opening a chat. Returns whether the chat opened.
@@ -404,11 +424,24 @@ impl ThreadStore {
         };
         let session = self.session.read(cx);
         let state = session.state();
-        let version = (state.version(), state.local_version());
+        let chat = self.chat(cx).unwrap_or_default();
+        // The rows come from this chat's messages, its own record, and the
+        // choices made on this device. A change to any other chat leaves
+        // them as they are, and working them out again is not free.
+        let record = {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&format!("{chat:?}"), &mut hasher);
+            std::hash::Hasher::finish(&hasher)
+        };
+        let version = (
+            state.messages_revision(&chat_id),
+            state.local_version(),
+            record,
+        );
         if self.drawn_from == Some(version) {
             return;
         }
-        let chat = self.chat(cx).unwrap_or_default();
+        self.rebuilds += 1;
         let fresh = items(
             &chat,
             state.messages(&chat_id),
@@ -638,6 +671,66 @@ pub(crate) mod tests {
             t.on_sync(&job("elsewhere", JobState::Failed), cx);
             assert_eq!(t.status(), ThreadStatus::Failed);
         });
+    }
+
+    #[gpui::test]
+    fn the_answer_for_an_earlier_chat_is_dropped(cx: &mut TestAppContext) {
+        let (_f, _session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| {
+            t.open("c1", cx);
+            let earlier = t.opening;
+            t.open("c2", cx);
+            let late = Opened {
+                has_more: true,
+                ..Opened::default()
+            };
+            assert!(
+                !t.apply_opened_for(earlier, "c1", Some(late), cx),
+                "a late answer was taken"
+            );
+            assert!(
+                !t.has_more(),
+                "the earlier chat's answer changed the open chat"
+            );
+            assert_eq!(t.status(), ThreadStatus::Loading);
+            // A failed answer for the earlier chat does not fail this one.
+            assert!(!t.apply_opened_for(earlier, "c1", None, cx));
+            assert_eq!(t.status(), ThreadStatus::Loading);
+        });
+    }
+
+    #[gpui::test]
+    fn a_change_to_another_chat_does_not_work_the_open_thread_out_again(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        settle(cx, Duration::from_millis(300));
+        let before = thread.read_with(cx, |t, _| t.rebuilds());
+        for i in 0..20 {
+            session.update(cx, |s, cx| {
+                s.state_mut(cx)
+                    .upsert_chat(&json!({"id": "c1", "title": format!("Sam {i}")}));
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(thread.read_with(cx, |t, _| t.rebuilds()), before);
+        // A change to the open chat's own messages still does.
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_messages("c2", &[json!({"id": "t0002", "text": "edited"})], 0);
+        });
+        cx.run_until_parked();
+        assert_eq!(thread.read_with(cx, |t, _| t.rebuilds()), before + 1);
+        // And so does a change to its own record, which the header and the
+        // receipts are drawn from.
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&json!({"id": "c2", "title": "Team chat", "type": "single"}));
+        });
+        cx.run_until_parked();
+        assert_eq!(thread.read_with(cx, |t, _| t.rebuilds()), before + 2);
     }
 
     #[gpui::test]

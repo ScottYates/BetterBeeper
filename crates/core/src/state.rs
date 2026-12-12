@@ -122,6 +122,7 @@ pub struct State {
     chats: Vec<Chat>,
     chat_index: HashMap<String, usize>,
     messages: HashMap<String, Vec<Message>>,
+    message_revisions: HashMap<String, u64>,
     pin_overrides: HashMap<String, bool>,
     archived_overrides: Vec<String>,
     hidden_messages: Vec<String>,
@@ -170,6 +171,20 @@ impl State {
 
     /// Moves whenever a pin, an archive override or a hidden or deleted
     /// message changes. A row's signature includes it.
+    /// Counts the changes to one chat's messages. A view of that chat need
+    /// not work its rows out again while this stands still.
+    pub fn messages_revision(&self, chat_id: &str) -> u64 {
+        self.message_revisions.get(chat_id).copied().unwrap_or(0)
+    }
+
+    fn bump_messages(&mut self, chat_id: &str) {
+        *self
+            .message_revisions
+            .entry(chat_id.to_owned())
+            .or_insert(0) += 1;
+        self.bump();
+    }
+
     pub fn local_version(&self) -> u64 {
         self.local_version
     }
@@ -305,7 +320,7 @@ impl State {
             *index -= 1;
         }
         self.messages.remove(chat_id);
-        self.bump();
+        self.bump_messages(chat_id);
     }
 
     /// Records a page of the chat list. A cursor seen before is ignored, so
@@ -377,7 +392,7 @@ impl State {
             return;
         }
         self.messages.insert(chat_id.to_owned(), list);
-        self.bump();
+        self.bump_messages(chat_id);
     }
 
     fn change_message(
@@ -393,7 +408,7 @@ impl State {
             return false;
         };
         change(message);
-        self.bump();
+        self.bump_messages(chat_id);
         true
     }
 
@@ -418,7 +433,7 @@ impl State {
         let before = list.len();
         list.retain(|m| m.id != message_id);
         if list.len() != before {
-            self.bump();
+            self.bump_messages(chat_id);
         }
     }
 

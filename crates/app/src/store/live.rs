@@ -154,6 +154,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_message_arriving_in_the_open_chat_does_not_leave_it_unread(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        until(cx, &session, |s| s.live_status() == EventStatus::Ready);
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        assert!(!f.marked_read("c2"), "nothing was unread yet");
+        // Beeper counts the new message as unread and says so in its
+        // answer about the chat, after the message itself has arrived.
+        f.fake.seed_chat(
+            json!({"id": "c2", "title": "Team chat", "type": "group", "unreadCount": 1,
+            "lastActivity": "2026-12-11T17:59:00Z"}),
+        );
+        f.deliver("c2", json!({"id": "new-2", "senderID": "x", "text": "ping", "timestamp": "2026-12-11T17:59:00Z"}));
+        until(cx, &thread, |t| has_message(t, "new-2"));
+        crate::store::testing::until_true(cx, "the open chat marked read", || f.marked_read("c2"));
+        until(cx, &session, |s| {
+            s.state().chat("c2").is_some_and(|c| c.unread() == 0)
+        });
+    }
+
+    #[gpui::test]
     fn a_message_for_a_chat_that_is_not_open_changes_only_its_row(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_app(cx);
         until(cx, &session, |s| s.live_status() == EventStatus::Ready);

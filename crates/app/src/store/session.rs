@@ -315,6 +315,11 @@ impl Session {
                 );
                 this.state.put_chat(merged);
                 this.subscribe_visible(cx);
+                // Beeper's answer may count a message that arrived while the
+                // chat was open and in front. Nothing else would clear that.
+                if this.active_chat.as_deref() == Some(chat_id.as_str()) {
+                    this.mark_active_read(cx);
+                }
                 cx.notify();
             })
             .ok();

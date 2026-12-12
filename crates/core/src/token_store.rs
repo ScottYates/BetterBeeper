@@ -245,7 +245,10 @@ impl TokenStore {
     }
 
     pub fn clear(&self) {
-        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // The lock is held until the file is gone. A reader let in between
+        // the two steps would find the file and cache the token again.
+        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        *cached = None;
         let _ = fs::remove_file(&self.file);
     }
 }
