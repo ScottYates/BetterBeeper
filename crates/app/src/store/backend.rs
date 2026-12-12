@@ -13,17 +13,33 @@ use tokio::sync::mpsc::UnboundedReceiver;
 #[derive(Clone)]
 pub struct Backend {
     service: Service,
+    /// Where the list of releases is read from.
+    update_url: String,
 }
 
 impl Backend {
     /// Starts the core service on the folders of this machine.
     pub fn start(dirs: DataDirs) -> Result<(Backend, UnboundedReceiver<ServiceEvent>)> {
         let (service, events) = Service::start(dirs)?;
-        Ok((Backend { service }, events))
+        Ok((Backend::from_service(service), events))
     }
 
     pub fn from_service(service: Service) -> Backend {
-        Backend { service }
+        Backend {
+            service,
+            update_url: bb_core::update::RELEASES_API.to_owned(),
+        }
+    }
+
+    /// Reads the list of releases from another address. For tests and the
+    /// demo, which must not ask GitHub.
+    pub fn with_update_url(mut self, url: String) -> Backend {
+        self.update_url = url;
+        self
+    }
+
+    pub fn update_url(&self) -> &str {
+        &self.update_url
     }
 
     pub fn service(&self) -> &Service {

@@ -102,6 +102,9 @@ impl Fixture {
             .build()
             .unwrap();
         let fake = runtime.block_on(FakeBeeper::start());
+        // Checks for updates are answered here, never by GitHub.
+        fake.serve_json("/no-releases", json!([]));
+        let fake_url = fake.base_url();
         fake.seed_account(json!({"accountID": "signal-1", "network": "Signal",
             "user": {"id": "@me:beeper.com", "fullName": "Me Myself"}, "status": "connected"}));
         seed(&fake);
@@ -119,7 +122,7 @@ impl Fixture {
         });
         Fixture {
             fake,
-            backend: Backend::from_service(service),
+            backend: Backend::from_service(service).with_update_url(format!("{}/no-releases", fake_url)),
             events: Some(events),
             root,
             runtime: Some(runtime),

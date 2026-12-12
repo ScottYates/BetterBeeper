@@ -1,0 +1,311 @@
+//! What the settings dialog shows and saves. Ported from `openSettings`,
+//! `historyStatRow` and their helpers in `modals.js`.
+
+use bb_core::events::EventStatus;
+use bb_core::service::HistoryStatus;
+use bb_core::settings::Settings;
+use serde_json::{Map, Value};
+
+use super::sidebar::live_label;
+use super::theme::text_scale_from_setting;
+
+pub const THEMES: [&str; 3] = ["system", "dark", "light"];
+
+/// What a notification may show, with the Electron app's wording.
+pub const NOTIFY_PREVIEWS: [(&str, &str); 3] = [
+    ("full", "Sender and message text"),
+    ("sender", "Sender only"),
+    ("none", "Nothing \u{2014} just \"New message\""),
+];
+
+pub const HISTORY_HINT: &str = "Every message you open is kept on this computer, so history survives a restart and search reaches further back than Beeper can. Beeper still decides what exists.";
+pub const DELETED_HINT: &str = "Deleting on this device removes a message from this app only; Beeper keeps it. Clearing the list makes those messages visible again.";
+pub const UPDATES_HINT: &str = "Once a day. When one is found it asks before downloading anything.";
+pub const NOTIFY_PENDING_HINT: &str = "Notifications are not in this build yet. These choices are saved and shared with the Electron app's format.";
+
+/// The choices in the dialog before they are saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub theme: String,
+    pub text_scale: f32,
+    pub send_on_enter: bool,
+    pub mark_read_on_open: bool,
+    pub notify_enabled: bool,
+    pub notify_preview: String,
+    pub notify_muted_chats: bool,
+    pub notify_sound: bool,
+    pub notify_when_focused: bool,
+    pub auto_updates: bool,
+}
+
+impl Draft {
+    pub fn from_settings(settings: &Settings) -> Draft {
+        let known = |value: &str, among: &[&str], otherwise: &str| {
+            if among.contains(&value) {
+                value.to_owned()
+            } else {
+                otherwise.to_owned()
+            }
+        };
+        Draft {
+            theme: known(&settings.theme, &THEMES, "system"),
+            text_scale: text_scale_from_setting(settings.text_scale),
+            send_on_enter: settings.send_on_enter,
+            mark_read_on_open: settings.mark_read_on_open,
+            notify_enabled: settings.notify_enabled,
+            notify_preview: known(
+                &settings.notify_preview,
+                &NOTIFY_PREVIEWS.map(|(value, _)| value),
+                "full",
+            ),
+            notify_muted_chats: settings.notify_muted_chats,
+            notify_sound: settings.notify_sound,
+            notify_when_focused: settings.notify_when_focused,
+            auto_updates: settings.auto_updates,
+        }
+    }
+
+    /// The settings the Save button writes: the same ten keys as the
+    /// Electron app, so the two apps read each other's files.
+    pub fn patch(&self) -> Map<String, Value> {
+        let mut patch = Map::new();
+        // Kept to two decimals: 1.15 as f32 is not exactly 1.15 as f64.
+        let scale = (f64::from(self.text_scale) * 100.0).round() / 100.0;
+        patch.insert("theme".into(), Value::from(self.theme.clone()));
+        patch.insert("textScale".into(), Value::from(scale));
+        patch.insert("sendOnEnter".into(), Value::from(self.send_on_enter));
+        patch.insert("markReadOnOpen".into(), Value::from(self.mark_read_on_open));
+        patch.insert("notifyEnabled".into(), Value::from(self.notify_enabled));
+        patch.insert(
+            "notifyPreview".into(),
+            Value::from(self.notify_preview.clone()),
+        );
+        patch.insert(
+            "notifyMutedChats".into(),
+            Value::from(self.notify_muted_chats),
+        );
+        patch.insert("notifySound".into(), Value::from(self.notify_sound));
+        patch.insert(
+            "notifyWhenFocused".into(),
+            Value::from(self.notify_when_focused),
+        );
+        patch.insert("autoUpdates".into(), Value::from(self.auto_updates));
+        patch
+    }
+}
+
+fn plural(count: u64, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+pub fn bytes_label(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let n = bytes as f64;
+    if n < KB {
+        format!("{bytes} B")
+    } else if n < KB * KB {
+        format!("{:.1} KB", n / KB)
+    } else if n < KB * KB * KB {
+        format!("{:.1} MB", n / KB / KB)
+    } else {
+        format!("{:.2} GB", n / KB / KB / KB)
+    }
+}
+
+/// The rows of the History section, label and value.
+pub fn history_rows(status: &HistoryStatus) -> Vec<(&'static str, String)> {
+    let syncing = if status.running > 0 {
+        "Fetching older messages\u{2026}".to_owned()
+    } else if status.queued > 0 {
+        format!("{} queued", plural(status.queued as u64, "chat"))
+    } else {
+        "Up to date".to_owned()
+    };
+    vec![
+        (
+            "Stored",
+            format!(
+                "{} in {}",
+                plural(status.stats.messages, "message"),
+                plural(status.stats.chats, "chat")
+            ),
+        ),
+        ("Database", bytes_label(status.stats.bytes)),
+        (
+            "Attachments",
+            if status.media_count > 0 {
+                format!(
+                    "{}, {}",
+                    plural(status.media_count, "file"),
+                    bytes_label(status.media_bytes)
+                )
+            } else {
+                "None yet".to_owned()
+            },
+        ),
+        ("Status", syncing),
+    ]
+}
+
+pub fn deleted_count_text(count: usize) -> String {
+    if count == 0 {
+        "None".to_owned()
+    } else {
+        format!("{count} hidden on this device")
+    }
+}
+
+/// What the toast says after the deleted list is cleared.
+pub fn restored_text(count: usize) -> String {
+    format!("{} shown again", plural(count as u64, "message"))
+}
+
+pub fn version_label(version: &str) -> String {
+    let version = version.trim();
+    if version.is_empty() {
+        format!("{} (version unknown)", crate::PRODUCT)
+    } else {
+        format!("{} {version}", crate::PRODUCT)
+    }
+}
+
+/// The Connection section's line: where Beeper is, and how the live
+/// stream is doing, with its reason when it is not live.
+pub fn connection_line(
+    base_url: &str,
+    beeper_version: Option<&str>,
+    status: EventStatus,
+    detail: &str,
+) -> String {
+    let beeper = match beeper_version.filter(|v| !v.is_empty()) {
+        Some(version) => format!("Beeper {version} at {base_url}"),
+        None => format!("Beeper at {base_url}"),
+    };
+    let live = live_label(status);
+    if detail.is_empty() {
+        format!("{beeper} \u{b7} live updates: {live}")
+    } else {
+        format!("{beeper} \u{b7} live updates: {live} ({detail})")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bb_core::history::Stats;
+
+    use super::*;
+
+    #[test]
+    fn the_draft_starts_from_the_saved_settings_and_saves_the_same_ten_keys() {
+        let mut settings = Settings::default();
+        settings.theme = "light".into();
+        settings.text_scale = 1.15;
+        settings.notify_preview = "sender".into();
+        settings.auto_updates = false;
+        let draft = Draft::from_settings(&settings);
+        assert_eq!((draft.theme.as_str(), draft.text_scale), ("light", 1.15));
+        let patch = draft.patch();
+        let mut keys: Vec<&str> = patch.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "autoUpdates",
+                "markReadOnOpen",
+                "notifyEnabled",
+                "notifyMutedChats",
+                "notifyPreview",
+                "notifySound",
+                "notifyWhenFocused",
+                "sendOnEnter",
+                "textScale",
+                "theme",
+            ]
+        );
+        assert_eq!(patch["textScale"], 1.15);
+        assert_eq!(patch["theme"], "light");
+        assert_eq!(patch["notifyPreview"], "sender");
+        assert_eq!(patch["autoUpdates"], false);
+        assert_eq!(patch["sendOnEnter"], settings.send_on_enter);
+    }
+
+    #[test]
+    fn values_the_dialog_does_not_offer_fall_back_to_the_defaults() {
+        let mut settings = Settings::default();
+        settings.theme = "solarized".into();
+        settings.notify_preview = "everything".into();
+        settings.text_scale = f64::NAN;
+        let draft = Draft::from_settings(&settings);
+        assert_eq!(draft.theme, "system");
+        assert_eq!(draft.notify_preview, "full");
+        assert_eq!(draft.text_scale, 1.0);
+    }
+
+    #[test]
+    fn history_rows_read_as_in_the_electron_app() {
+        let status = |messages, chats, running, queued, media_count| HistoryStatus {
+            stats: Stats {
+                messages,
+                chats,
+                bytes: 5 * 1024 * 1024,
+                ..Stats::default()
+            },
+            running,
+            queued,
+            media_bytes: 2048,
+            media_count,
+            ..HistoryStatus::default()
+        };
+        assert_eq!(
+            history_rows(&status(1, 1, 0, 0, 0)),
+            vec![
+                ("Stored", "1 message in 1 chat".to_owned()),
+                ("Database", "5.0 MB".to_owned()),
+                ("Attachments", "None yet".to_owned()),
+                ("Status", "Up to date".to_owned()),
+            ]
+        );
+        let busy = history_rows(&status(1200, 14, 2, 3, 1));
+        assert_eq!(busy[0].1, "1200 messages in 14 chats");
+        assert_eq!(busy[2].1, "1 file, 2.0 KB");
+        assert_eq!(busy[3].1, "Fetching older messages\u{2026}");
+        assert_eq!(history_rows(&status(0, 0, 0, 1, 2))[3].1, "1 chat queued");
+        assert_eq!(history_rows(&status(0, 0, 0, 4, 2))[3].1, "4 chats queued");
+    }
+
+    #[test]
+    fn sizes_counts_and_versions() {
+        assert_eq!(bytes_label(0), "0 B");
+        assert_eq!(bytes_label(1023), "1023 B");
+        assert_eq!(bytes_label(1536), "1.5 KB");
+        assert_eq!(bytes_label(3 * 1024 * 1024 * 1024), "3.00 GB");
+        assert_eq!(deleted_count_text(0), "None");
+        assert_eq!(deleted_count_text(3), "3 hidden on this device");
+        assert_eq!(restored_text(1), "1 message shown again");
+        assert_eq!(restored_text(4), "4 messages shown again");
+        assert_eq!(version_label("2.0.0-rc.2"), "Better Beeper Rust 2.0.0-rc.2");
+        assert_eq!(version_label("  "), "Better Beeper Rust (version unknown)");
+    }
+
+    #[test]
+    fn the_connection_line_says_where_beeper_is_and_why_live_updates_are_down() {
+        assert_eq!(
+            connection_line(
+                "http://localhost:23373",
+                Some("4.2.557"),
+                EventStatus::Ready,
+                ""
+            ),
+            "Beeper 4.2.557 at http://localhost:23373 \u{b7} live updates: live"
+        );
+        assert_eq!(
+            connection_line(
+                "http://localhost:23373",
+                None,
+                EventStatus::Reconnecting,
+                "HTTP error: 403 Forbidden"
+            ),
+            "Beeper at http://localhost:23373 \u{b7} live updates: reconnecting\u{2026} (HTTP error: 403 Forbidden)"
+        );
+    }
+}

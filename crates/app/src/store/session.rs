@@ -4,6 +4,8 @@
 
 use std::collections::HashSet;
 
+use crate::model::menu::{API_DOCS_URL, Command};
+use crate::model::theme::{text_scale_from_setting, text_scale_step};
 use bb_core::chat_preview::merge_chat_summary;
 use bb_core::client::Paging;
 use bb_core::events::EventStatus;
@@ -14,6 +16,7 @@ use bb_core::service::{Bootstrap, Discovery};
 use bb_core::settings::Settings;
 use bb_core::state::State;
 use bb_core::unread::chat_is_unread;
+use bb_core::update::Release;
 use gpui::Context;
 use serde_json::Value;
 
@@ -67,6 +70,31 @@ pub enum Busy {
     Token,
 }
 
+/// Where a check for a newer build stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Failed(String),
+}
+
+impl UpdateState {
+    /// One line for the About section and the banner.
+    pub fn text(&self) -> String {
+        match self {
+            UpdateState::Idle => String::new(),
+            UpdateState::Checking => "Checking...".to_owned(),
+            UpdateState::UpToDate => "You have the newest build.".to_owned(),
+            UpdateState::Available(release) => {
+                format!("{} {} is available.", crate::PRODUCT, release.version)
+            }
+            UpdateState::Failed(reason) => reason.clone(),
+        }
+    }
+}
+
 pub struct Session {
     backend: Backend,
     state: State,
@@ -90,6 +118,13 @@ pub struct Session {
     /// The sidebar width the user asked for.
     sidebar_width: f32,
     width_change: u64,
+    update: UpdateState,
+    /// Where the list of releases is read from.
+    update_url: String,
+    /// Whether the daily check has been started.
+    update_timer: bool,
+    /// What Beeper said about itself when last asked.
+    discovery: Option<Discovery>,
     /// Chats Beeper is being told have been read.
     marks_in_flight: HashSet<String>,
     /// When the chat list was last read again for a returning user.
@@ -148,6 +183,10 @@ impl Session {
         Session {
             sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
             width_change: 0,
+            update: UpdateState::Idle,
+            update_url: backend.update_url().to_owned(),
+            update_timer: false,
+            discovery: None,
             marks_in_flight: HashSet::new(),
             last_inbox_refresh_ms: 0,
             backend,
@@ -232,6 +271,138 @@ impl Session {
             self.live_detail = detail;
             cx.notify();
         }
+    }
+
+    pub fn update(&self) -> &UpdateState {
+        &self.update
+    }
+
+    /// Reads the releases from another address. For tests.
+    pub fn set_update_url(&mut self, url: String) {
+        self.update_url = url;
+    }
+
+    /// Hides the news of a newer build until the next check.
+    pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        self.update = UpdateState::Idle;
+        cx.notify();
+    }
+
+    /// Asks whether a newer build has been published.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update == UpdateState::Checking {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        cx.notify();
+        let url = self.update_url.clone();
+        let work = self.backend.run(move |_| async move {
+            bb_core::update::check_at(&url, env!("CARGO_PKG_VERSION")).await
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                this.update = match answer {
+                    Some(Ok(Some(release))) => UpdateState::Available(release),
+                    Some(Ok(None)) => UpdateState::UpToDate,
+                    Some(Err(error)) => UpdateState::Failed(error.to_string()),
+                    None => UpdateState::Failed("Could not check for updates.".to_owned()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Checks once now and then once a day, while the setting is on. The
+    /// setting is read again before every check, so turning it off stops
+    /// the checks without a restart.
+    fn start_update_checks(&mut self, cx: &mut Context<Self>) {
+        if self.update_timer {
+            return;
+        }
+        self.update_timer = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this.update(cx, |this, cx| {
+                    if this.settings.auto_updates {
+                        this.check_for_updates(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(bb_core::update::CHECK_EVERY)
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// What Beeper said its version is, when it has been asked.
+    pub fn beeper_version(&self) -> Option<String> {
+        let version = self
+            .discovery
+            .as_ref()?
+            .info
+            .as_ref()?
+            .pointer("/app/version")?;
+        Some(
+            version
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| version.to_string()),
+        )
+    }
+
+    /// The text size in use.
+    pub fn text_scale(&self) -> f32 {
+        text_scale_from_setting(self.settings.text_scale)
+    }
+
+    /// Changes the text size at once and saves it.
+    pub fn set_text_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        let scale = (f64::from(scale) * 100.0).round() / 100.0;
+        if self.settings.text_scale == scale {
+            return;
+        }
+        self.settings.text_scale = scale;
+        cx.notify();
+        let mut patch = serde_json::Map::new();
+        patch.insert("textScale".to_owned(), Value::from(scale));
+        self.save_settings(patch, cx);
+    }
+
+    /// Shows again the messages deleted on this device. Returns how many.
+    pub fn clear_deleted_messages(&mut self, cx: &mut Context<Self>) -> usize {
+        let restored = self.state.clear_deleted_messages();
+        let mut patch = serde_json::Map::new();
+        patch.insert("deletedMessages".to_owned(), Value::Array(Vec::new()));
+        self.save_settings(patch, cx);
+        cx.notify();
+        restored
+    }
+
+    /// Does a menu command that needs no window. Returns whether it did.
+    pub fn run_command(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        match command {
+            Command::RefreshChats => self.load_chats(cx),
+            Command::CheckForUpdates => self.check_for_updates(cx),
+            Command::Disconnect => self.sign_out(cx),
+            Command::TextLarger => {
+                self.set_text_scale(text_scale_step(self.text_scale(), true), cx)
+            }
+            Command::TextSmaller => {
+                self.set_text_scale(text_scale_step(self.text_scale(), false), cx)
+            }
+            Command::TextDefault => self.set_text_scale(1.0, cx),
+            Command::ApiDocs => self.open_external(API_DOCS_URL, cx),
+            Command::Releases => self.open_external(bb_core::update::RELEASES_PAGE, cx),
+            Command::Settings | Command::Quit => return false,
+        }
+        true
     }
 
     /// Saves a change to the settings and takes the saved settings into use.
@@ -423,6 +594,8 @@ impl Session {
         };
         self.apply_settings(bootstrap.settings);
         self.pill = pill_for(Some(&bootstrap.discovery));
+        self.discovery = Some(bootstrap.discovery);
+        self.start_update_checks(cx);
         // The status in the answer was read a moment ago on another thread
         // and may already be out of date. The service's own word is current,
         // and anything newer still arrives as an event.
@@ -979,6 +1152,98 @@ mod tests {
             "light"
         );
         assert_eq!(f.backend.service().settings_get().text_scale, 1.3);
+    }
+
+    #[gpui::test]
+    fn a_check_for_updates_reports_a_newer_build_or_none_or_why_not(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let newer = json!([{"tag_name": "rust-v99.0.0", "html_url": "https://example.test/99"}]);
+        f.fake.serve_json("/releases", newer);
+        f.fake
+            .serve_json("/old", json!([{"tag_name": "rust-v0.0.1"}]));
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.update().clone()),
+            UpdateState::Idle
+        );
+
+        session.update(cx, |s, cx| {
+            s.set_update_url(format!("{}/releases", f.fake.base_url()));
+            s.check_for_updates(cx);
+            assert_eq!(s.update(), &UpdateState::Checking);
+        });
+        until(cx, &session, |s| s.update() != &UpdateState::Checking);
+        session.read_with(cx, |s, _| {
+            let UpdateState::Available(release) = s.update() else {
+                panic!("{:?}", s.update())
+            };
+            assert_eq!(release.version, "99.0.0");
+            assert_eq!(s.update().text(), "Better Beeper Rust 99.0.0 is available.");
+        });
+
+        session.update(cx, |s, cx| {
+            s.set_update_url(format!("{}/old", f.fake.base_url()));
+            s.check_for_updates(cx);
+        });
+        until(cx, &session, |s| s.update() != &UpdateState::Checking);
+        assert_eq!(
+            session.read_with(cx, |s, _| s.update().clone()),
+            UpdateState::UpToDate
+        );
+
+        session.update(cx, |s, cx| {
+            s.set_update_url(format!("{}/missing", f.fake.base_url()));
+            s.check_for_updates(cx);
+        });
+        until(cx, &session, |s| s.update() != &UpdateState::Checking);
+        session.read_with(cx, |s, _| {
+            assert!(matches!(s.update(), UpdateState::Failed(reason) if reason.starts_with("Could not check for updates")));
+        });
+        session.update(cx, |s, cx| s.dismiss_update(cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.update().clone()),
+            UpdateState::Idle
+        );
+    }
+
+    #[gpui::test]
+    fn menu_commands_change_the_text_size_and_save_it(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| {
+            assert!(s.run_command(Command::TextLarger, cx));
+            assert_eq!(s.text_scale(), 1.15);
+            assert!(s.run_command(Command::TextLarger, cx));
+            assert_eq!(s.text_scale(), 1.3);
+            assert!(s.run_command(Command::TextDefault, cx));
+            assert_eq!(s.text_scale(), 1.0);
+            assert!(s.run_command(Command::TextSmaller, cx));
+            assert!(s.run_command(Command::TextSmaller, cx));
+            assert_eq!(s.text_scale(), 0.9);
+            assert!(!s.run_command(Command::Settings, cx));
+            assert!(!s.run_command(Command::Quit, cx));
+        });
+        let service = f.backend.service().clone();
+        until_true(cx, "the size saved", || {
+            service.settings_get().text_scale == 0.9
+        });
+    }
+
+    #[gpui::test]
+    fn clearing_the_deleted_list_shows_those_messages_again_and_saves(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let mut patch = serde_json::Map::new();
+        patch.insert("deletedMessages".into(), json!(["m1", "m2"]));
+        f.backend.service().settings_set(patch).unwrap();
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().deleted_list().len() == 2);
+        assert_eq!(session.update(cx, |s, cx| s.clear_deleted_messages(cx)), 2);
+        assert!(session.read_with(cx, |s, _| s.state().deleted_list().is_empty()));
+        let service = f.backend.service().clone();
+        until_true(cx, "the list saved empty", || {
+            service.settings_get().deleted_messages.is_empty()
+        });
     }
 
     #[gpui::test]

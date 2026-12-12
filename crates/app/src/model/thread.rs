@@ -74,6 +74,58 @@ pub struct AttachmentRow {
     pub kind: MediaKind,
     pub name: String,
     pub size: String,
+    /// The attachment as Beeper sent it, for asking where its file is.
+    pub source: String,
+    /// The picture's size in pixels, when Beeper gave one.
+    pub pixels: Option<(u32, u32)>,
+    pub open: OpenAction,
+}
+
+/// What clicking an attachment does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenAction {
+    /// Pictures, video and sound open in the system's app for them.
+    Launch,
+    /// Anything else is shown in its folder. Opening it would run whatever
+    /// the file is, and a message is not a trusted source of programs.
+    Reveal,
+}
+
+/// What clicking an attachment of this kind and type does.
+pub fn open_action(kind: MediaKind, mime: &str, name: &str) -> OpenAction {
+    let mime = mime.to_ascii_lowercase();
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    // A name that ends like a program is never launched, whatever the
+    // message says its type is.
+    const MEDIA: [&str; 22] = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff", "mp4", "mov",
+        "m4v", "webm", "mkv", "avi", "mp3", "m4a", "ogg", "oga", "opus", "wav",
+    ];
+    let media_type = matches!(kind, MediaKind::Image | MediaKind::Video)
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime.starts_with("image/");
+    let media_name = extension.is_empty() || MEDIA.contains(&extension.as_str());
+    if media_type && media_name {
+        OpenAction::Launch
+    } else {
+        OpenAction::Reveal
+    }
+}
+
+/// The size a picture is drawn at: no wider or taller than `max`, never
+/// enlarged, in its own proportions. A picture of unknown size gets a
+/// 4:3 box.
+pub fn picture_box(pixels: Option<(u32, u32)>, max: f32) -> (f32, f32) {
+    let (w, h) = match pixels {
+        Some((w, h)) if w > 0 && h > 0 => (w as f32, h as f32),
+        _ => return (max, (max * 0.75).round()),
+    };
+    let shrink = (max / w).min(max / h).min(1.0);
+    ((w * shrink).round().max(1.0), (h * shrink).round().max(1.0))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,10 +465,29 @@ pub fn items(
                 message
                     .attachments
                     .iter()
-                    .map(|a| AttachmentRow {
-                        kind: media_kind(a),
-                        name: attachment_name(a).unwrap_or("Attachment").to_owned(),
-                        size: file_size(a.file_size),
+                    .map(|a| {
+                        let side = |name: &str| {
+                            a.extra
+                                .get("size")
+                                .and_then(|size| size.get(name))
+                                .and_then(Value::as_f64)
+                                .filter(|n| *n >= 1.0)
+                                .map(|n| n as u32)
+                        };
+                        let kind = media_kind(a);
+                        let name = attachment_name(a).unwrap_or("Attachment").to_owned();
+                        AttachmentRow {
+                            open: open_action(
+                                kind,
+                                a.mime_type.as_deref().unwrap_or(""),
+                                attachment_name(a).unwrap_or(""),
+                            ),
+                            kind,
+                            name,
+                            size: file_size(a.file_size),
+                            source: serde_json::to_string(a).unwrap_or_default(),
+                            pixels: side("width").zip(side("height")),
+                        }
                     })
                     .collect()
             },
@@ -843,21 +914,83 @@ mod tests {
             ]}),
             &State::new(),
         );
+        let shown: Vec<(MediaKind, &str, &str, OpenAction)> = row
+            .attachments
+            .iter()
+            .map(|a| (a.kind, a.name.as_str(), a.size.as_str(), a.open))
+            .collect();
         assert_eq!(
-            row.attachments,
+            shown,
             vec![
-                AttachmentRow {
-                    kind: MediaKind::File,
-                    name: "plan.pdf".into(),
-                    size: "1.5 KB".into()
-                },
-                AttachmentRow {
-                    kind: MediaKind::Image,
-                    name: "Attachment".into(),
-                    size: String::new()
-                },
+                (MediaKind::File, "plan.pdf", "1.5 KB", OpenAction::Reveal),
+                (MediaKind::Image, "Attachment", "", OpenAction::Launch),
             ]
         );
+        assert!(row.attachments[0].source.contains("plan.pdf"));
+        assert_eq!(row.attachments[1].pixels, None);
+    }
+
+    #[test]
+    fn only_pictures_video_and_sound_are_opened_and_never_a_program() {
+        assert_eq!(
+            open_action(MediaKind::Image, "image/png", "a.png"),
+            OpenAction::Launch
+        );
+        assert_eq!(open_action(MediaKind::Image, "", ""), OpenAction::Launch);
+        assert_eq!(
+            open_action(MediaKind::Video, "video/mp4", "clip.MP4"),
+            OpenAction::Launch
+        );
+        assert_eq!(
+            open_action(MediaKind::File, "audio/ogg", "voice.ogg"),
+            OpenAction::Launch
+        );
+        assert_eq!(
+            open_action(MediaKind::File, "application/pdf", "plan.pdf"),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            open_action(MediaKind::File, "", "setup.exe"),
+            OpenAction::Reveal
+        );
+        // A program that says it is a picture is still not launched.
+        assert_eq!(
+            open_action(MediaKind::Image, "image/png", "holiday.png.exe"),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            open_action(MediaKind::Video, "video/mp4", "clip.bat"),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            open_action(MediaKind::Image, "image/svg+xml", "drawing.svg"),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            open_action(MediaKind::File, "audio/mpeg", "song.html"),
+            OpenAction::Reveal
+        );
+    }
+
+    #[test]
+    fn a_picture_is_fitted_without_being_stretched() {
+        assert_eq!(picture_box(Some((1600, 1200)), 320.0), (320.0, 240.0));
+        assert_eq!(picture_box(Some((600, 1200)), 320.0), (160.0, 320.0));
+        assert_eq!(picture_box(Some((100, 50)), 320.0), (100.0, 50.0));
+        assert_eq!(picture_box(None, 320.0), (320.0, 240.0));
+        assert_eq!(picture_box(Some((0, 10)), 320.0), (320.0, 240.0));
+        assert_eq!(picture_box(Some((10000, 1)), 320.0), (320.0, 1.0));
+    }
+
+    #[test]
+    fn a_picture_row_carries_its_size_in_pixels() {
+        let row = only_row(
+            json!({"id": "1", "attachments": [
+                {"id": "a", "type": "img", "mimeType": "image/jpeg", "fileName": "p.jpg", "size": {"width": 800, "height": 600}}]}),
+            &State::new(),
+        );
+        assert_eq!(row.attachments[0].pixels, Some((800, 600)));
+        assert_eq!(row.attachments[0].open, OpenAction::Launch);
     }
 
     #[test]
