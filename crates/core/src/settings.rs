@@ -1,0 +1,213 @@
+//! Preferences, in the same `settings.json` the Electron app writes.
+//!
+//! The file is forward compatible by construction. The app writes the whole
+//! file, so a build that rewrote it from its own defaults alone would destroy
+//! settings written by a newer one. A key this build does not know is carried
+//! through a save untouched.
+//!
+//! The one exception is the retired keys. An older build's assistant stored
+//! an API key here, encrypted where it could and in the clear where it could
+//! not. Nothing reads those keys any more, so they are dropped on every read
+//! and removed from the file on every save, by name.
+
+use crate::Result;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Keys the removed assistant used to write. `apiKey` was a real secret.
+///
+/// The list is explicit. Stripping anything not in the defaults would also
+/// throw away settings written by a newer build, which is a worse failure
+/// than leaving a stale model name on disk.
+pub const RETIRED: [&str; 8] = [
+    "apiKeyEnc",
+    "apiKey",
+    "hasApiKey",
+    "model",
+    "provider",
+    "baseUrl",
+    "baseUrlOverride",
+    "maxTokens",
+];
+
+/// The defaults, in the order the Electron app writes them.
+fn defaults() -> Map<String, Value> {
+    let value = json!({
+        "markReadOnOpen": true,
+        "sendOnEnter": true,
+        "theme": "system",
+        // Text size, as a scale factor. 1 is the size the UI was designed at.
+        "textScale": 1,
+        "sidebarWidth": 300,
+        "windowBounds": null,
+        // The bounds alone are not enough: they are the pre-maximize rectangle.
+        "windowMaximized": false,
+        // Where the search results window was last left.
+        "searchResultsBounds": null,
+        // chatID -> the user's pin choice. Beeper accepts isPinned and drops
+        // it, so the choice is kept here.
+        "pinnedChats": {},
+        // chatIDs archived in this app where Beeper ignored the request.
+        "archivedChats": [],
+        // messageIDs hidden or deleted for this user only. Beeper is never told.
+        "hiddenMessages": [],
+        "deletedMessages": [],
+        "notifyEnabled": true,
+        // "full" = sender and message text, "sender" = who wrote, "none" = "New message"
+        "notifyPreview": "full",
+        "notifyMutedChats": false,
+        "notifySound": true,
+        "notifyWhenFocused": false,
+        // Check for a newer release once a day and ask before downloading.
+        "autoUpdates": true,
+    });
+    match value {
+        Value::Object(map) => map,
+        _ => unreachable!("the defaults are an object"),
+    }
+}
+
+/// The settings as the app reads them.
+///
+/// A value of the wrong type reads as its default. Keys this build does not
+/// know are in `extra`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub mark_read_on_open: bool,
+    pub send_on_enter: bool,
+    /// `system`, `dark` or `light`.
+    pub theme: String,
+    pub text_scale: f64,
+    pub sidebar_width: f64,
+    pub window_bounds: Option<Value>,
+    pub window_maximized: bool,
+    pub search_results_bounds: Option<Value>,
+    pub pinned_chats: Map<String, Value>,
+    pub archived_chats: Vec<String>,
+    pub hidden_messages: Vec<String>,
+    pub deleted_messages: Vec<String>,
+    pub notify_enabled: bool,
+    /// `full`, `sender` or `none`.
+    pub notify_preview: String,
+    pub notify_muted_chats: bool,
+    pub notify_sound: bool,
+    pub notify_when_focused: bool,
+    pub auto_updates: bool,
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::from_map(defaults())
+    }
+}
+
+impl Settings {
+    /// Reads the typed view out of a settings object already merged over the
+    /// defaults.
+    fn from_map(mut map: Map<String, Value>) -> Self {
+        let fallback = defaults();
+        let mut take = |key: &str| -> (Value, Value) {
+            let stored = map.remove(key).unwrap_or(Value::Null);
+            (stored, fallback.get(key).cloned().unwrap_or(Value::Null))
+        };
+        fn pick<T: DeserializeOwned>((stored, fallback): (Value, Value)) -> T {
+            serde_json::from_value(stored)
+                .or_else(|_| serde_json::from_value(fallback))
+                .expect("every default deserializes as its own type")
+        }
+        fn nullable((stored, _): (Value, Value)) -> Option<Value> {
+            (!stored.is_null()).then_some(stored)
+        }
+        Settings {
+            mark_read_on_open: pick(take("markReadOnOpen")),
+            send_on_enter: pick(take("sendOnEnter")),
+            theme: pick(take("theme")),
+            text_scale: pick(take("textScale")),
+            sidebar_width: pick(take("sidebarWidth")),
+            window_bounds: nullable(take("windowBounds")),
+            window_maximized: pick(take("windowMaximized")),
+            search_results_bounds: nullable(take("searchResultsBounds")),
+            pinned_chats: pick(take("pinnedChats")),
+            archived_chats: pick(take("archivedChats")),
+            hidden_messages: pick(take("hiddenMessages")),
+            deleted_messages: pick(take("deletedMessages")),
+            notify_enabled: pick(take("notifyEnabled")),
+            notify_preview: pick(take("notifyPreview")),
+            notify_muted_chats: pick(take("notifyMutedChats")),
+            notify_sound: pick(take("notifySound")),
+            notify_when_focused: pick(take("notifyWhenFocused")),
+            auto_updates: pick(take("autoUpdates")),
+            extra: map,
+        }
+    }
+}
+
+/// `settings.json` in a data folder.
+pub struct SettingsStore {
+    file: PathBuf,
+}
+
+impl SettingsStore {
+    pub fn new(dir: &Path) -> Self {
+        SettingsStore {
+            file: dir.join("settings.json"),
+        }
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The file exactly as stored, including keys nothing reads any more.
+    /// Anything that cannot be read as a JSON object is an empty one.
+    pub fn raw(&self) -> Map<String, Value> {
+        fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| match value {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// The stored settings over the defaults, without the retired keys.
+    fn merged(&self) -> Map<String, Value> {
+        let mut merged = defaults();
+        for (key, value) in self.raw() {
+            if !RETIRED.contains(&key.as_str()) {
+                merged.insert(key, value);
+            }
+        }
+        merged
+    }
+
+    pub fn read(&self) -> Settings {
+        Settings::from_map(self.merged())
+    }
+
+    /// Applies `patch` and writes the whole file, through a temporary file
+    /// and a rename so a crash cannot leave half a file behind.
+    pub fn write(&self, patch: Map<String, Value>) -> Result<Settings> {
+        let mut payload = self.merged();
+        for (key, value) in patch {
+            payload.insert(key, value);
+        }
+
+        if let Some(dir) = self.file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(payload))?)?;
+        fs::rename(&tmp, &self.file)?;
+
+        Ok(self.read())
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

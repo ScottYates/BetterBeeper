@@ -9,5 +9,6 @@ pub mod config;
 pub mod error;
 pub mod jsstr;
 pub mod model;
+pub mod settings;
 
 pub use error::{Error, Result};
