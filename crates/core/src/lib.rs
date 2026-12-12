@@ -20,6 +20,7 @@ pub mod jsstr;
 pub mod mark_all_read;
 pub mod media_kind;
 pub mod model;
+pub mod notify;
 pub mod participants;
 pub mod read_receipts;
 pub mod search_nav;
@@ -30,5 +31,6 @@ pub mod share_queue;
 pub mod thread_window;
 pub mod type_read;
 pub mod unread;
+pub mod window_bounds;
 
 pub use error::{Error, Result};
