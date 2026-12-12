@@ -4,6 +4,7 @@
 //! into rows and labels. `store` holds the state and calls the core service.
 //! `ui` draws.
 
+pub mod model;
 pub mod ui;
 
 use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};

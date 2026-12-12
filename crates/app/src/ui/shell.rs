@@ -1,8 +1,9 @@
 //! The root view of the main window.
 
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, rgb};
+use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div};
 
 use crate::PRODUCT;
+use crate::ui::theme::{color, tokens};
 
 pub struct Shell;
 
@@ -18,14 +19,15 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = tokens(cx);
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x0d0d0f))
-            .text_color(rgb(0xececee))
+            .bg(color(tokens.bg))
+            .text_color(color(tokens.text))
             .child(self.title())
     }
 }
