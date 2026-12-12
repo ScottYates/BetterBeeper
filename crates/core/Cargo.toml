@@ -1,0 +1,25 @@
+[package]
+name = "better-beeper-core"
+description = "Better Beeper without the interface: Beeper clients, history, media, state and rules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "bb_core"
+
+[features]
+test-support = []
+
+[dependencies]
+percent-encoding = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

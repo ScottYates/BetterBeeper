@@ -56,3 +56,6 @@ Thumbs.db
 # them back, and removes them again; this is here for the case where it was
 # killed halfway through.
 /build/proxy-check/
+
+# Rust build output
+/target
