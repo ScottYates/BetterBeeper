@@ -17,7 +17,7 @@ pub const PRODUCT: &str = "Better Beeper Rust";
 pub fn run() {
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
-        let (backend, _events) = match store::backend::Backend::start(bb_core::paths::data_dirs()) {
+        let (backend, events) = match store::backend::Backend::start(bb_core::paths::data_dirs()) {
             Ok(started) => started,
             Err(error) => {
                 eprintln!("{PRODUCT}: could not start: {error}");
@@ -26,6 +26,8 @@ pub fn run() {
             }
         };
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
+        let thread = cx.new(|cx| store::thread::ThreadStore::new(session.clone(), cx));
+        store::live::pump(events, session.clone(), thread.clone(), cx);
         let setting = model::theme::ThemeSetting::from_setting(&session.read(cx).settings().theme);
         let dark = !matches!(
             cx.window_appearance(),
@@ -49,7 +51,7 @@ pub fn run() {
         let opening = cx.open_window(options, {
             let session = session.clone();
             move |window, cx| {
-                let shell = cx.new(|cx| ui::shell::Shell::new(session, window, cx));
+                let shell = cx.new(|cx| ui::shell::Shell::new(session, thread, window, cx));
                 cx.new(|cx| gpui_component::Root::new(shell, window, cx))
             }
         });

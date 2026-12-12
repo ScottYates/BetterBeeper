@@ -4,9 +4,11 @@ use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styl
 
 use crate::store::avatars::Avatars;
 use crate::store::session::{Phase, Session};
+use crate::store::thread::ThreadStore;
 use crate::ui::connect::ConnectScreen;
 use crate::ui::main_layout::MainLayout;
 use crate::ui::theme::{color, tokens};
+use crate::ui::thread::ThreadView;
 
 /// Which screen the window is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,11 +25,31 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        thread: Entity<ThreadStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let connect = cx.new(|cx| ConnectScreen::new(session.clone(), window, cx));
         let avatars = cx.new(|cx| Avatars::new(session.read(cx).backend().clone(), cx));
-        let main = cx.new(|cx| MainLayout::new(session.clone(), avatars, cx));
+        let main = cx.new(|cx| MainLayout::new(session.clone(), avatars.clone(), cx));
+        let thread_view =
+            cx.new(|cx| ThreadView::new(thread, session.clone(), avatars, window, cx));
+        main.update(cx, |main, cx| main.set_thread(thread_view.into(), cx));
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        // Coming back to the window marks the open chat read and reads a
+        // stale chat list again.
+        cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            this.session.update(cx, |session, cx| {
+                session.set_window_active(active, cx);
+                if active {
+                    session.refresh_inbox_if_stale(chrono::Utc::now().timestamp_millis(), cx);
+                }
+            });
+        })
+        .detach();
         Shell {
             session,
             connect,
@@ -76,7 +98,9 @@ mod tests {
     fn the_shell_shows_the_connect_screen_until_signed_in(cx: &mut TestAppContext) {
         let f = Fixture::start(cx);
         let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
-        let window = cx.add_window(|window, cx| Shell::new(session.clone(), window, cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         assert_eq!(
             window.read_with(cx, |shell, cx| shell.showing(cx)).unwrap(),
             Showing::Starting

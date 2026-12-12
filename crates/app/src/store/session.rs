@@ -121,6 +121,14 @@ pub fn pill_for(discovery: Option<&Discovery>) -> Pill {
     Pill::new(PillState::Ok, format!("Beeper {version} detected{mcp}"))
 }
 
+/// Whether an address in a message may be handed to the system to open.
+pub fn is_openable(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
+
 /// The items of a list answer: Beeper sends either an array or an object
 /// with `items`.
 fn items_of(value: &Value) -> &[Value] {
@@ -679,6 +687,14 @@ impl Session {
         .detach();
     }
 
+    /// Opens a link in the system's browser or mail program. Only web and
+    /// mail addresses are opened; anything else in a message is left alone.
+    pub fn open_external(&mut self, url: &str, cx: &mut Context<Self>) {
+        if is_openable(url) {
+            cx.open_url(url);
+        }
+    }
+
     pub fn set_active_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
         if self.active_chat == chat_id {
             return;
@@ -735,6 +751,23 @@ mod tests {
             pill_for(None),
             Pill::new(PillState::Bad, "Could not reach Beeper Desktop")
         );
+    }
+
+    #[test]
+    fn only_web_and_mail_addresses_are_opened() {
+        assert!(is_openable("https://example.com/a?b"));
+        assert!(is_openable("HTTP://example.com"));
+        assert!(is_openable("mailto:sam@example.com"));
+        for refused in [
+            "file:///C:/Windows/system32/calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "C:\\x.exe",
+            "",
+            "data:text/html,x",
+        ] {
+            assert!(!is_openable(refused), "{refused}");
+        }
     }
 
     #[gpui::test]
