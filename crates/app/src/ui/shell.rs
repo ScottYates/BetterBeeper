@@ -1,49 +1,89 @@
 //! The root view of the main window.
 
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div};
+use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
 
-use crate::PRODUCT;
+use crate::store::session::{Phase, Session};
+use crate::ui::connect::ConnectScreen;
 use crate::ui::theme::{color, tokens};
 
-pub struct Shell;
+/// Which screen the window is showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    Starting,
+    Connect,
+    Main,
+}
+
+pub struct Shell {
+    session: Entity<Session>,
+    connect: Entity<ConnectScreen>,
+}
 
 impl Shell {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Shell
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let connect = cx.new(|cx| ConnectScreen::new(session.clone(), window, cx));
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        Shell { session, connect }
     }
 
-    /// The product name and the version of this build.
-    pub fn title(&self) -> String {
-        format!("{PRODUCT} {}", env!("CARGO_PKG_VERSION"))
+    pub fn showing(&self, cx: &gpui::App) -> Showing {
+        match self.session.read(cx).phase() {
+            Phase::Starting => Showing::Starting,
+            Phase::Connect => Showing::Connect,
+            Phase::Main => Showing::Main,
+        }
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = tokens(cx);
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(color(tokens.bg))
-            .text_color(color(tokens.text))
-            .child(self.title())
+        let t = tokens(cx);
+        let root = div().size_full().bg(color(t.bg)).text_color(color(t.text));
+        match self.showing(cx) {
+            Showing::Starting => root
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(color(t.text_dim))
+                .child("Starting\u{2026}"),
+            Showing::Connect => root.child(self.connect.clone()),
+            Showing::Main => root.flex().items_center().justify_center().child(format!(
+                "{} {}",
+                crate::PRODUCT,
+                env!("CARGO_PKG_VERSION")
+            )),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::store::testing::{Fixture, until};
 
     #[gpui::test]
-    fn the_first_window_names_the_product_and_its_version(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_window(|_, cx| Shell::new(cx));
-        cx.run_until_parked();
-        let title = window.read_with(cx, |shell, _| shell.title()).unwrap();
+    fn the_shell_shows_the_connect_screen_until_signed_in(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let window = cx.add_window(|window, cx| Shell::new(session.clone(), window, cx));
         assert_eq!(
-            title,
-            format!("Better Beeper Rust {}", env!("CARGO_PKG_VERSION"))
+            window.read_with(cx, |shell, cx| shell.showing(cx)).unwrap(),
+            Showing::Starting
+        );
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.phase() == Phase::Connect);
+        assert_eq!(
+            window.read_with(cx, |shell, cx| shell.showing(cx)).unwrap(),
+            Showing::Connect
+        );
+        let token = f.fake.token();
+        session.update(cx, |s, cx| s.connect_with_token(token, cx));
+        until(cx, &session, |s| s.phase() == Phase::Main);
+        assert_eq!(
+            window.read_with(cx, |shell, cx| shell.showing(cx)).unwrap(),
+            Showing::Main
         );
     }
 }

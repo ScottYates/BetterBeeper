@@ -17,6 +17,25 @@ pub const PRODUCT: &str = "Better Beeper Rust";
 pub fn run() {
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
+        let (backend, _events) = match store::backend::Backend::start(bb_core::paths::data_dirs()) {
+            Ok(started) => started,
+            Err(error) => {
+                eprintln!("{PRODUCT}: could not start: {error}");
+                cx.quit();
+                return;
+            }
+        };
+        let session = cx.new(|cx| store::session::Session::new(backend, cx));
+        let setting = model::theme::ThemeSetting::from_setting(&session.read(cx).settings().theme);
+        let dark = !matches!(
+            cx.window_appearance(),
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+        );
+        ui::theme::apply(
+            &model::theme::Tokens::for_appearance(setting.resolve(dark)),
+            cx,
+        );
+
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -27,9 +46,12 @@ pub fn run() {
             window_min_size: Some(size(px(720.), px(480.))),
             ..Default::default()
         };
-        let opening = cx.open_window(options, |window, cx| {
-            let shell = cx.new(ui::shell::Shell::new);
-            cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+        let opening = cx.open_window(options, {
+            let session = session.clone();
+            move |window, cx| {
+                let shell = cx.new(|cx| ui::shell::Shell::new(session, window, cx));
+                cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+            }
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
@@ -38,9 +60,14 @@ pub fn run() {
             }
         })
         .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
+        session.update(cx, |session, cx| session.start(cx));
+        cx.on_window_closed({
+            let session = session.clone();
+            move |cx, _| {
+                if cx.windows().is_empty() {
+                    session.read(cx).backend().service().shutdown();
+                    cx.quit();
+                }
             }
         })
         .detach();

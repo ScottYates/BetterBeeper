@@ -85,6 +85,7 @@ impl Fixture {
         // Answers arrive from the core runtime's threads, which the test
         // scheduler refuses unless it is told to expect them.
         cx.executor().allow_parking();
+        cx.update(gpui_component::init);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
