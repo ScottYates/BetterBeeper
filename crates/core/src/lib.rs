@@ -28,6 +28,7 @@ pub mod media;
 pub mod media_kind;
 pub mod model;
 pub mod notify;
+pub mod participant_numbers;
 pub mod participants;
 pub mod read_receipts;
 pub mod search_nav;
