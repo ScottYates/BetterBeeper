@@ -31,6 +31,7 @@ pub mod notify;
 pub mod participant_numbers;
 pub mod participants;
 pub mod read_receipts;
+pub mod rich_text;
 pub mod search_nav;
 pub mod send_status;
 pub mod settings;
