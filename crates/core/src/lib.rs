@@ -30,10 +30,12 @@ pub mod model;
 pub mod notify;
 pub mod participant_numbers;
 pub mod participants;
+pub mod paths;
 pub mod read_receipts;
 pub mod rich_text;
 pub mod search_nav;
 pub mod send_status;
+pub mod service;
 pub mod settings;
 pub mod share;
 pub mod share_queue;
@@ -47,3 +49,4 @@ pub mod unread;
 pub mod window_bounds;
 
 pub use error::{Error, Result};
+pub use service::{Service, ServiceEvent};
