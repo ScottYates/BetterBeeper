@@ -248,19 +248,28 @@ fn reply_of(message: &Message, by_id: &HashMap<&str, &Message>) -> Option<ReplyQ
         .as_deref()
         .filter(|id| !id.is_empty())?;
     let original = by_id.get(linked);
-    let raw = original
-        .map(|m| {
-            m.text
-                .as_deref()
-                .filter(|t| !t.is_empty())
-                .or(m.type_.as_deref())
-                .unwrap_or("")
-        })
-        .unwrap_or("");
-    let text = if raw.is_empty() {
-        "Original message".to_owned()
-    } else {
-        decode_entities(raw)
+    // The quote is one line. A note the bridge left in the text is not the
+    // sender's words: it is dropped, or named when it is all there is.
+    let text = match original {
+        None => "Original message".to_owned(),
+        Some(m) => {
+            let split = split_bridge_placeholder(m.text.as_deref().unwrap_or(""));
+            let words = decode_entities(&split.text)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !words.is_empty() {
+                words
+            } else if split.missing {
+                MISSING_TEXT.to_owned()
+            } else {
+                m.type_
+                    .as_deref()
+                    .filter(|kind| !kind.is_empty())
+                    .unwrap_or("Original message")
+                    .to_owned()
+            }
+        }
     };
     let who = original
         .and_then(|m| m.sender_name.as_deref())
@@ -797,6 +806,32 @@ mod tests {
         assert_eq!(reply(2).unwrap().text, "Ana: Tom & Jerry at 5?");
         assert_eq!(reply(3).unwrap().text, "Original message");
         assert_eq!(reply(5).unwrap().text, "LOCATION");
+    }
+
+    #[test]
+    fn a_reply_quote_is_one_line_without_the_bridge_note() {
+        let list = [
+            msg(
+                json!({"id": "1", "senderName": "Tom", "text": "Failed to download attachment\n\nhere is\n the   map",
+                "timestamp": "2026-12-11T09:00:00Z"}),
+            ),
+            msg(
+                json!({"id": "2", "linkedMessageID": "1", "text": "thanks", "timestamp": "2026-12-11T09:01:00Z"}),
+            ),
+            msg(
+                json!({"id": "3", "senderName": "Tom", "text": "Failed to download attachment\n\n", "timestamp": "2026-12-11T09:02:00Z"}),
+            ),
+            msg(
+                json!({"id": "4", "linkedMessageID": "3", "text": "which?", "timestamp": "2026-12-11T09:03:00Z"}),
+            ),
+        ];
+        let got = items(&single(), &list, &State::new(), now());
+        let reply = |ix: usize| match &got[ix] {
+            ThreadItem::Message(row) => row.reply.clone().unwrap().text,
+            _ => panic!(),
+        };
+        assert_eq!(reply(2), "Tom: here is the map");
+        assert_eq!(reply(4), "Tom: Attachment could not be downloaded");
     }
 
     #[test]

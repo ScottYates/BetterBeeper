@@ -1,6 +1,7 @@
 //! The views.
 
 pub mod avatar;
+pub mod button;
 pub mod connect;
 pub mod main_layout;
 pub mod rich_text;

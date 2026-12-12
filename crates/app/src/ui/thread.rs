@@ -268,6 +268,7 @@ impl ThreadView {
                 .items_center()
                 .gap(px(7.))
                 .min_w_0()
+                .max_w_full()
                 .px(px(10.))
                 .py(px(4.))
                 .rounded(px(11.))
@@ -290,6 +291,10 @@ impl ThreadView {
                 .flex_col()
                 .gap_1()
                 .min_w_0()
+                // Never wider than the column, so a long word wraps inside
+                // the bubble and does not push it off the window.
+                .max_w_full()
+                .overflow_hidden()
                 .px(px(12.))
                 .py(px(7.))
                 .rounded(px(18.))
@@ -358,6 +363,7 @@ impl ThreadView {
         let mut column = div()
             .flex()
             .flex_col()
+            .flex_shrink(1.0)
             .min_w_0()
             .max_w(px(BUBBLE_MAX_WIDTH))
             .children(row.author.clone().map(|author| {
@@ -377,7 +383,9 @@ impl ThreadView {
                     .pl(px(9.))
                     .py(px(3.))
                     .mb(px(5.))
+                    .ml(px(12.))
                     .min_w_0()
+                    .max_w_full()
                     .truncate()
                     .text_size(px(12.5))
                     .text_color(color(t.text_dim))
@@ -391,7 +399,14 @@ impl ThreadView {
             column.items_start()
         };
 
-        let mut line = div().flex().items_end().gap_2().px(px(20.)).pb(px(5.));
+        let mut line = div()
+            .flex()
+            .items_end()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .px(px(20.))
+            .pb(px(5.));
         if out {
             line = line.justify_end();
         } else if row.first_of_run {

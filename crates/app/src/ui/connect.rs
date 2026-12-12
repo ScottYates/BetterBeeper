@@ -1,13 +1,12 @@
 //! The screen shown until the app is signed in to Beeper Desktop.
 //! Laid out after `#connect-screen` in the Electron app's `index.html`.
 
+use crate::ui::button::{Kind, button};
 use gpui::StatefulInteractiveElement;
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Window, div, px,
 };
-use gpui_component::Disableable;
-use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 
 use crate::PRODUCT;
@@ -138,25 +137,33 @@ impl Render for ConnectScreen {
             .child(div().size(px(8.)).rounded(px(4.)).bg(color(dot)))
             .child(div().text_size(px(13.)).child(pill.label));
 
-        let actions = div()
-            .flex()
-            .gap_2()
-            .child(
-                Button::new("connect")
-                    .primary()
-                    .label(Self::connect_label(busy))
-                    .disabled(busy != Busy::No)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.update(cx, |session, cx| session.connect(cx));
-                    })),
-            )
-            .child(
-                Button::new("manual-toggle")
-                    .ghost()
-                    .label("Use a token instead")
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_manual(window, cx))),
-            );
+        let idle = busy == Busy::No;
+        let mut connect = button(
+            "connect",
+            Self::connect_label(busy),
+            Kind::Primary,
+            !idle,
+            &t,
+        );
+        if idle {
+            connect = connect.on_click(cx.listener(|this, _, _, cx| {
+                this.session.update(cx, |session, cx| session.connect(cx));
+            }));
+        }
+        let toggle = button(
+            "manual-toggle",
+            "Use a token instead",
+            Kind::Ghost,
+            false,
+            &t,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_manual(window, cx)));
+        let actions = div().flex().gap_2().child(connect).child(toggle);
 
+        let mut use_token = button("manual", Self::token_label(busy), Kind::Primary, !idle, &t);
+        if idle {
+            use_token = use_token.on_click(cx.listener(|this, _, _, cx| this.submit_token(cx)));
+        }
         let manual = self.manual_open.then(|| {
             div()
                 .flex()
@@ -168,15 +175,7 @@ impl Render for ConnectScreen {
                      Create a token, then paste it here. {TOKEN_STORAGE}"
                 )))
                 .child(Input::new(&self.token))
-                .child(
-                    div().flex().child(
-                        Button::new("manual")
-                            .primary()
-                            .label(Self::token_label(busy))
-                            .disabled(busy != Busy::No)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_token(cx))),
-                    ),
-                )
+                .child(div().flex().child(use_token))
         });
 
         let help = div()
