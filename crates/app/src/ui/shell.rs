@@ -2,8 +2,10 @@
 
 use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
 
+use crate::store::avatars::Avatars;
 use crate::store::session::{Phase, Session};
 use crate::ui::connect::ConnectScreen;
+use crate::ui::main_layout::MainLayout;
 use crate::ui::theme::{color, tokens};
 
 /// Which screen the window is showing.
@@ -17,13 +19,24 @@ pub enum Showing {
 pub struct Shell {
     session: Entity<Session>,
     connect: Entity<ConnectScreen>,
+    main: Entity<MainLayout>,
 }
 
 impl Shell {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connect = cx.new(|cx| ConnectScreen::new(session.clone(), window, cx));
+        let avatars = cx.new(|cx| Avatars::new(session.read(cx).backend().clone(), cx));
+        let main = cx.new(|cx| MainLayout::new(session.clone(), avatars, cx));
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Shell { session, connect }
+        Shell {
+            session,
+            connect,
+            main,
+        }
+    }
+
+    pub fn main(&self) -> &Entity<MainLayout> {
+        &self.main
     }
 
     pub fn showing(&self, cx: &gpui::App) -> Showing {
@@ -47,11 +60,7 @@ impl Render for Shell {
                 .text_color(color(t.text_dim))
                 .child("Starting\u{2026}"),
             Showing::Connect => root.child(self.connect.clone()),
-            Showing::Main => root.flex().items_center().justify_center().child(format!(
-                "{} {}",
-                crate::PRODUCT,
-                env!("CARGO_PKG_VERSION")
-            )),
+            Showing::Main => root.child(self.main.clone()),
         }
     }
 }

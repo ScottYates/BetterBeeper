@@ -12,6 +12,7 @@ use gpui::Context;
 use serde_json::Value;
 
 use super::backend::Backend;
+use crate::model::layout;
 
 /// How many chats one page of the list holds.
 pub const CHAT_PAGE: u32 = 100;
@@ -74,6 +75,9 @@ pub struct Session {
     /// Counts chat list loads, so an older load cannot overwrite a newer one.
     chat_load: u64,
     discovery_load: u64,
+    /// The sidebar width the user asked for.
+    sidebar_width: f32,
+    width_change: u64,
 }
 
 /// The pill for an answer from discovery.
@@ -118,6 +122,8 @@ impl Session {
     pub fn new(backend: Backend, _cx: &mut Context<Session>) -> Session {
         let settings = backend.service().settings_get();
         Session {
+            sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
+            width_change: 0,
             backend,
             state: State::new(),
             settings,
@@ -224,6 +230,7 @@ impl Session {
     }
 
     fn apply_settings(&mut self, settings: Settings) {
+        self.sidebar_width = layout::preferred_from_setting(Some(settings.sidebar_width));
         self.state.load_pins(&settings.pinned_chats);
         self.state
             .load_archived(&Value::from(settings.archived_chats.clone()));
@@ -476,6 +483,48 @@ impl Session {
             .events_subscribe(self.subscription_set());
     }
 
+    /// The sidebar width the user asked for, before the window limits it.
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+    }
+
+    /// Takes a new sidebar width and saves it once the dragging has stopped.
+    pub fn set_sidebar_width(&mut self, px: f32, cx: &mut Context<Self>) {
+        let width = layout::preferred(px);
+        if width == self.sidebar_width {
+            return;
+        }
+        self.sidebar_width = width;
+        self.width_change += 1;
+        let change = self.width_change;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(layout::SAVE_DELAY_MS))
+                .await;
+            let Some(backend) = this
+                .update(cx, |this, _| {
+                    (this.width_change == change).then(|| this.backend.clone())
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let saved = backend
+                .run(move |service| async move {
+                    let mut patch = serde_json::Map::new();
+                    patch.insert("sidebarWidth".to_owned(), Value::from(f64::from(width)));
+                    service.settings_set(patch)
+                })
+                .await;
+            if let Some(Ok(settings)) = saved {
+                this.update(cx, |this, _| this.settings = settings).ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn set_active_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
         if self.active_chat == chat_id {
             return;
@@ -645,6 +694,28 @@ mod tests {
                 .is_some_and(|id| id == "chat-149")
         });
         assert_eq!(f.fake.subscribed().len(), 51);
+    }
+
+    #[gpui::test]
+    fn dragging_the_splitter_saves_the_width_once(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        assert_eq!(session.read_with(cx, |s, _| s.sidebar_width()), 300.0);
+        for width in [310.0, 350.4, 9000.0, 412.0] {
+            session.update(cx, |s, cx| s.set_sidebar_width(width, cx));
+        }
+        assert_eq!(session.read_with(cx, |s, _| s.sidebar_width()), 412.0);
+        let service = f.backend.service().clone();
+        assert_eq!(
+            service.settings_get().sidebar_width,
+            300.0,
+            "saved before the dragging stopped"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        until_true(cx, "the width saved", || {
+            service.settings_get().sidebar_width == 412.0
+        });
     }
 
     #[gpui::test]
