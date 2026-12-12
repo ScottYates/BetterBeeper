@@ -18,7 +18,10 @@ keeps their settings, pins, message history and stored media.
 - Every behaviour in the README sections "Matching Beeper's behaviour" and
   "Behaviours that are easy to break" holds, and has a test.
 - The Rust app reads the existing data folder in place.
-- An installed 1.39.x updates to the Rust build through its own updater.
+- Until Scott says the port is feature complete, the Rust app installs
+  beside the Electron app and neither disturbs the other.
+- After that, an installed 1.39.x updates to the Rust build through its own
+  updater.
 - Memory use and start time are measured against 1.39.3 on the same machine
   and account, and the numbers are recorded in the README.
 
@@ -86,6 +89,8 @@ Decided by Scott:
 
 - Video and audio attachments open in the system player.
 - No web content of any kind.
+- The Rust app runs side by side with the Electron app until Scott says it
+  is feature complete.
 
 ## Structure
 
@@ -187,9 +192,36 @@ viewer, and the search results window.
   clipboard, with a Windows fallback if GPUI's image support falls short.
 - **Text scale.** GPUI's rem size, set before the first frame.
 
+## Side by side, then in place
+
+Until Scott says the port is feature complete, the Rust app is a separate
+program:
+
+- Product name `Better Beeper Rust`, executable `Better Beeper Rust.exe`,
+  AppUserModelID `com.yates.better-beeper-rust`, its own install folder,
+  shortcuts and taskbar identity.
+- Its own data folder, `%APPDATA%\Better Beeper Rust`. On first launch it
+  copies `settings.json` and `history.db` from `%APPDATA%\Better Beeper` if
+  they exist, and reads stored media from the Electron app's
+  `history-media` folder without writing to it. New media goes in its own
+  folder. The Electron app's files are never modified.
+- Its own OAuth client registration and token, so signing in to one app
+  does not sign the other out.
+- Its builds are published as GitHub pre-releases with the asset name
+  `Better Beeper Rust-<version>-x64-setup.exe`. The Electron updater reads
+  `releases/latest`, which skips pre-releases, and matches on its own asset
+  name, so 1.39.x is never offered a Rust build. The Rust updater reads the
+  release list and takes only its own assets.
+- Versions are 2.0.0-rc.N.
+
+When Scott says it is feature complete, one release switches the names,
+the app id and the data folder to the Electron app's, as described in the
+two sections below. That switch is its own piece of work with its own
+check on Windows.
+
 ## Data
 
-The data folder stays `%APPDATA%\Better Beeper`.
+After the switch, the data folder is `%APPDATA%\Better Beeper`.
 
 - `settings.json`: same keys and defaults, atomic write, unknown keys kept.
 - `history.db`: same schema (version 1), same FTS5 table and triggers.
@@ -203,8 +235,9 @@ The data folder stays `%APPDATA%\Better Beeper`.
   generated the old one. It keeps the install location, shortcut name,
   AppUserModelID and install-over-the-top behaviour so the taskbar pin
   survives.
-- The release asset keeps the name `Better Beeper-<version>-x64-setup.exe`
-  so an installed 1.39.x finds it. The first Rust release is 2.0.0.
+- After the switch, the release asset takes the name
+  `Better Beeper-<version>-x64-setup.exe` so an installed 1.39.x finds it.
+  That release is 2.0.0.
 - The update helper is rewritten in Rust as a windowless executable with
   the same result codes, job-object handling, status window and Stop
   button. .NET is no longer needed to build or run.
@@ -239,13 +272,17 @@ Each stage ends with something that runs.
 6. Settings, people, new chat, jobs panel, MCP tools, tooltips, menus.
 7. Windows integration: notifications, badge, flash, spellcheck, bounds.
 8. Updater, helper, installer, xtask, release.
-9. Parity audit against the README and the check list, then the
-   measurements, then removal of the Electron sources.
+9. Parity audit against the README and the check list, and the
+   measurements. Side-by-side release candidates go to Scott from stage 2
+   onward.
+10. On Scott's word: the switch to in place, then removal of the Electron
+   sources.
 
 ## Calls made here, for Scott to check
 
 - Same repository, `rust-port` branch, Electron sources kept until sign-off.
-- First Rust release is 2.0.0.
+- Side-by-side builds are 2.0.0-rc.N pre-releases; the in-place release is 2.0.0.
+- Side-by-side name is `Better Beeper Rust`, with its own data folder seeded by copy.
 - gpui-component from git, pinned, until a release targets official GPUI.
 - Spellcheck on Windows only at first.
 - Redproof scripts ported selectively.
