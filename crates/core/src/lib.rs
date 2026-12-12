@@ -36,6 +36,7 @@ pub mod send_status;
 pub mod settings;
 pub mod share;
 pub mod share_queue;
+pub mod state;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod thread_window;
