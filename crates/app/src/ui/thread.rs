@@ -453,8 +453,13 @@ impl ThreadView {
     /// An Up or Down arrow in the message box. True when the key was
     /// used to open or change an edit.
     pub fn arrow_key(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Not from behind a dialog, a menu or a question.
-        if self.session.read(cx).covered() || self.popup.is_some() || self.asking_delete.is_some() {
+        // Only in the message box, and not from behind a dialog, a menu or
+        // a question.
+        if !self.composer_focused(window, cx)
+            || self.session.read(cx).covered()
+            || self.popup.is_some()
+            || self.asking_delete.is_some()
+        {
             return false;
         }
         let typed = self.composer_text(cx);
@@ -1004,14 +1009,7 @@ impl ThreadView {
                     .child(author)
             }))
             .children(row.reply.clone().map(|reply| {
-                let target = reply.message_id.clone();
                 div()
-                    .id(gpui::SharedString::from(format!("quote-{}", row.id)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store
-                            .update(cx, |store, cx| store.jump_to(&target, cx));
-                    }))
                     .border_l_2()
                     .border_color(color(t.accent))
                     .pl(px(9.))
@@ -1032,14 +1030,12 @@ impl ThreadView {
                     store.editing().map(|e| e.message_id.as_str()),
                     store.not_editable(),
                 );
-                let lit = store.lit() == Some(row.id.as_str());
                 let frame = div()
                     .min_w_0()
                     .max_w_full()
-                    .rounded(px(14.))
+                    .rounded(px(19.))
                     .border_1()
-                    .border_color(gpui::transparent_black())
-                    .when(lit, |frame| frame.bg(color(t.accent_soft)));
+                    .border_color(gpui::transparent_black());
                 match mark {
                     Mark::None => frame,
                     Mark::Editing => frame.border_color(color(t.accent)),
@@ -1061,7 +1057,11 @@ impl ThreadView {
             .w_full()
             .min_w_0()
             .px(px(20.))
-            .pb(px(5.));
+            .pb(px(5.))
+            // A message that was jumped to is lit across its row.
+            .when(self.store.read(cx).lit() == Some(row.id.as_str()), |line| {
+                line.bg(color(t.accent_soft))
+            });
         if out {
             line = line.justify_end();
         } else if row.first_of_run {
@@ -2537,5 +2537,17 @@ mod tests {
             .update(&mut vcx, |view, _, cx| view.composer_text(cx))
             .unwrap();
         assert!(text.contains('x'), "{text}");
+    }
+
+    #[gpui::test]
+    fn an_arrow_outside_the_message_box_is_not_an_edit(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.focus.focus(window, cx);
+                assert!(!view.arrow_key(true, window, cx));
+            })
+            .unwrap();
+        assert!(thread.read_with(cx, |t, _| t.editing().is_none()));
     }
 }

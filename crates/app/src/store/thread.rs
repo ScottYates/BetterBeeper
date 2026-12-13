@@ -285,6 +285,10 @@ impl ThreadStore {
     /// the text of the message the box now edits, or nothing when the key
     /// is left to the caret.
     pub fn arrow_edit(&mut self, up: bool, typed: &str, cx: &mut Context<Self>) -> Option<String> {
+        // A save that is on its way keeps its message.
+        if self.editing.as_ref().is_some_and(|e| e.saving) {
+            return None;
+        }
         let original = self.editing.as_ref().map(|e| e.original.as_str());
         let step = match message_menu::arrow(original, typed, up) {
             Arrow::Leave => return None,
@@ -293,7 +297,15 @@ impl ThreadStore {
         };
         let chat = self.chat(cx)?;
         let now = Utc::now().timestamp_millis();
-        let messages = self.session.read(cx).state().messages(&chat.id).to_vec();
+        // Messages deleted or folded away on this device are not on
+        // screen, so they are not walked through.
+        let state = self.session.read(cx).state();
+        let messages: Vec<Message> = state
+            .messages(&chat.id)
+            .iter()
+            .filter(|m| !state.is_message_hidden(&m.id) && !state.is_message_deleted(&m.id))
+            .cloned()
+            .collect();
         let ids: Vec<String> = editable_messages(&chat, &messages, now)
             .into_iter()
             .map(|message| message.id.clone())
@@ -309,7 +321,7 @@ impl ThreadStore {
             None => {
                 // A file that waits has been uploaded already. It is not
                 // dropped for an edit.
-                if chat_allows_edit(&chat) && !self.attachments.is_empty() {
+                if chat_allows_edit(&chat) && (!self.attachments.is_empty() || self.uploading > 0) {
                     self.toast(message_menu::ATTACHMENT_BEFORE_EDIT, true, cx);
                     return None;
                 }
@@ -358,7 +370,9 @@ impl ThreadStore {
     /// Asks the view to show a message of this chat, as a click on a reply
     /// quote does. The message is lit for a moment.
     pub fn jump_to(&mut self, message_id: &str, cx: &mut Context<Self>) {
-        if self.message(message_id, cx).is_none() {
+        // Only a message that has a row can be shown.
+        let key = format!("msg:{message_id}");
+        if !self.items.iter().any(|item| item.key() == key) {
             self.toast(message_menu::TOO_FAR_BACK, false, cx);
             return;
         }
@@ -2781,5 +2795,49 @@ pub(crate) mod tests {
         thread.update(cx, |t, cx| t.jump_to("gone", cx));
         assert_eq!(toast_of(&session, cx).as_deref(), Some(TOO_FAR_BACK));
         assert_eq!(thread.update(cx, |t, _| t.take_jump()), None);
+    }
+
+    #[gpui::test]
+    fn arrows_pass_over_messages_deleted_on_this_device(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_two_own(cx);
+        session.update(cx, |s, cx| {
+            s.state_mut(cx).set_message_deleted("mine", true);
+        });
+        let text = thread.update(cx, |t, cx| t.arrow_edit(true, "", cx));
+        assert_eq!(text.as_deref(), Some("first"));
+        // A jump to it has no row to go to, and says so.
+        thread.update(cx, |t, cx| t.cancel_edit(cx));
+        cx.run_until_parked();
+        thread.update(cx, |t, cx| t.jump_to("mine", cx));
+        assert_eq!(toast_of(&session, cx).as_deref(), Some(TOO_FAR_BACK));
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.lit().map(str::to_owned)),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn an_arrow_waits_for_an_upload_and_for_a_save(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_two_own(cx);
+        // A file is on its way up.
+        thread.update(cx, |t, cx| {
+            t.attach_bytes(vec![1, 2], "pasted-image.png", "image/png", 10, cx);
+            assert_eq!(t.uploading(), 1);
+            assert_eq!(t.arrow_edit(true, "", cx), None);
+            assert!(t.editing().is_none());
+        });
+        assert_eq!(
+            toast_of(&session, cx).as_deref(),
+            Some(ATTACHMENT_BEFORE_EDIT)
+        );
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        thread.update(cx, |t, cx| t.remove_attachment(0, cx));
+        // A save is on its way: the edit does not move to another message.
+        thread.update(cx, |t, cx| {
+            t.start_edit("mine", cx);
+            t.save_edit("new words", cx);
+            assert_eq!(t.arrow_edit(true, "Tom & I are late", cx), None);
+            assert_eq!(t.editing().map(|e| e.message_id.as_str()), Some("mine"));
+        });
     }
 }
