@@ -1,6 +1,7 @@
 //! Plain Rust that turns the core crate's state into what the views draw.
 //! Nothing here depends on GPUI, so every rule is tested without a window.
 
+pub mod composer;
 pub mod format;
 pub mod layout;
 pub mod menu;

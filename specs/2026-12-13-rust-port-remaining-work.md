@@ -1,0 +1,181 @@
+# Rust port: remaining work and progress
+
+This file is the work list for stages 3 to 9 of
+`2026-12-11-rust-gpui-port-design.md`, and the record of what is done. It is
+updated in the same commit as each finished item. Work resumes from the first
+item that is not marked done.
+
+## Standing rules
+
+- Commits are by Scott Yates <beernutz@gmail.com>, with only the change
+  description. See the design doc and `RUST-RELEASE.md`.
+- Each item: write the failing test, watch it fail, write the code, run the
+  whole suite (`cargo test --workspace`), run
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all`,
+  and `node tools/ascii-check.js`.
+- The Electron source in `src/` is the specification. Read the matching file
+  before writing each item, and keep its wording for text the user sees.
+- Each slice (a group of items that makes one usable feature) goes on its own
+  branch from `main`. When the slice is green locally: push the branch, run
+  the `Rust build` and `Rust screenshots` workflows on it, look at the
+  screenshots, have one fresh reviewer read the whole branch, fix Critical and
+  Important findings with a failing test first, then fast-forward `main`,
+  push, and run `Rust release` on `main` with `publish=true`. Scott approved
+  merging and publishing this way on 2026-12-12 ("always do this").
+- Tags are created by the release workflow. Tags are not pushed by git.
+- Each published slice bumps the version in the root `Cargo.toml`:
+  `2.0.0-rc.N`.
+- Attachments: only pictures, video and sound are opened. Other files are
+  shown in their folder. A file named like a program is never launched.
+- New screens get a demo switch (`crates/app/examples/demo.rs`) and a shot in
+  `.github/workflows/rust-screenshot.yml`, with made-up data only.
+- Report to Scott after each published slice: what is in it, what was
+  checked, what is unverified, and what was deferred.
+
+## Published so far
+
+| Version | Contents |
+|---|---|
+| rc.1 | Stages 1 and 2: core, connect screen, chat list, read-only thread, live updates |
+| rc.2 | Settings dialog, menu bar, text size, update check, inline pictures, attachment opening |
+| rc.3 | Live updates connect when Beeper names the stream with `http` |
+| rc.4 | Picture viewer |
+
+## Stage 3: composer
+
+Electron sources: `thread.js` (`sendCurrent`, reply, reactions, context menu,
+drafts), `composer-edit.js`, `composer-edit-rules.js`, `share.js`,
+`share-queue.js`, `chat-actions.js`. Core already has `messages_send`,
+`messages_edit`, `messages_delete`, `messages_react`, `messages_unreact`,
+`assets_upload`, `composer_edit_rules`, `share`, `share_queue`.
+
+Slice 3a (rc.5): message box and sending.
+- [x] 3a.1 `model/composer.rs`: when Enter sends, what is sent, failure
+  wording, the bubble shown before Beeper answers.
+- [ ] 3a.2 `ThreadStore::send_text`: bubble first, then `messages_send`;
+  rekey on the answer; on error mark the bubble failed, say what is known,
+  and hand the text back only when the send surely failed. Read-only chats
+  refuse with the Electron wording.
+- [ ] 3a.3 Message box under the thread: multi-line, grows to 8 rows,
+  "Write a message..." placeholder, Send button, Enter by the
+  `sendOnEnter` setting, Ctrl+Enter always, focus on opening a chat.
+- [ ] 3a.4 A notice line for send problems (the Electron app's toasts).
+- [ ] 3a.5 Drafts: the text typed in a chat is kept per chat while the app
+  runs, as in the Electron app (check `thread.js` for whether it is saved to
+  Beeper's draft).
+- [ ] 3a.6 Demo shot with text in the box and a pending bubble.
+
+Slice 3b (rc.6): acting on a message.
+- [ ] 3b.1 Message context menu (right click) with the Electron entries and
+  order: Reply, React, Copy text, Edit, Delete, and the rest found there.
+- [ ] 3b.2 Reply: preview bar over the box, cancel, `replyToMessageID` on the
+  send, Escape cancels.
+- [ ] 3b.3 Reactions: quick picker, add and remove, the chips under a message
+  toggle on click.
+- [ ] 3b.4 Edit: `composer_edit_rules`, the box becomes the editor, Up arrow
+  edits the last own message if the Electron app does that, save and cancel.
+- [ ] 3b.5 Delete: confirm, then `messages_delete`; the "deleted on this
+  device" list from settings.
+- [ ] 3b.6 Copy text and select text within a bubble.
+
+Slice 3c (rc.7): attachments and sharing.
+- [ ] 3c.1 Attach button and file picker, pending attachment chips, one
+  attachment per send in sequence as in `sendCurrent`.
+- [ ] 3c.2 Paste a picture or files from the clipboard; drop files on the
+  thread.
+- [ ] 3c.3 Share and forward (`share.js`, `share_queue`).
+- [ ] 3c.4 Chat actions from `chat-actions.js`: archive, pin, mute, mark
+  read and unread, as far as the API allows.
+
+## Stage 4: search
+
+Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
+`search-nav.js`, `search-highlight.js`, `thread-search.js`, `find-shortcut.js`.
+
+- [ ] 4.1 Chat filter box in the sidebar.
+- [ ] 4.2 Sidebar search over chats and messages, with results list.
+- [ ] 4.3 Results window, if the Electron app has one (`resultsWindow` in
+  `main.js`).
+- [ ] 4.4 Search in the open conversation: Ctrl+F, next and previous,
+  highlight, jump to a message outside the loaded window (`thread_window`).
+
+## Stage 5: rest of media
+
+Electron sources: `gif-player.js`, `download.js`, `media-kind.js`, the media
+parts of `thread.js`.
+
+- [ ] 5.1 Animated GIFs play inline, with the Electron app's play and pause
+  rules.
+- [ ] 5.2 Video and audio rows: thumbnail or icon, duration, open in the
+  system player.
+- [ ] 5.3 Download and "Save as" for any attachment, with progress.
+- [ ] 5.4 Stickers, voice notes and link previews, as far as the Electron app
+  shows them.
+
+## Stage 6: people, new chat, jobs, tools
+
+Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
+`jobs.js`, `network-icons.js`, `ui.js`.
+
+- [ ] 6.1 Chat details and participants.
+- [ ] 6.2 New chat.
+- [ ] 6.3 Jobs panel (history sync and the rest).
+- [ ] 6.4 MCP tools list.
+- [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.
+- [ ] 6.6 Accounts view and anything else in the sidebar footer.
+
+## Stage 7: Windows integration
+
+Electron sources: `src/main/*.js` (notifications, badge, flash, spellcheck,
+window bounds, single instance, tray if any), `notification-click.js`,
+`focus-read.js`, `type-read.js`.
+
+- [ ] 7.1 Window bounds kept across runs; single instance.
+- [ ] 7.2 Desktop notifications by the saved settings; click opens the chat.
+- [ ] 7.3 Taskbar badge and flash.
+- [ ] 7.4 Spellcheck in the message box.
+- [ ] 7.5 Mark read on focus and on typing, by the Electron rules.
+
+## Stage 8: updater and installer
+
+- [ ] 8.1 Updater that downloads and installs, with the asking step.
+- [ ] 8.2 NSIS installer matching the Electron one; portable zip stays.
+- [ ] 8.3 Release workflow builds both.
+
+## Stage 9: parity audit
+
+- [ ] 9.1 Walk the README and every Electron renderer and main file; list
+  anything not ported; port or report it.
+- [ ] 9.2 Memory and start-up measurements against the Electron app.
+- [ ] 9.3 Deferred findings below are closed or reported.
+
+Stage 10 (switch in place, remove the Electron sources) waits for Scott's
+word.
+
+## Deferred findings
+
+From the rc.2 review:
+- Save closes the settings dialog before the write is confirmed; a failed
+  write is silent.
+- "Clear list" clears before the save completes.
+- Turning automatic update checks on takes effect at the next daily tick.
+- `Service::update_check` is unused.
+
+From the viewer review:
+- `wss` cannot connect (tokio-tungstenite has no TLS feature).
+- A drag stops while the pointer is over the toolbar.
+- No touchpad pinch.
+- No test sends a real scroll event or clicks a toolbar button.
+- Whether focus returns to the main window when the viewer closes is
+  unverified.
+
+From stage 2:
+- Summary refresh crossing, "Ready" during loading, numeric message ids, day
+  label width, two weak tests, token hint by platform, the screenshot
+  workflow stays green if the demo exits.
+
+## Open questions for Scott
+
+- Whether Beeper's cache files have file endings (decides whether a click on
+  a picture with no ending opens it or shows its folder).
+- `check:released` asks for an Electron release after each push to `main`.
