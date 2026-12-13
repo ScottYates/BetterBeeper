@@ -107,7 +107,7 @@ pub const RESULTS_MARGIN: f32 = 16.0;
 /// The heading of the results window.
 pub fn results_heading(chat_title: &str) -> String {
     if chat_title.is_empty() {
-        "this conversation".to_owned()
+        "Conversation".to_owned()
     } else {
         chat_title.to_owned()
     }
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn the_wording_of_the_results_window() {
         assert_eq!(results_heading("Family"), "Family");
-        assert_eq!(results_heading(""), "this conversation");
+        assert_eq!(results_heading(""), "Conversation");
         assert_eq!(results_summary("", false, 0), "Searching...");
         assert_eq!(results_summary("q", true, 3), "Searching...");
         assert_eq!(results_summary("q", false, 0), "No matches");

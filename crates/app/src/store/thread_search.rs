@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::model::message_menu::MATCH_NOT_LOADED;
 use bb_core::state::chat_title;
-use chrono::Local;
+use chrono::{Local, TimeZone as _};
 
 use crate::model::format::full_time;
 use crate::model::thread_search::{
@@ -115,6 +115,12 @@ impl ThreadSearch {
         self.runs
     }
 
+    /// Whether there is a question, so that the results window has
+    /// something to show.
+    pub fn asked(&self) -> bool {
+        self.open && self.chat.is_some() && !self.query.is_empty()
+    }
+
     /// What the results window shows. Nothing when nothing is asked.
     pub fn results(&self, cx: &gpui::App) -> Option<Results> {
         let chat_id = self
@@ -126,7 +132,13 @@ impl ThreadSearch {
         let self_id = chat
             .and_then(|chat| chat.account_id.as_deref())
             .and_then(|account| state.self_user_id_for(account));
-        let zone = *Local::now().fixed_offset().offset();
+        // Each time in the offset that held on its own day.
+        let zone_at = |ts: i64| {
+            Local
+                .timestamp_millis_opt(ts)
+                .single()
+                .map_or_else(|| *Local::now().fixed_offset().offset(), |at| *at.offset())
+        };
         let lines = self
             .matches
             .iter()
@@ -135,7 +147,7 @@ impl ThreadSearch {
                 ResultLine {
                     id: found.id.clone(),
                     sender: sender_label(is_self, found.sender_name.as_deref()),
-                    time: full_time(Some(found.ts), zone),
+                    time: full_time(Some(found.ts), zone_at(found.ts)),
                     text: found.text.clone(),
                 }
             })

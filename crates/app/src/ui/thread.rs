@@ -691,6 +691,13 @@ impl ThreadView {
         .detach();
     }
 
+    /// Asks the conversation's search for `text` at once.
+    pub fn search_enter_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.typed += 1;
+        self.last_typed = text.to_owned();
+        self.search.update(cx, |search, cx| search.ask(text, cx));
+    }
+
     /// Enter in the search box: a text that was not searched for yet is
     /// searched for at once; otherwise the next match, or the previous
     /// one with Shift.
@@ -3362,5 +3369,27 @@ mod tests {
         thread.update(&mut vcx, |t, cx| t.jump_to("m0100", cx));
         draw(&mut vcx);
         assert_eq!(top(&mut vcx), "msg:m0100");
+    }
+
+    #[gpui::test]
+    fn the_results_window_opens_with_the_matches_of_the_search(cx: &mut TestAppContext) {
+        let (_f, _session, _thread, window) = view_with_own(cx);
+        let search = window
+            .read_with(cx, |view, _| view.search().clone())
+            .unwrap();
+        window
+            .update(cx, |view, window, cx| {
+                view.open_search(window, cx);
+                view.search_enter_text("late", cx);
+            })
+            .unwrap();
+        until(cx, &search, |s| !s.searching() && !s.matches().is_empty());
+        cx.run_until_parked();
+        assert!(cx.update(crate::ui::results::is_open));
+        window
+            .update(cx, |view, window, cx| view.close_search(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!cx.update(crate::ui::results::is_open));
     }
 }

@@ -156,7 +156,7 @@ Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
   results from Beeper and the local store, Enter steps, a click opens the
   chat, at the message for a message that is loaded.
 - [x] 4.3 The results window: the matches of the conversation search in a
-  small window that stays over the app, with sender, time and the words
+  small pop-up window that stays over the app, with sender, time and the words
   marked. A click goes to the match. It opens when an answer brings
   matches and closes with the search. Its place is not saved yet (stage
   7, with the main window's).
@@ -417,14 +417,22 @@ From the rc.16 review (conversation search):
   `history_drain`. The one-word test does not prove the merge.
 - The tests of the search store were not run against stubs first.
 
-From rc.17 (results window), before review:
-- The window's place and size are not saved (`searchResultsBounds`). It
-  opens at the top right of the display the app is on.
-- Unverified on a real desktop: that the window stays over the app, and
-  that opening it does not take the keyboard from the search box.
+From the rc.17 review (results window):
+- The window is a pop-up with a title row of its own: it is moved by that
+  row and closed by its button, and it cannot be resized. gpui's floating
+  kind does not stay on top on Windows; the pop-up kind does. Its place
+  is not saved (`searchResultsBounds`).
+- Unverified on a real desktop: moving the window by its row, and that
+  opening it leaves the keyboard in the search box.
+- The list empties while a new question is searched for; the Electron app
+  keeps the old rows until the answer.
 - A match that could not be shown is not noted in the window ("Could not
   show that match."); a toast in the app says it.
-- The window's test and the match fields were written with the code.
+- All rows are built on every draw (up to 520). Not measured in a release
+  build.
+- The row style differs a little from `search-results.css` (no accent
+  edge on the current row, paddings).
+- Not tested: "You" for an own match, the format of the time.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

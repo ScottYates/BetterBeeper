@@ -9,12 +9,12 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontWeight, Global, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, PlatformDisplay, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, StyledText, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    StatefulInteractiveElement, Styled, StyledText, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, point, px, size,
 };
 
 use crate::model::thread_search::{
-    RESULTS_MIN_SIZE, RESULTS_SIZE, RESULTS_TITLE, mark_ranges, results_origin,
+    RESULTS_MARGIN, RESULTS_SIZE, RESULTS_TITLE, mark_ranges, results_origin,
 };
 use crate::store::thread_search::ThreadSearch;
 use crate::ui::theme::{color, tokens};
@@ -24,6 +24,8 @@ pub struct ResultsView {
     scroll: ScrollHandle,
     /// The match the list was last scrolled to.
     shown: Option<String>,
+    /// The window's title as it was last set.
+    title: String,
 }
 
 impl ResultsView {
@@ -33,6 +35,7 @@ impl ResultsView {
             search,
             scroll: ScrollHandle::new(),
             shown: None,
+            title: String::new(),
         }
     }
 
@@ -49,6 +52,8 @@ impl Render for ResultsView {
         let t = tokens(cx);
         let root = div()
             .size_full()
+            .border_1()
+            .border_color(color(t.border))
             .flex()
             .flex_col()
             .bg(color(t.bg))
@@ -57,7 +62,11 @@ impl Render for ResultsView {
         let Some(results) = self.search.read(cx).results(cx) else {
             return root;
         };
-        window.set_window_title(&format!("{RESULTS_TITLE} in {}", results.heading));
+        let title = format!("{RESULTS_TITLE} in {}", results.heading);
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         // The match the arrows are on is brought into view when it changes.
         if results.current != self.shown {
             self.shown = results.current.clone();
@@ -69,25 +78,61 @@ impl Render for ResultsView {
                 self.scroll.scroll_to_item(index);
             }
         }
+        // The window has no title bar of the system's: this row is what
+        // it is moved by, and it has the button that closes it.
         let header = div()
+            .id("results-header")
+            .flex()
             .flex_none()
+            .items_center()
+            .gap_2()
             .px(px(14.))
             .py(px(10.))
             .border_b_1()
             .border_color(color(t.border))
             .bg(color(t.bg_elev))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.start_window_move();
+            })
             .child(
                 div()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(results.heading.clone()),
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(results.heading.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(t.scaled(12.)))
+                            .text_color(color(t.text_dim))
+                            .child(results.summary.clone()),
+                    ),
             )
             .child(
                 div()
-                    .truncate()
-                    .text_size(px(t.scaled(12.)))
+                    .id("results-close")
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
                     .text_color(color(t.text_dim))
-                    .child(results.summary.clone()),
+                    .hover(|style| style.bg(color(t.bg_hover)))
+                    .child("\u{2715}")
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, window, cx| {
+                        // This window is the one being drawn, so it is
+                        // taken down directly.
+                        let state = cx.default_global::<Open>();
+                        state.generation += 1;
+                        state.opening = false;
+                        state.handle = None;
+                        window.remove_window();
+                    }),
             );
         let rows = results.lines.iter().enumerate().map(|(index, line)| {
             let current = results.current.as_deref() == Some(line.id.as_str());
@@ -153,27 +198,41 @@ impl Render for ResultsView {
     }
 }
 
-/// The results window that is open, if one is.
+/// The results window that is open or on its way, if one is.
 #[derive(Default)]
-struct Open(Option<WindowHandle<ResultsView>>);
+struct Open {
+    handle: Option<WindowHandle<ResultsView>>,
+    /// A window was asked for and does not exist yet.
+    opening: bool,
+    /// Goes up with every open and close, so a window that arrives after
+    /// it was closed, or after another was asked for, is taken down.
+    generation: u64,
+}
 
 impl Global for Open {}
 
-/// Whether the results window is on screen.
+/// Whether the results window is on screen or on its way.
 pub fn is_open(cx: &mut App) -> bool {
-    let Some(handle) = cx.default_global::<Open>().0 else {
+    let state = cx.default_global::<Open>();
+    if state.opening {
+        return true;
+    }
+    let Some(handle) = state.handle else {
         return false;
     };
     let open = handle.update(cx, |_, _, _| ()).is_ok();
     if !open {
-        cx.default_global::<Open>().0 = None;
+        cx.default_global::<Open>().handle = None;
     }
     open
 }
 
-/// Closes the results window if it is open.
+/// Closes the results window if it is open or on its way.
 pub fn close(cx: &mut App) {
-    if let Some(old) = cx.default_global::<Open>().0.take() {
+    let state = cx.default_global::<Open>();
+    state.generation += 1;
+    state.opening = false;
+    if let Some(old) = state.handle.take() {
         old.update(cx, |_, window, _| window.remove_window()).ok();
     }
 }
@@ -181,44 +240,74 @@ pub fn close(cx: &mut App) {
 /// Opens the results window at the top right of the display the app is on.
 pub fn open(search: Entity<ThreadSearch>, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App) {
     close(cx);
-    let bounds = display.as_ref().map(|display| {
-        let area = display.visible_bounds();
-        let (x, y) = results_origin((
-            f32::from(area.origin.x),
-            f32::from(area.origin.y),
-            f32::from(area.size.width),
-            f32::from(area.size.height),
-        ));
-        Bounds::new(
-            point(px(x), px(y)),
-            size(px(RESULTS_SIZE.0), px(RESULTS_SIZE.1)),
-        )
-    });
+    let generation = {
+        let state = cx.default_global::<Open>();
+        state.opening = true;
+        state.generation
+    };
+    // Always its own size. Without bounds a window takes the size and
+    // state of the active one, which can be the whole screen.
+    let (x, y) = match display.as_ref() {
+        Some(display) => {
+            let area = display.visible_bounds();
+            results_origin((
+                f32::from(area.origin.x),
+                f32::from(area.origin.y),
+                f32::from(area.size.width),
+                f32::from(area.size.height),
+            ))
+        }
+        None => (RESULTS_MARGIN, RESULTS_MARGIN),
+    };
+    let bounds = Bounds::new(
+        point(px(x), px(y)),
+        size(px(RESULTS_SIZE.0), px(RESULTS_SIZE.1)),
+    );
     let options = WindowOptions {
         display_id: display.as_ref().map(|display| display.id()),
-        window_bounds: bounds.map(WindowBounds::Windowed),
-        titlebar: Some(TitlebarOptions {
-            title: Some(RESULTS_TITLE.into()),
-            ..TitlebarOptions::default()
-        }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // A pop-up is the kind that stays over the app on every system. It
+        // has no title bar, so the view draws its own row to move it by
+        // and to close it.
+        titlebar: None,
         // The app keeps the keyboard: the search box is being typed in.
         focus: false,
         show: true,
-        kind: WindowKind::Floating,
-        window_min_size: Some(size(px(RESULTS_MIN_SIZE.0), px(RESULTS_MIN_SIZE.1))),
+        kind: WindowKind::PopUp,
+        is_resizable: false,
+        is_minimizable: false,
         ..Default::default()
     };
     let opening = cx.open_window(options, move |_, cx| {
         cx.new(|cx| ResultsView::new(search, cx))
     });
-    cx.spawn(async move |cx| match opening.await {
-        Ok(handle) => {
-            cx.update(|cx| cx.default_global::<Open>().0 = Some(handle));
-        }
-        Err(error) => eprintln!(
-            "{}: the results window could not be opened: {error:#}",
-            crate::PRODUCT
-        ),
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let current = cx.default_global::<Open>().generation == generation;
+            match opened {
+                // Closed, or asked for again, while it was being made.
+                Ok(handle) if !current => {
+                    handle
+                        .update(cx, |_, window, _| window.remove_window())
+                        .ok();
+                }
+                Ok(handle) => {
+                    let state = cx.default_global::<Open>();
+                    state.opening = false;
+                    state.handle = Some(handle);
+                }
+                Err(error) => {
+                    if current {
+                        cx.default_global::<Open>().opening = false;
+                    }
+                    eprintln!(
+                        "{}: the results window could not be opened: {error:#}",
+                        crate::PRODUCT
+                    );
+                }
+            }
+        });
     })
     .detach();
 }
@@ -235,11 +324,7 @@ pub fn sync(
 ) {
     let (asked, runs, any) = {
         let search = search.read(cx);
-        (
-            search.results(cx).is_some(),
-            search.runs(),
-            !search.matches().is_empty(),
-        )
+        (search.asked(), search.runs(), !search.matches().is_empty())
     };
     if !asked {
         close(cx);
@@ -295,7 +380,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(is_open));
         // A click on a line goes to that match.
-        let handle = cx.update(|cx| cx.default_global::<Open>().0).unwrap();
+        let handle = cx.update(|cx| cx.default_global::<Open>().handle).unwrap();
         handle
             .update(cx, |view, _, cx| view.choose("m0123", cx))
             .unwrap();
@@ -317,9 +402,54 @@ mod tests {
         cx.update(|cx| sync(&search, &mut shown_for, None, cx));
         cx.run_until_parked();
         assert!(cx.update(is_open));
+        // An answer with no matches does not close it, and says so.
+        search.update(cx, |s, cx| s.ask("zzzz", cx));
+        until(cx, &search, |s| !s.searching());
+        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.run_until_parked();
+        assert!(cx.update(is_open));
+        // But it does not open one: closed by hand, it stays closed.
+        cx.update(close);
+        search.update(cx, |s, cx| s.ask("yyyy", cx));
+        until(cx, &search, |s| !s.searching());
+        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.run_until_parked();
+        assert!(!cx.update(is_open));
+        search.update(cx, |s, cx| s.ask("message 24", cx));
+        until(cx, &search, |s| !s.searching());
+        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.run_until_parked();
+        assert!(cx.update(is_open));
         // Nothing asked any more: it goes.
         search.update(cx, |s, cx| s.close(cx));
         cx.update(|cx| sync(&search, &mut shown_for, None, cx));
         assert!(!cx.update(is_open));
+    }
+
+    #[gpui::test]
+    fn a_window_that_is_closed_while_it_opens_does_not_stay(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let search = cx.new(|cx| ThreadSearch::new(session.clone(), cx));
+        let before = cx.update(|cx| cx.windows().len());
+        // Opened twice and closed before either window exists.
+        cx.update(|cx| {
+            open(search.clone(), None, cx);
+            assert!(is_open(cx));
+            open(search.clone(), None, cx);
+            close(cx);
+            assert!(!is_open(cx));
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(is_open));
+        assert_eq!(cx.update(|cx| cx.windows().len()), before);
+        // Opened twice: one window.
+        cx.update(|cx| {
+            open(search.clone(), None, cx);
+            open(search.clone(), None, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(is_open));
+        assert_eq!(cx.update(|cx| cx.windows().len()), before + 1);
     }
 }
