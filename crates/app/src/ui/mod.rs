@@ -5,6 +5,7 @@ pub mod button;
 pub mod connect;
 pub mod main_layout;
 pub mod menu_bar;
+pub mod results;
 pub mod rich_text;
 pub mod settings;
 pub mod share;

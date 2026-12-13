@@ -52,6 +52,7 @@ item that is not marked done.
 | rc.14 | Quick filter over the chat list |
 | rc.15 | Search over chats and messages in the sidebar |
 | rc.16 | Search in the open conversation; paging back to a match |
+| rc.17 | The results window of the conversation search |
 
 ## Stage 3: composer
 
@@ -154,9 +155,11 @@ Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
   Ctrl+K (Ctrl+F with no chat open), the box with count, arrows and scope,
   results from Beeper and the local store, Enter steps, a click opens the
   chat, at the message for a message that is loaded.
-- [ ] 4.3 The results window: the matches of the conversation search in a
-  window of their own, a click goes to the match (`resultsWindow` in
-  `main.js`, `search-results.js`, `showResults` in `thread-search.js`).
+- [x] 4.3 The results window: the matches of the conversation search in a
+  small window that stays over the app, with sender, time and the words
+  marked. A click goes to the match. It opens when an answer brings
+  matches and closes with the search. Its place is not saved yet (stage
+  7, with the main window's).
 - [x] 4.4 Search in the open conversation: Ctrl+F and the header button,
   the box with count, arrows and close, matches from the local store and
   (for one word) from Beeper, oldest first, the words marked in the
@@ -413,6 +416,15 @@ From the rc.16 review (conversation search):
 - The search tests wait 400 ms of real time for the catch-up instead of
   `history_drain`. The one-word test does not prove the merge.
 - The tests of the search store were not run against stubs first.
+
+From rc.17 (results window), before review:
+- The window's place and size are not saved (`searchResultsBounds`). It
+  opens at the top right of the display the app is on.
+- Unverified on a real desktop: that the window stays over the app, and
+  that opening it does not take the keyboard from the search box.
+- A match that could not be shown is not noted in the window ("Could not
+  show that match."); a toast in the app says it.
+- The window's test and the match fields were written with the code.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

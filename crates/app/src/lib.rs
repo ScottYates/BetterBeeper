@@ -106,9 +106,11 @@ pub fn run_with(
         let opening = cx.open_window(options, {
             let session = session.clone();
             move |window, cx| {
-                // The viewer does not outlive the main window.
+                // The viewer and the results window do not outlive the main
+                // window.
                 window.on_window_should_close(cx, |_, cx| {
                     ui::viewer::close(cx);
+                    ui::results::close(cx);
                     true
                 });
                 let shell = cx.new(|cx| ui::shell::Shell::new(session, thread, window, cx));

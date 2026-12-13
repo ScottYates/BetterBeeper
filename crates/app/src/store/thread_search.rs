@@ -8,10 +8,35 @@ use gpui::{Context, Entity};
 use serde_json::Value;
 
 use crate::model::message_menu::MATCH_NOT_LOADED;
+use bb_core::state::chat_title;
+use chrono::Local;
+
+use crate::model::format::full_time;
 use crate::model::thread_search::{
     LOCAL_LIMIT, Match, REMOTE_LIMIT, count_text, is_single_word, merge, terms_of,
 };
+use crate::model::thread_search::{results_heading, results_summary, sender_label};
 use crate::store::session::Session;
+
+/// What the results window shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Results {
+    pub heading: String,
+    pub summary: String,
+    pub lines: Vec<ResultLine>,
+    /// The id of the match the arrows are on.
+    pub current: Option<String>,
+    /// The words to mark in the lines.
+    pub terms: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultLine {
+    pub id: String,
+    pub sender: String,
+    pub time: String,
+    pub text: String,
+}
 
 pub struct ThreadSearch {
     session: Entity<Session>,
@@ -24,6 +49,7 @@ pub struct ThreadSearch {
     token: u64,
     matches: Vec<Match>,
     current: Option<usize>,
+    runs: u64,
 }
 
 impl ThreadSearch {
@@ -46,6 +72,7 @@ impl ThreadSearch {
             token: 0,
             matches: Vec::new(),
             current: None,
+            runs: 0,
         }
     }
 
@@ -81,6 +108,60 @@ impl ThreadSearch {
             self.current,
             self.matches.len(),
         )
+    }
+
+    /// How many answers have come. The results window opens with one.
+    pub fn runs(&self) -> u64 {
+        self.runs
+    }
+
+    /// What the results window shows. Nothing when nothing is asked.
+    pub fn results(&self, cx: &gpui::App) -> Option<Results> {
+        let chat_id = self
+            .chat
+            .as_deref()
+            .filter(|_| self.open && !self.query.is_empty())?;
+        let state = self.session.read(cx).state();
+        let chat = state.chat(chat_id);
+        let self_id = chat
+            .and_then(|chat| chat.account_id.as_deref())
+            .and_then(|account| state.self_user_id_for(account));
+        let zone = *Local::now().fixed_offset().offset();
+        let lines = self
+            .matches
+            .iter()
+            .map(|found| {
+                let is_self = self_id.is_some() && found.sender_id.as_deref() == self_id;
+                ResultLine {
+                    id: found.id.clone(),
+                    sender: sender_label(is_self, found.sender_name.as_deref()),
+                    time: full_time(Some(found.ts), zone),
+                    text: found.text.clone(),
+                }
+            })
+            .collect();
+        Some(Results {
+            heading: results_heading(&chat.map(chat_title).unwrap_or_default()),
+            summary: results_summary(&self.query, self.searching, self.matches.len()),
+            lines,
+            current: self
+                .current
+                .and_then(|index| self.matches.get(index))
+                .map(|found| found.id.clone()),
+            terms: self.terms(),
+        })
+    }
+
+    /// Goes to the match with this id, as a click in the results window
+    /// does. False when it is not a match.
+    pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        match self.matches.iter().position(|found| found.id == id) {
+            Some(index) => {
+                self.go_to(index, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Shows the search row for the open chat.
@@ -171,6 +252,7 @@ impl ThreadSearch {
                     return;
                 }
                 this.searching = false;
+                this.runs += 1;
                 // A message deleted on this device has no row to go to.
                 let state = this.session.read(cx).state();
                 this.matches = matches
@@ -426,5 +508,50 @@ mod tests {
         until(cx, &search, |s| !s.searching());
         assert!(search.read_with(cx, |s, _| s.matches().is_empty()));
         assert_eq!(search.read_with(cx, |s, _| s.count_text()), "No matches");
+    }
+
+    #[gpui::test]
+    fn the_results_window_lists_the_matches_and_a_click_goes_to_one(cx: &mut TestAppContext) {
+        let (_f, _session, thread, search) = opened(cx);
+        assert_eq!(search.read_with(cx, |s, cx| s.results(cx)), None);
+        search.update(cx, |s, cx| {
+            s.open(cx);
+            s.ask("message 23", cx);
+        });
+        let shown = search.read_with(cx, |s, cx| s.results(cx)).unwrap();
+        assert_eq!(
+            (shown.summary.as_str(), shown.lines.len()),
+            ("Searching...", 0)
+        );
+        assert_eq!(search.read_with(cx, |s, _| s.runs()), 0);
+        until(cx, &search, |s| !s.searching());
+        assert_eq!(search.read_with(cx, |s, _| s.runs()), 1);
+        let shown = search.read_with(cx, |s, cx| s.results(cx)).unwrap();
+        assert_eq!(shown.heading, "Sam");
+        assert_eq!(
+            shown.summary,
+            format!("{} matches for \"message 23\"", shown.lines.len())
+        );
+        assert_eq!(shown.terms, ["message", "23"]);
+        assert_eq!(shown.current.as_deref(), Some("m0023"));
+        let first = &shown.lines[0];
+        assert_eq!(
+            (
+                first.id.as_str(),
+                first.sender.as_str(),
+                first.text.as_str()
+            ),
+            ("m0023", "Sam", "message 23")
+        );
+        assert!(!first.time.is_empty());
+        // A click on a line goes to that match.
+        assert!(search.update(cx, |s, cx| s.reveal("m0123", cx)));
+        let shown = search.read_with(cx, |s, cx| s.results(cx)).unwrap();
+        assert_eq!(shown.current.as_deref(), Some("m0123"));
+        until(cx, &thread, |t| t.lit() == Some("m0123"));
+        assert!(!search.update(cx, |s, cx| s.reveal("nowhere", cx)));
+        // A blank question, or closing, leaves nothing to show.
+        search.update(cx, |s, cx| s.ask(" ", cx));
+        assert_eq!(search.read_with(cx, |s, cx| s.results(cx)), None);
     }
 }

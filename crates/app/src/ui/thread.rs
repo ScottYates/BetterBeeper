@@ -84,6 +84,8 @@ pub struct ThreadView {
     /// Counts changes to the search box, so only the last is searched for.
     typed: u64,
     last_typed: String,
+    /// The answer of the search the results window was last opened for.
+    results_for: u64,
     /// Whether the box held an edit when the store was last followed.
     was_editing: bool,
 }
@@ -146,7 +148,13 @@ impl ThreadView {
     ) -> Self {
         let search = cx.new(|cx| ThreadSearch::new(session.clone(), cx));
         // The marks in the bubbles and the row follow the search.
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&search, window, |this, search, window, cx| {
+            // The results window follows the search too.
+            let display = window.display(cx);
+            crate::ui::results::sync(&search, &mut this.results_for, display, cx);
+            cx.notify();
+        })
+        .detach();
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         let weak = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
@@ -208,6 +216,7 @@ impl ThreadView {
             search_events: None,
             typed: 0,
             last_typed: String::new(),
+            results_for: 0,
             was_editing: false,
         };
         view.follow_store(None, cx);
