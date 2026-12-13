@@ -3,6 +3,7 @@
 
 pub mod chat_actions;
 pub mod composer;
+pub mod download;
 pub mod format;
 pub mod layout;
 pub mod menu;

@@ -12,6 +12,7 @@ use gpui::{
 
 use std::collections::HashMap;
 
+use crate::model::download;
 use crate::model::thread_search;
 use crate::store::thread_search::ThreadSearch;
 use gpui_base::TextSelection;
@@ -289,6 +290,13 @@ impl ThreadView {
                 }
             }
             Action::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
+            Action::Download => {
+                if let Some(message) = self.store.read(cx).message(&id, cx) {
+                    self.session.update(cx, |session, cx| {
+                        session.save_attachments(message.attachments, cx)
+                    });
+                }
+            }
             Action::Share => {
                 let store = self.store.read(cx);
                 if let Some(message) = store.message(&id, cx) {
@@ -715,6 +723,15 @@ impl ThreadView {
                 search.step(back, cx);
             }
         });
+    }
+
+    /// The save button of one attachment, given as Beeper sent it.
+    pub fn save_attachment(&mut self, source: &str, cx: &mut Context<Self>) {
+        if let Ok(attachment) = serde_json::from_str::<bb_core::model::Attachment>(source) {
+            self.session.update(cx, |session, cx| {
+                session.save_attachments(vec![attachment], cx)
+            });
+        }
     }
 
     /// A click on a reply quote: go to the message it answers.
@@ -1145,6 +1162,28 @@ impl ThreadView {
                             .text_color(color(t.text_dim))
                             .child(attachment.size.clone()),
                     )
+                    // Saves the file to a place the user chooses. The row
+                    // itself opens it or shows it in its folder.
+                    .child({
+                        let (source, tip) = (
+                            attachment.source.clone(),
+                            download::save_tip(&attachment.name),
+                        );
+                        div()
+                            .id(gpui::SharedString::from(format!("save-{}-{n}", row.id)))
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(6.))
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(download::SAVE_GLYPH)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_attachment(&source, cx);
+                                cx.stop_propagation();
+                            }))
+                    })
                     .on_click(open)
                     .into_any_element()
             })
@@ -3391,5 +3430,60 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(!cx.update(crate::ui::results::is_open));
+    }
+
+    #[gpui::test]
+    fn the_menu_and_the_row_button_save_attachments(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (f, session, thread, window) = view_with_own(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("a.pdf");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"pdf").unwrap();
+        let one = json!({"id": "a1", "srcURL": file.to_string_lossy(), "fileName": "a.pdf"});
+        let two = json!({"id": "a2", "srcURL": file.to_string_lossy(), "fileName": "b.pdf"});
+        session.update(cx, |s, cx| {
+            s.state_mut(cx).upsert_messages(
+                "c2",
+                &[
+                    json!({"id": "files", "chatID": "c2", "senderID": "ana", "text": "two files",
+                    "sortKey": "95", "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "attachments": [one.clone(), two]}),
+                ],
+                chrono::Utc::now().timestamp_millis(),
+            );
+        });
+        until(cx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:files")
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        session.update(cx, |s, _| {
+            let asked = asked.clone();
+            // Every dialog is cancelled: only what was asked is of interest.
+            s.set_save_chooser(move |_, name, _| {
+                asked.borrow_mut().push(name.to_owned());
+                gpui::Task::ready(None)
+            });
+        });
+        // The menu entry saves all of the message's files.
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("files", (1.0, 2.0), cx);
+                view.choose(Action::Download, window, cx);
+            })
+            .unwrap();
+        until(cx, &session, |_| asked.borrow().len() == 2);
+        assert_eq!(*asked.borrow(), ["a.pdf", "b.pdf"]);
+        // The button on a row saves that file.
+        window
+            .update(cx, |view, _, cx| view.save_attachment(&one.to_string(), cx))
+            .unwrap();
+        until(cx, &session, |_| asked.borrow().len() == 3);
+        assert_eq!(asked.borrow()[2], "a.pdf");
     }
 }

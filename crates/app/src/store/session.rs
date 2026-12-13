@@ -16,7 +16,7 @@ use bb_core::client::Paging;
 use bb_core::events::EventStatus;
 use bb_core::focus_read::{FocusRead, should_mark_on_return};
 use bb_core::model::Message;
-use bb_core::model::{Account, Chat};
+use bb_core::model::{Account, Attachment, Chat};
 use bb_core::service::{Bootstrap, Discovery};
 use bb_core::settings::Settings;
 use bb_core::state::State;
@@ -26,6 +26,7 @@ use gpui::Context;
 use serde_json::Value;
 
 use super::backend::Backend;
+use crate::model::download;
 use crate::model::layout;
 
 /// How many chats one page of the list holds.
@@ -113,6 +114,17 @@ pub struct Session {
     focus_message: Option<(String, String)>,
     /// That message as Beeper gave it, when the store may not lead to it.
     focus_extra: Option<Value>,
+    /// What asks where a file is saved, when it is not the system's dialog.
+    #[allow(clippy::type_complexity)]
+    save_chooser: Option<
+        std::rc::Rc<
+            dyn Fn(
+                &std::path::Path,
+                &str,
+                &mut gpui::App,
+            ) -> gpui::Task<Option<std::path::PathBuf>>,
+        >,
+    >,
     live_status: EventStatus,
     /// What the live stream last said about itself: why it dropped, or
     /// when it will try again.
@@ -235,6 +247,7 @@ impl Session {
             active_chat: None,
             focus_message: None,
             focus_extra: None,
+            save_chooser: None,
             live_status: EventStatus::Idle,
             live_detail: String::new(),
             window_active: true,
@@ -499,6 +512,70 @@ impl Session {
         let mut patch = serde_json::Map::new();
         patch.insert("textScale".to_owned(), Value::from(scale));
         self.save_settings(patch, cx);
+    }
+
+    /// Replaces the dialog that asks where a file is saved. Tests give
+    /// the answer themselves.
+    pub fn set_save_chooser(
+        &mut self,
+        chooser: impl Fn(
+            &std::path::Path,
+            &str,
+            &mut gpui::App,
+        ) -> gpui::Task<Option<std::path::PathBuf>>
+        + 'static,
+    ) {
+        self.save_chooser = Some(std::rc::Rc::new(chooser));
+    }
+
+    /// Saves attachments to places the user chooses, one after the other.
+    /// A dialog that is cancelled saves nothing and says nothing.
+    pub fn save_attachments(&mut self, attachments: Vec<Attachment>, cx: &mut Context<Self>) {
+        let chooser = self.save_chooser.clone();
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            for attachment in attachments {
+                let name = download::suggested_name(&attachment);
+                let folder = download::downloads_folder();
+                // Where to: the test's answer, or the system's dialog.
+                let chosen = match &chooser {
+                    Some(chooser) => cx.update(|cx| chooser(&folder, &name, cx)).await,
+                    None => cx
+                        .update(|cx| cx.prompt_for_new_path(&folder, Some(&name)))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten(),
+                };
+                // A cancelled dialog is not a failure.
+                let Some(destination) = chosen else {
+                    continue;
+                };
+                let saved = backend
+                    .run({
+                        let (attachment, destination) = (attachment.clone(), destination.clone());
+                        move |service| async move {
+                            service
+                                .assets_save_to(&attachment, &destination)
+                                .await
+                                .map_err(|error| error.to_string())
+                        }
+                    })
+                    .await;
+                let said = this.update(cx, |this, cx| match saved {
+                    Some(Ok(())) => {
+                        let name = destination.file_name().and_then(|name| name.to_str());
+                        this.say(download::saved_text(name, &attachment), false, cx);
+                    }
+                    Some(Err(error)) if !error.is_empty() => this.say(error, true, cx),
+                    _ => this.say(download::FAILED, true, cx),
+                });
+                if said.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Folds a message away on this device, or opens it again. Beeper is
@@ -2195,5 +2272,70 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(session.read_with(cx, |s, _| s.state().hidden_list().is_empty()));
+    }
+
+    #[gpui::test]
+    fn attachments_are_saved_where_the_user_says(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let f = Fixture::signed_in(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("clip.mp4");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"the film").unwrap();
+        let out = f.root.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let attachment = |name: &str, src: &std::path::Path| -> Attachment {
+            serde_json::from_value(
+                json!({"id": name, "srcURL": src.to_string_lossy(), "fileName": name}),
+            )
+            .unwrap()
+        };
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        // The dialog is asked once for each file, with the file's name.
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        session.update(cx, |s, cx| {
+            let (asked, out) = (asked.clone(), out.clone());
+            s.set_save_chooser(move |_, name, _| {
+                asked.borrow_mut().push(name.to_owned());
+                // The second file's dialog is cancelled.
+                let answer = (name == "clip.mp4").then(|| out.join("mine.mp4"));
+                gpui::Task::ready(answer)
+            });
+            s.save_attachments(
+                vec![
+                    attachment("clip.mp4", &file),
+                    attachment("other.mp4", &file),
+                ],
+                cx,
+            );
+        });
+        until(cx, &session, |_| asked.borrow().len() == 2);
+        until(cx, &session, |s| s.toast().is_some());
+        assert_eq!(*asked.borrow(), ["clip.mp4", "other.mp4"]);
+        assert_eq!(std::fs::read(out.join("mine.mp4")).unwrap(), b"the film");
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(
+            (toast.text.as_str(), toast.error),
+            ("Saved mine.mp4", false)
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+        // A file that cannot be found is said, as an error.
+        session.update(cx, |s, cx| {
+            let out = out.clone();
+            s.set_save_chooser(move |_, _, _| gpui::Task::ready(Some(out.join("lost.bin"))));
+            s.save_attachments(
+                vec![attachment("lost.bin", &f.root.path().join("nowhere.bin"))],
+                cx,
+            );
+        });
+        until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
+        assert!(!out.join("lost.bin").exists());
     }
 }

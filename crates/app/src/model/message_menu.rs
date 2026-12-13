@@ -18,14 +18,15 @@ pub enum Action {
     React,
     CopyText,
     Share,
+    Download,
     Edit,
     DeleteForEveryone,
     CopyId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-    pub label: &'static str,
+    pub label: String,
     pub action: Action,
     pub danger: bool,
 }
@@ -34,8 +35,8 @@ pub struct Item {
 /// limit. Delete is its own rule: any message of ours that is not
 /// already deleted.
 pub fn menu_items(chat: &Chat, message: &Message, now_ms: i64) -> Vec<Item> {
-    let item = |label, action| Item {
-        label,
+    let item = |label: &str, action| Item {
+        label: label.to_owned(),
         action,
         danger: false,
     };
@@ -47,12 +48,15 @@ pub fn menu_items(chat: &Chat, message: &Message, now_ms: i64) -> Vec<Item> {
     if can_share(message) {
         items.push(item(MENU_LABEL, Action::Share));
     }
+    if let Some(label) = crate::model::download::menu_label(message) {
+        items.push(item(&label, Action::Download));
+    }
     if is_editable_message(chat, message, now_ms) {
         items.push(item("Edit", Action::Edit));
     }
     if message.is_sender && !message.is_deleted {
         items.push(Item {
-            label: "Delete for everyone",
+            label: "Delete for everyone".to_owned(),
             action: Action::DeleteForEveryone,
             danger: true,
         });
@@ -379,8 +383,8 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000_000;
 
-    fn labels(items: &[Item]) -> Vec<&'static str> {
-        items.iter().map(|item| item.label).collect()
+    fn labels(items: &[Item]) -> Vec<String> {
+        items.iter().map(|item| item.label.clone()).collect()
     }
 
     #[test]
@@ -645,5 +649,22 @@ mod tests {
             tips(true).iter().map(|b| b.0).collect::<Vec<_>>(),
             [Hover::React, Hover::DeleteHere, Hover::More]
         );
+    }
+
+    #[test]
+    fn a_message_with_files_offers_to_download_them_after_share() {
+        let chat = chat(json!({"id": "c"}));
+        let one = message(json!({"id": "m", "text": "see", "timestamp": NOW - 1000,
+            "attachments": [{"id": "a", "fileName": "a.pdf"}]}));
+        let found = labels(&menu_items(&chat, &one, NOW));
+        let at = found
+            .iter()
+            .position(|l| *l == "Download attachment")
+            .unwrap();
+        assert_eq!(found[at - 1], "Share with...");
+        assert_eq!(menu_items(&chat, &one, NOW)[at].action, Action::Download);
+        let two = message(json!({"id": "m", "timestamp": NOW - 1000,
+            "attachments": [{"id": "a"}, {"id": "b"}]}));
+        assert!(labels(&menu_items(&chat, &two, NOW)).contains(&"Download all (2)".to_owned()));
     }
 }

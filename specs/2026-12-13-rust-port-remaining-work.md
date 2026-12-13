@@ -53,6 +53,7 @@ item that is not marked done.
 | rc.15 | Search over chats and messages in the sidebar |
 | rc.16 | Search in the open conversation; paging back to a match |
 | rc.17 | The results window of the conversation search |
+| rc.18 | Save attachments: menu entry and row button |
 
 ## Stage 3: composer
 
@@ -175,7 +176,12 @@ parts of `thread.js`.
   rules.
 - [ ] 5.2 Video and audio rows: thumbnail or icon, duration, open in the
   system player.
-- [ ] 5.3 Download and "Save as" for any attachment, with progress.
+- [x] 5.3 Save an attachment to a place the user chooses: "Download
+  attachment" / "Download all (N)" in the message menu, and a save button
+  on a file row. The Electron app shows no progress either; a toast says
+  when the file is saved.
+- [ ] 5.3b The menu on a picture (open, save, copy image, copy address) and
+  the save button on a video.
 - [ ] 5.4 Stickers, voice notes and link previews, as far as the Electron app
   shows them.
 
@@ -433,6 +439,13 @@ From the rc.17 review (results window):
 - The row style differs a little from `search-results.css` (no accent
   edge on the current row, paddings).
 - Not tested: "You" for an own match, the format of the time.
+
+From rc.18 (save attachments), before review:
+- A click on a file row opens it or shows it in its folder, and the small
+  button saves it. In the Electron app the whole row saves.
+- The system's save dialog is not driven in a test; a stand-in answers.
+  Its title cannot be set through gpui ("Save attachment" in Electron).
+- Several files are asked for one after the other, as in the Electron app.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day
