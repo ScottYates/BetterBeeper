@@ -53,6 +53,12 @@ pub struct ThreadStore {
     rebuilds: u64,
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
+    /// The open chat was read from the store with no catch-up running or
+    /// waiting.
+    caught_up: bool,
+    /// The newest page was read again after the open chat's catch-up, or
+    /// the catch-up failed.
+    reread: bool,
     /// The reactions (message, key) a call to Beeper is on its way for.
     reacting: HashSet<(String, String)>,
     reply: Option<ReplyTo>,
@@ -135,6 +141,8 @@ impl ThreadStore {
             opening: 0,
             rebuilds: 0,
             settled: false,
+            caught_up: false,
+            reread: false,
             reacting: HashSet::new(),
             reply: None,
             editing: None,
@@ -1114,7 +1122,7 @@ impl ThreadStore {
         }
         let key = format!("msg:{want}");
         let present = self.items.iter().any(|item| item.key() == key);
-        if present || self.settled {
+        if present || self.caught_up || self.reread {
             self.session
                 .update(cx, |session, _| session.clear_focus_message());
             self.jump_to(&want, cx);
@@ -1126,6 +1134,8 @@ impl ThreadStore {
         let opening = self.opening;
         self.chat_id = Some(chat_id.clone());
         self.settled = false;
+        self.caught_up = false;
+        self.reread = false;
         self.has_more = false;
         self.loading_older = false;
         self.drawn_from = None;
@@ -1171,7 +1181,12 @@ impl ThreadStore {
         opened: Option<Opened>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.opening == opening && self.apply_opened(chat_id, opened, cx)
+        if self.opening != opening {
+            return false;
+        }
+        let applied = self.apply_opened(chat_id, opened, cx);
+        self.seek(cx);
+        applied
     }
 
     /// Takes the answer to opening a chat. Returns whether the chat opened.
@@ -1188,6 +1203,11 @@ impl ThreadStore {
             cx.notify();
             return false;
         };
+        // With no catch-up running or waiting, what the store gave is all
+        // there is for now.
+        if !(opened.syncing || opened.queued) {
+            self.caught_up = true;
+        }
         let waiting = opened.messages.is_empty() && (opened.syncing || opened.queued);
         let before = self.status;
         // After a catch-up has reported, this answer is the older of the two.
@@ -1295,6 +1315,10 @@ impl ThreadStore {
         }
         if matches!(job.state, JobState::Done | JobState::Failed) {
             self.settled = true;
+        }
+        if job.state == JobState::Failed {
+            // Nothing more is coming for this chat.
+            self.reread = true;
             self.seek(cx);
         }
         match job.state {
@@ -1312,6 +1336,9 @@ impl ThreadStore {
                         if this.opening != opening {
                             return;
                         }
+                        // What the catch-up brought is on screen after this,
+                        // so a message that is still missing is not loaded.
+                        this.reread = true;
                         match page {
                             Some(Ok(page)) => this.take_page(&chat_id, &page, false, cx),
                             _ => {
@@ -1321,6 +1348,7 @@ impl ThreadStore {
                                 }
                             }
                         }
+                        this.seek(cx);
                     })
                     .ok();
                 })
@@ -2933,6 +2961,35 @@ pub(crate) mod tests {
         session.update(cx, |s, cx| {
             s.open_chat_at("c1", "m0001", cx);
             s.set_active_chat(Some("c2".to_owned()), cx);
+            assert_eq!(s.focus_message("c1"), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_message_newer_than_what_is_stored_is_gone_to_after_the_catch_up(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        // The chat is stored, then Beeper gets a message the store lacks.
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        settle(cx, Duration::from_millis(300));
+        thread.update(cx, |t, cx| t.close(cx));
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                json!({"id": "late", "chatID": "c2", "text": "the newest one", "sortKey": "99",
+                "timestamp": chrono::Utc::now().to_rfc3339()}),
+            ],
+        );
+        session.update(cx, |s, cx| s.open_chat_at("c2", "late", cx));
+        until(cx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:late")
+        });
+        until(cx, &thread, |t| t.lit() == Some("late"));
+        assert!(session.read_with(cx, |s, _| s.toast().is_none_or(|t| t.text != TOO_FAR_BACK)));
+        // Signing out forgets a message that was asked for.
+        session.update(cx, |s, cx| {
+            s.open_chat_at("c1", "m0001", cx);
+            s.sign_out(cx);
             assert_eq!(s.focus_message("c1"), None);
         });
     }

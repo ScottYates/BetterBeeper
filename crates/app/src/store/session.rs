@@ -943,6 +943,7 @@ impl Session {
         self.apply_settings(settings);
         self.active_chat = None;
         // A message of the account that is left is not shared any more.
+        self.focus_message = None;
         self.share = None;
         self.phase = Phase::Connect;
         self.busy = Busy::No;

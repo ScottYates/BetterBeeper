@@ -124,6 +124,8 @@ pub fn merge_hits(local: Vec<Hit>, remote: Vec<Hit>) -> Vec<Hit> {
     local
         .into_iter()
         .chain(remote)
+        // A message that names no chat cannot be opened.
+        .filter(|hit| !hit.chat_id.is_empty())
         .filter(|hit| !hit.id.is_empty() && seen.insert((hit.chat_id.clone(), hit.id.clone())))
         .collect()
 }
@@ -167,7 +169,12 @@ pub fn hit_lines(hit: &Hit, chat_name: Option<&str>) -> (String, String) {
     let sender = hit.sender_name.as_deref().unwrap_or("Unknown");
     (
         format!("{chat} \u{b7} {sender}"),
-        utf16_prefix(&hit.text, 140).to_owned(),
+        // One line: the breaks in a message are drawn as spaces.
+        utf16_prefix(
+            &hit.text.split_whitespace().collect::<Vec<_>>().join(" "),
+            140,
+        )
+        .to_owned(),
     )
 }
 
@@ -279,6 +286,12 @@ mod tests {
         );
         assert_eq!(remote_hit(&json!({"id": "m4"})).unwrap().text, "message");
         assert_eq!(remote_hit(&json!({"chatID": "c2", "text": "no id"})), None);
+        // A message that names no chat cannot be opened.
+        let lost = Hit {
+            chat_id: String::new(),
+            ..hit("", "m7")
+        };
+        assert!(merge_hits(vec![lost.clone()], vec![lost]).is_empty());
     }
 
     #[test]
@@ -322,6 +335,9 @@ mod tests {
             ("Chat \u{b7} Unknown".to_owned(), "x".repeat(140))
         );
         assert_eq!(hit_avatar_name(&found, None), "?");
+        found.text = "one\n\ntwo  three".into();
+        assert_eq!(hit_lines(&found, None).1, "one two three");
+        found.text = "x".repeat(200);
         found.sender_name = Some("Ana".into());
         found.chat_title = Some("Stored name".into());
         assert_eq!(hit_lines(&found, None).0, "Stored name \u{b7} Ana");

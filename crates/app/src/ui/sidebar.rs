@@ -7,7 +7,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use gpui_component::input::{Input, InputEvent, InputState, Position, SelectAll};
+use gpui_component::input::{Enter, Input, InputEvent, InputState, Position, SelectAll};
 use gpui_component::tooltip::Tooltip;
 
 use crate::model::chat_actions::archive_button;
@@ -47,6 +47,8 @@ pub struct Sidebar {
     search_events: Option<gpui::Subscription>,
     /// Counts changes to the box, so only the last one is searched for.
     typed: u64,
+    /// The box's text when it last changed.
+    last_typed: String,
     results_scroll: gpui::ScrollHandle,
 }
 
@@ -62,6 +64,7 @@ impl Sidebar {
             search_input: None,
             search_events: None,
             typed: 0,
+            last_typed: String::new(),
             results_scroll: gpui::ScrollHandle::new(),
             session,
             avatars,
@@ -88,8 +91,12 @@ impl Sidebar {
     /// Works the rows out again. Nothing is drawn again when they are the
     /// same as before.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        // The filter is about the account that is signed in.
-        if self.filter_input.is_some() && self.session.read(cx).phase() != Phase::Main {
+        // The search and the filter are about the account that is signed in.
+        let signed_out = self.session.read(cx).phase() != Phase::Main;
+        if signed_out && self.search.read(cx).active() {
+            self.cancel_search(cx);
+        }
+        if self.filter_input.is_some() && signed_out {
             self.filter.clear();
             self.filter_events = None;
             self.filter_input = None;
@@ -132,24 +139,16 @@ impl Sidebar {
             None => {
                 let input =
                     cx.new(|cx| InputState::new(window, cx).placeholder(search::PLACEHOLDER));
-                self.search_events = Some(cx.subscribe(
-                    &input,
-                    |this, input, event: &InputEvent, cx| match event {
-                        InputEvent::Change => {
+                self.search_events =
+                    Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
                             let text = input.read(cx).value().to_string();
-                            this.search_typed(&text, cx);
+                            // A change that changes nothing is not typing.
+                            if text != this.last_typed {
+                                this.search_typed(&text, cx);
+                            }
                         }
-                        InputEvent::PressEnter { shift, .. } => {
-                            let text = input.read(cx).value().to_string();
-                            // Enter does not wait for the pause in typing.
-                            this.typed += 1;
-                            this.search
-                                .update(cx, |search, cx| search.enter(&text, *shift, cx));
-                            this.reveal_current(cx);
-                        }
-                        _ => {}
-                    },
-                ));
+                    }));
                 self.search_input = Some(input.clone());
                 input
             }
@@ -174,6 +173,7 @@ impl Sidebar {
     /// Takes the search off: the list comes back and the row goes.
     pub fn cancel_search(&mut self, cx: &mut Context<Self>) {
         self.typed += 1;
+        self.last_typed.clear();
         self.search_events = None;
         self.search_input = None;
         self.search.update(cx, |search, cx| search.cancel(cx));
@@ -183,6 +183,7 @@ impl Sidebar {
     /// The text in the search box changed. It is searched for when no key
     /// has followed for a moment.
     pub fn search_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.last_typed = text.to_owned();
         self.typed += 1;
         let (typed, text) = (self.typed, text.to_owned());
         cx.spawn(async move |this, cx| {
@@ -197,6 +198,21 @@ impl Sidebar {
             .ok();
         })
         .detach();
+    }
+
+    /// Enter in the search box: a changed text is searched for at once,
+    /// otherwise the marker steps, back with Shift.
+    pub fn search_enter(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(input) = self.search_input.clone() else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        // Enter does not wait for the pause in typing.
+        self.typed += 1;
+        self.last_typed = text.clone();
+        self.search
+            .update(cx, |search, cx| search.enter(&text, back, cx));
+        self.reveal_current(cx);
     }
 
     /// Moves the marker and brings the result it is on into view.
@@ -740,6 +756,12 @@ impl Render for Sidebar {
                 .gap(px(4.))
                 .px(px(12.))
                 .pb(px(10.))
+                // Enter is taken here, once for each press. The box's own
+                // report of it can come twice.
+                .capture_action(cx.listener(|this, enter: &Enter, _, cx| {
+                    this.search_enter(enter.shift, cx);
+                    cx.stop_propagation();
+                }))
                 .child(div().flex_1().min_w_0().child(Input::new(&input)))
                 .child(
                     div()

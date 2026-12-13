@@ -367,14 +367,27 @@ From the rc.14 review (quick filter):
   Only a test calls it that way.
 - No test has a filter and an open chat together.
 
-From rc.15 (sidebar search), before review:
+From the rc.15 review (sidebar search):
 - A message result that is further back than the chat has loaded opens the
   chat and says it is too far back. The Electron app pages back to it
   (`focusMessageOnOpen`). Comes with 4.4.
+- Ctrl+F with a chat open does nothing until 4.4 (search in the open
+  conversation).
 - The scope is one button that goes round All, Chats, Messages. The
   Electron app has a drop-down.
 - The marker (Enter, the arrows) only marks a result. Opening is by click,
   as in the Electron app.
+- A message result shows initials, not the chat's picture.
+- The results are built again on every draw (up to 120 rows). Cache them
+  per search if the sidebar gets slow.
+- Marks differ from the Electron app in rare cases: a query of one emoji is
+  not marked, and a few letters fold their case differently.
+- The wording of the toast for a failed search ("chat search: ...") is this
+  port's; the Electron wording was not looked up.
+- The test for a stale answer passes half the time without the guard. The
+  fake cannot hold a request and release it later.
+- After Escape takes a search off with a chat open, the keyboard is on the
+  window, not in the message box. The Electron app does the same.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

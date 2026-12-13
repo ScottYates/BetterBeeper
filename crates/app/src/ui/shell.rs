@@ -855,6 +855,12 @@ mod tests {
         // Ctrl+K opens the search. While it has a question, typing with the
         // keyboard elsewhere does not start the filter, and Escape takes
         // the search off before the filter.
+        f.fake
+            .seed_chat(serde_json::json!({"id": "c9", "title": "Team lunch", "type": "group"}));
+        f.fake.seed_messages(
+            "c2",
+            vec![serde_json::json!({"id": "w1", "chatID": "c2", "text": "the team meets at 5"})],
+        );
         let search = sidebar.read_with(&vcx, |sidebar, _| sidebar.search().clone());
         session.update(&mut vcx, |s, cx| s.close_settings(cx));
         vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -869,6 +875,22 @@ mod tests {
             .advance_clock(std::time::Duration::from_millis(400));
         vcx.run_until_parked();
         assert_eq!(search.read_with(&vcx, |s, _| s.query().to_owned()), "team");
+        until(&mut vcx, &search, |s| !s.searching());
+        let asked = f.fake.requests_to("/v1/chats/search").len();
+        let total = search.read_with(&vcx, |s, _| s.rows().len());
+        assert!(total >= 3, "{total} results");
+        // One Enter is one step, and it does not search again.
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(search.read_with(&vcx, |s, _| s.current()), Some(1));
+        vcx.simulate_keystrokes("shift-enter");
+        vcx.run_until_parked();
+        assert_eq!(search.read_with(&vcx, |s, _| s.current()), Some(0));
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        vcx.run_until_parked();
+        assert_eq!(f.fake.requests_to("/v1/chats/search").len(), asked);
+        assert_eq!(search.read_with(&vcx, |s, _| s.query().to_owned()), "team");
         vcx.update(|window, cx| shell.update(cx, |shell, cx| window.focus(&shell.focus, cx)));
         vcx.simulate_keystrokes("z");
         vcx.run_until_parked();
@@ -877,12 +899,21 @@ mod tests {
         vcx.run_until_parked();
         assert!(!search.read_with(&vcx, |s, _| s.active()));
         assert_eq!(state(&mut vcx).0, "t");
+        // A search that is open goes with the account too.
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        vcx.run_until_parked();
+        assert!(search.read_with(&vcx, |s, _| s.active()));
         // Signing out takes the filter with it.
         session.update(&mut vcx, |s, cx| {
             s.close_settings(cx);
             s.sign_out(cx);
         });
         vcx.run_until_parked();
+        assert!(!search.read_with(&vcx, |s, _| s.active()));
         assert_eq!(state(&mut vcx).0, "");
     }
 }

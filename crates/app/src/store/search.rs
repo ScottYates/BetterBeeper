@@ -11,7 +11,7 @@ use crate::model::search::{
     CHAT_LIMIT, Hit, LOCAL_LIMIT, REMOTE_LIMIT, Scope, count_text, local_hit, merge_hits,
     remote_hit, summary,
 };
-use crate::store::session::Session;
+use crate::store::session::{Phase, Session};
 
 /// One result, in the order they are listed: the chats, then the messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +164,8 @@ impl SearchStore {
             .read(cx)
             .backend()
             .run(move |service| async move {
+                // What Beeper refused. The rest is still shown.
+                let mut failures: Vec<String> = Vec::new();
                 let chats = if scope.wants_chats() {
                     let search = ChatSearch {
                         query: Some(query.clone()),
@@ -173,7 +175,13 @@ impl SearchStore {
                         },
                         ..ChatSearch::default()
                     };
-                    items(service.chats_search(&search).await.ok())
+                    match service.chats_search(&search).await {
+                        Ok(answer) => items(Some(answer)),
+                        Err(error) => {
+                            failures.push(format!("chat search: {error}"));
+                            Vec::new()
+                        }
+                    }
                 } else {
                     Vec::new()
                 };
@@ -186,7 +194,13 @@ impl SearchStore {
                         },
                         ..MessageSearch::default()
                     };
-                    let remote = items(service.messages_search(&search).await.ok());
+                    let remote = match service.messages_search(&search).await {
+                        Ok(answer) => items(Some(answer)),
+                        Err(error) => {
+                            failures.push(format!("message search: {error}"));
+                            Vec::new()
+                        }
+                    };
                     // The local store answers with everything it holds. It only
                     // knows chats that have been opened, so Beeper's answer is
                     // merged in.
@@ -200,14 +214,25 @@ impl SearchStore {
                 } else {
                     None
                 };
-                (chats, messages)
+                (chats, messages, failures)
             });
         cx.spawn(async move |this, cx| {
-            let (chats, messages) = work.await.unwrap_or_default();
+            let (chats, messages, failures) = work.await.unwrap_or_default();
             this.update(cx, |this, cx| {
                 // A newer search took this one's place.
                 if this.token != token {
                     return;
+                }
+                // The account was left while Beeper was asked: its chats do
+                // not go into the next account's list.
+                if this.session.read(cx).phase() != Phase::Main {
+                    this.searching = false;
+                    cx.notify();
+                    return;
+                }
+                if let Some(failure) = failures.into_iter().next() {
+                    this.session
+                        .update(cx, |session, cx| session.say(failure, true, cx));
                 }
                 this.searching = false;
                 let ids: Vec<String> = chats
@@ -251,6 +276,8 @@ fn items(answer: Option<Value>) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui::{AppContext, TestAppContext};
 
     use super::*;
@@ -388,5 +415,40 @@ mod tests {
             assert!(!s.searching());
             assert!(s.active());
         });
+    }
+
+    #[gpui::test]
+    fn a_search_that_beeper_refuses_is_said_and_the_rest_is_shown(cx: &mut TestAppContext) {
+        let (f, session, search) = started(cx);
+        f.fake.seed_messages(
+            "c2",
+            vec![serde_json::json!({"id": "w1", "chatID": "c2", "text": "the team meets at 5"})],
+        );
+        f.fake.fail_next_on(
+            "GET",
+            "/v1/chats/search",
+            500,
+            serde_json::json!({"message": "broken"}),
+        );
+        search.update(cx, |s, cx| s.ask("team", cx));
+        until(cx, &search, |s| !s.searching());
+        assert_eq!(kinds(&search, cx), (Vec::<String>::new(), 1));
+        let toast = session
+            .read_with(cx, |s, _| s.toast().cloned())
+            .expect("the failure is said");
+        assert!(toast.error);
+        assert!(toast.text.starts_with("chat search: "), "{}", toast.text);
+    }
+
+    #[gpui::test]
+    fn an_answer_that_comes_after_signing_out_is_dropped(cx: &mut TestAppContext) {
+        let (_f, session, search) = started(cx);
+        search.update(cx, |s, cx| s.ask("team", cx));
+        session.update(cx, |s, cx| s.sign_out(cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        until(cx, &search, |s| !s.searching());
+        assert!(search.read_with(cx, |s, _| s.rows().is_empty()));
+        assert!(session.read_with(cx, |s, _| s.state().chat("c2").is_none()));
     }
 }
