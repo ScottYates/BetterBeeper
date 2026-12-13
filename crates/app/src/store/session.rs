@@ -114,6 +114,10 @@ pub struct Session {
     focus_message: Option<(String, String)>,
     /// That message as Beeper gave it, when the store may not lead to it.
     focus_extra: Option<Value>,
+    /// The attachments that wait to be saved, and whether the sequence
+    /// that asks for each is running.
+    save_queue: std::collections::VecDeque<Attachment>,
+    saving: bool,
     /// What asks where a file is saved, when it is not the system's dialog.
     #[allow(clippy::type_complexity)]
     save_chooser: Option<
@@ -153,7 +157,7 @@ pub struct Session {
     update_asked: bool,
     update_running: bool,
     /// A settings change is being written.
-    saving: bool,
+    saving_files: bool,
     /// Settings changes made while another was being written.
     waiting_save: Option<serde_json::Map<String, Value>>,
     update: UpdateState,
@@ -247,6 +251,8 @@ impl Session {
             active_chat: None,
             focus_message: None,
             focus_extra: None,
+            save_queue: std::collections::VecDeque::new(),
+            saving_files: false,
             save_chooser: None,
             live_status: EventStatus::Idle,
             live_detail: String::new(),
@@ -528,42 +534,86 @@ impl Session {
         self.save_chooser = Some(std::rc::Rc::new(chooser));
     }
 
+    /// Whether a sequence of saves is running.
+    #[cfg(test)]
+    pub fn saving_files(&self) -> bool {
+        self.saving_files
+    }
+
     /// Saves attachments to places the user chooses, one after the other.
     /// A dialog that is cancelled saves nothing and says nothing.
     pub fn save_attachments(&mut self, attachments: Vec<Attachment>, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main {
+            return;
+        }
+        self.save_queue.extend(attachments);
+        // One dialog at a time: a sequence that is running takes these too.
+        if self.saving_files {
+            return;
+        }
+        self.saving_files = true;
         let chooser = self.save_chooser.clone();
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
-            for attachment in attachments {
+            loop {
+                let next = this.update(cx, |this, _| {
+                    let next = this.save_queue.pop_front();
+                    if next.is_none() {
+                        this.saving_files = false;
+                    }
+                    next
+                });
+                let Ok(Some(attachment)) = next else {
+                    return;
+                };
                 let name = download::suggested_name(&attachment);
                 let folder = download::downloads_folder();
-                // Where to: the test's answer, or the system's dialog.
+                // Where to: the test's answer, or the system's dialog. A
+                // dialog that could not be shown is a failure; one that was
+                // cancelled is not.
                 let chosen = match &chooser {
-                    Some(chooser) => cx.update(|cx| chooser(&folder, &name, cx)).await,
-                    None => cx
+                    Some(chooser) => Ok(cx.update(|cx| chooser(&folder, &name, cx)).await),
+                    None => match cx
                         .update(|cx| cx.prompt_for_new_path(&folder, Some(&name)))
                         .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .flatten(),
+                    {
+                        Ok(Ok(chosen)) => Ok(chosen),
+                        Ok(Err(error)) => Err(format!("{error:#}")),
+                        Err(_) => Err(String::new()),
+                    },
                 };
-                // A cancelled dialog is not a failure.
-                let Some(destination) = chosen else {
-                    continue;
-                };
-                let saved = backend
-                    .run({
-                        let (attachment, destination) = (attachment.clone(), destination.clone());
-                        move |service| async move {
-                            service
-                                .assets_save_to(&attachment, &destination)
-                                .await
-                                .map_err(|error| error.to_string())
+                // The account was left while the dialog was open.
+                let signed_in = this
+                    .update(cx, |this, _| {
+                        let signed_in = this.phase == Phase::Main;
+                        if !signed_in {
+                            this.saving_files = false;
                         }
+                        signed_in
                     })
-                    .await;
+                    .unwrap_or(false);
+                if !signed_in {
+                    return;
+                }
+                let saved = match chosen {
+                    Ok(None) => continue,
+                    Err(error) => Some(Err(error)),
+                    Ok(Some(destination)) => {
+                        let work = backend.run({
+                            let (attachment, destination) =
+                                (attachment.clone(), destination.clone());
+                            move |service| async move {
+                                service
+                                    .assets_save_to(&attachment, &destination)
+                                    .await
+                                    .map_err(|error| error.to_string())
+                            }
+                        });
+                        work.await.map(|saved| saved.map(|()| destination))
+                    }
+                };
                 let said = this.update(cx, |this, cx| match saved {
-                    Some(Ok(())) => {
+                    Some(Ok(destination)) => {
                         let name = destination.file_name().and_then(|name| name.to_str());
                         this.say(download::saved_text(name, &attachment), false, cx);
                     }
@@ -1025,6 +1075,8 @@ impl Session {
         // A message of the account that is left is not shared any more.
         self.focus_message = None;
         self.focus_extra = None;
+        // Files of the account that is left are not asked for any more.
+        self.save_queue.clear();
         self.share = None;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
@@ -2337,5 +2389,63 @@ mod tests {
         });
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
         assert!(!out.join("lost.bin").exists());
+    }
+
+    #[gpui::test]
+    fn one_save_dialog_at_a_time_and_none_after_signing_out(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let f = Fixture::signed_in(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("a.bin");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"a").unwrap();
+        let attachment = |name: &str| -> Attachment {
+            serde_json::from_value(
+                json!({"id": name, "srcURL": file.to_string_lossy(), "fileName": name}),
+            )
+            .unwrap()
+        };
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        // Each dialog stays open until the test answers it.
+        let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let answers: Rc<RefCell<Vec<tokio::sync::oneshot::Sender<Option<std::path::PathBuf>>>>> =
+            Rc::default();
+        session.update(cx, |s, cx| {
+            let (asked, answers) = (asked.clone(), answers.clone());
+            s.set_save_chooser(move |_, name, cx| {
+                asked.borrow_mut().push(name.to_owned());
+                let (answer, wait) = tokio::sync::oneshot::channel();
+                answers.borrow_mut().push(answer);
+                cx.spawn(async move |_| wait.await.ok().flatten())
+            });
+            s.save_attachments(vec![attachment("one"), attachment("two")], cx);
+            s.save_attachments(vec![attachment("three")], cx);
+        });
+        cx.run_until_parked();
+        // Only the first is asked for while its dialog is open.
+        assert_eq!(*asked.borrow(), ["one"]);
+        answers.borrow_mut().remove(0).send(None).ok();
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), ["one", "two"]);
+        // Signed out with a dialog open: its answer saves nothing, and the
+        // rest is not asked for.
+        session.update(cx, |s, cx| s.sign_out(cx));
+        let out = f.root.path().join("late.bin");
+        answers.borrow_mut().remove(0).send(Some(out.clone())).ok();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), ["one", "two"]);
+        assert!(!out.exists());
+        // The sequence has ended, so a later save can start one.
+        assert!(!session.read_with(cx, |s, _| s.saving_files()));
     }
 }

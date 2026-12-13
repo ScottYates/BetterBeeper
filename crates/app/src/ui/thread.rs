@@ -1172,12 +1172,13 @@ impl ThreadView {
                         div()
                             .id(gpui::SharedString::from(format!("save-{}-{n}", row.id)))
                             .flex_none()
-                            .px(px(5.))
-                            .py(px(1.))
+                            .px(px(8.))
+                            .py(px(3.))
                             .rounded(px(6.))
                             .text_color(color(t.text_dim))
                             .hover(|style| style.bg(color(t.bg_hover)))
                             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .debug_selector(|| format!("save-{}-{n}", row.id))
                             .child(download::SAVE_GLYPH)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_attachment(&source, cx);
@@ -3479,11 +3480,30 @@ mod tests {
             .unwrap();
         until(cx, &session, |_| asked.borrow().len() == 2);
         assert_eq!(*asked.borrow(), ["a.pdf", "b.pdf"]);
-        // The button on a row saves that file.
-        window
-            .update(cx, |view, _, cx| view.save_attachment(&one.to_string(), cx))
+        // The button on a row saves that file, and does not open it.
+        let opened = Rc::new(RefCell::new(0));
+        let avatars = window
+            .read_with(cx, |view, _| view.avatars.clone())
             .unwrap();
-        until(cx, &session, |_| asked.borrow().len() == 3);
+        avatars.update(cx, |avatars, _| {
+            let opened = opened.clone();
+            avatars.set_opener(move |_, _, _| {
+                *opened.borrow_mut() += 1;
+                Ok(())
+            });
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let button = vcx
+            .debug_bounds("save-files-0")
+            .expect("the row has a save button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        until(&mut vcx, &session, |_| asked.borrow().len() == 3);
         assert_eq!(asked.borrow()[2], "a.pdf");
+        vcx.run_until_parked();
+        assert_eq!(*opened.borrow(), 0);
     }
 }

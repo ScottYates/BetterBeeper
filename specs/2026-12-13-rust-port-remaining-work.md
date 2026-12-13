@@ -180,8 +180,8 @@ parts of `thread.js`.
   attachment" / "Download all (N)" in the message menu, and a save button
   on a file row. The Electron app shows no progress either; a toast says
   when the file is saved.
-- [ ] 5.3b The menu on a picture (open, save, copy image, copy address) and
-  the save button on a video.
+- [ ] 5.3b The menu on a picture (open, save, copy image, copy address).
+  A video row has the save button already.
 - [ ] 5.4 Stickers, voice notes and link previews, as far as the Electron app
   shows them.
 
@@ -440,12 +440,24 @@ From the rc.17 review (results window):
   edge on the current row, paddings).
 - Not tested: "You" for an own match, the format of the time.
 
-From rc.18 (save attachments), before review:
-- A click on a file row opens it or shows it in its folder, and the small
-  button saves it. In the Electron app the whole row saves.
+From the rc.18 review (save attachments):
+- A click on a file or video row opens it or shows it in its folder, and
+  the small button saves it. In the Electron app the whole row saves.
 - The system's save dialog is not driven in a test; a stand-in answers.
   Its title cannot be set through gpui ("Save attachment" in Electron).
-- Several files are asked for one after the other, as in the Electron app.
+- An attachment Beeper has to fetch is asked for twice (once to find it,
+  once for its bytes).
+- The suggested name: a name longer than 180 characters loses its ending,
+  and direction-override characters are kept (`safe_file_name`, a port of
+  the Electron rule).
+- An error toast shows the system's own words ("No such file or directory
+  (os error 2)"), as the Electron app does. An empty file is saved as an
+  empty file and said to be saved.
+- `assets_reupload` (sharing a message's file into another chat) still
+  reads any local file a message names, without the media-folder check
+  that saving now has. The Electron app has the same gap.
+- The save button has no keyboard route.
+- Unverified on Windows: the real dialog, and saving over the source file.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

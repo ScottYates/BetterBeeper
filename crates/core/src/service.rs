@@ -788,27 +788,30 @@ impl Service {
     async fn bytes_of(&self, attachment: &Attachment) -> Result<Vec<u8>> {
         match self.locate(attachment).await? {
             Located::LocalPath(path) => Ok(tokio::fs::read(path).await?),
-            Located::Url(url) => {
-                let response = self
-                    .inner
-                    .fetcher
-                    .get(&url)
-                    .send()
-                    .await
-                    .map_err(|err| Error::other(err.to_string()))?;
-                if !response.status().is_success() {
-                    return Err(Error::other(format!(
-                        "Beeper's bridge answered {}.",
-                        response.status().as_u16()
-                    )));
-                }
-                Ok(response
-                    .bytes()
-                    .await
-                    .map_err(|err| Error::other(err.to_string()))?
-                    .to_vec())
-            }
+            Located::Url(url) => self.fetch(&url).await,
         }
+    }
+
+    /// The bytes at an address the bridge gave.
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>> {
+        let response = self
+            .inner
+            .fetcher
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| Error::other(err.to_string()))?;
+        if !response.status().is_success() {
+            return Err(Error::other(format!(
+                "Beeper's bridge answered {}.",
+                response.status().as_u16()
+            )));
+        }
+        Ok(response
+            .bytes()
+            .await
+            .map_err(|err| Error::other(err.to_string()))?
+            .to_vec())
     }
 
     /// Uploads an attachment again, for sharing it into another chat. Every
@@ -835,15 +838,63 @@ impl Service {
     }
 
     /// Saves an attachment to a file the user chose.
+    ///
+    /// A local file is only read from the folders media is kept in: a
+    /// message is not trusted to name any file on the disk. The file is
+    /// written beside the destination and moved into place when it is
+    /// whole, so a save that fails leaves the destination as it was.
     pub async fn assets_save_to(&self, attachment: &Attachment, destination: &Path) -> Result<()> {
-        match self.locate(attachment).await? {
+        let outside = || Error::other("That file is not in a folder Beeper keeps media in.");
+        // Checked before the path is touched at all.
+        let named = attachment
+            .src_url
+            .as_deref()
+            .filter(|src| !src.is_empty())
+            .or_else(|| attachment.extra.get("imgURL").and_then(Value::as_str))
+            .unwrap_or("");
+        if let Some(local) = crate::media::path::local_path_from(named)
+            && !self.inner.roots.is_allowed(&local)
+        {
+            return Err(outside());
+        }
+        let part = {
+            let name = destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            destination.with_file_name(format!(".{name}.part"))
+        };
+        let written = match self.locate(attachment).await? {
             Located::LocalPath(source) => {
-                tokio::fs::copy(source, destination).await?;
+                if !self.inner.roots.is_allowed(&source) {
+                    return Err(outside());
+                }
+                // The file itself was chosen as the place to save to.
+                // Copying a file onto itself would empty it.
+                let same = match (
+                    tokio::fs::canonicalize(&source).await,
+                    tokio::fs::canonicalize(destination).await,
+                ) {
+                    (Ok(from), Ok(to)) => from == to,
+                    _ => false,
+                };
+                if same {
+                    return Ok(());
+                }
+                tokio::fs::copy(source, &part).await.map(|_| ())
             }
-            located @ Located::Url(_) => {
-                let _ = located;
-                tokio::fs::write(destination, self.bytes_of(attachment).await?).await?;
+            Located::Url(url) => {
+                let bytes = self.fetch(&url).await?;
+                tokio::fs::write(&part, bytes).await
             }
+        };
+        let moved = match written {
+            Ok(()) => tokio::fs::rename(&part, destination).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = moved {
+            tokio::fs::remove_file(&part).await.ok();
+            return Err(error.into());
         }
         Ok(())
     }

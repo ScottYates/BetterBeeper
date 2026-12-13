@@ -686,3 +686,62 @@ async fn a_service_can_be_pointed_at_another_beeper() {
     assert_eq!(other.requests().len(), 1);
     f.service.shutdown();
 }
+
+#[tokio::test]
+async fn saving_never_damages_the_source_or_reads_outside_the_media_folders() {
+    let f = signed_in().await;
+    let file = f.root.path().join("BeeperTexts").join("keep.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "keep me").unwrap();
+    let attachment = |src: &Path| -> Attachment {
+        serde_json::from_value(
+            json!({"id": "mxc://x", "fileName": "keep.txt", "srcURL": src.to_string_lossy()}),
+        )
+        .unwrap()
+    };
+    // The source itself is chosen as the place to save to: it is left whole.
+    f.service
+        .assets_save_to(&attachment(&file), &file)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+
+    // A file outside the folders media is kept in is not copied, whatever
+    // the message says its name is.
+    let secret = f.root.path().join("elsewhere").join("secret.txt");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    std::fs::write(&secret, "private").unwrap();
+    let destination = f.root.path().join("out.txt");
+    let refused = f
+        .service
+        .assets_save_to(&attachment(&secret), &destination)
+        .await;
+    assert!(refused.is_err());
+    assert!(!destination.exists());
+
+    // A save that fails leaves what was at the destination as it was, and
+    // no half-written file beside it.
+    std::fs::write(&destination, "older").unwrap();
+    let folder_as_source = f.root.path().join("BeeperTexts").join("a-folder");
+    std::fs::create_dir_all(&folder_as_source).unwrap();
+    assert!(
+        f.service
+            .assets_save_to(&attachment(&folder_as_source), &destination)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "older");
+    let leftovers: Vec<_> = std::fs::read_dir(f.root.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".part"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // A good save over an older file replaces it.
+    f.service
+        .assets_save_to(&attachment(&file), &destination)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "keep me");
+    f.service.shutdown();
+}

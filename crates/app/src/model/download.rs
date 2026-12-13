@@ -16,11 +16,10 @@ pub const SAVE_GLYPH: &str = "\u{2B07}";
 /// The folder the dialog starts in: the user's Downloads folder, or the
 /// home folder, or the folder the app runs in.
 pub fn downloads_folder() -> PathBuf {
-    downloads_under(
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from),
-    )
+    // The system knows where Downloads is, also when it was moved.
+    dirs::download_dir()
+        .filter(|folder| folder.is_dir())
+        .unwrap_or_else(|| downloads_under(dirs::home_dir()))
 }
 
 /// The Downloads folder under `home` when there is one.
