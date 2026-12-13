@@ -22,6 +22,8 @@ pub struct Launch {
     pub open_chat: Option<String>,
     pub open_settings: bool,
     pub open_menu: Option<usize>,
+    /// A picture to open the viewer on.
+    pub open_viewer: Option<std::path::PathBuf>,
 }
 
 pub fn run() {
@@ -42,6 +44,7 @@ pub fn run_with(
         open_chat,
         open_settings,
         open_menu,
+        open_viewer,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -76,6 +79,14 @@ pub fn run_with(
             let session = session.clone();
             move |window, cx| {
                 let shell = cx.new(|cx| ui::shell::Shell::new(session, thread, window, cx));
+                if let Some(path) = open_viewer {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let display = window.display(cx).map(|display| display.bounds());
+                    ui::viewer::open(path, name, None, display, cx);
+                }
                 if let Some(menu) = open_menu {
                     let bar = shell.read(cx).menu().clone();
                     bar.update(cx, |bar, cx| bar.toggle(menu, cx));

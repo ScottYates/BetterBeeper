@@ -442,10 +442,17 @@ mod tests {
         assert!(opened.borrow().is_empty());
         // The file arrives. Drawing asks again, and a click opens it.
         std::fs::write(&file, b"png").unwrap();
-        avatars.update(cx, |a, cx| {
-            a.attachment(&source, cx);
-        });
-        until(cx, &avatars, |a| a.len() == 1);
+        // The first ask may still be on its way back with "not found",
+        // so the draw is repeated, as a redraw would.
+        let mut found = false;
+        for _ in 0..400 {
+            found = avatars.update(cx, |a, cx| a.attachment(&source, cx).is_some());
+            if found {
+                break;
+            }
+            settle(cx, Duration::from_millis(20));
+        }
+        assert!(found, "the file was not found");
         avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
         assert_eq!(opened.borrow()[0], (OpenAction::Launch, file));
         assert_eq!(

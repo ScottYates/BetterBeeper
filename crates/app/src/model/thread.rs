@@ -139,6 +139,19 @@ pub fn checked_action(action: OpenAction, path: &std::path::Path) -> OpenAction 
     }
 }
 
+/// The picture endings the viewer can draw.
+const VIEWABLE: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
+
+/// Whether a click on this file opens it in the app's own viewer. Other
+/// media goes to the system's app for it.
+pub fn shown_in_viewer(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    VIEWABLE.contains(&ending(&name).as_str())
+}
+
 /// The shortest side a picture in a thread is drawn with.
 pub const PICTURE_MIN: f32 = 48.0;
 
@@ -1101,5 +1114,33 @@ mod tests {
         let (w, h) = picture_box(Some((1, 1)), 320.0);
         assert!(w >= 48.0 && h >= 48.0, "{w}x{h}");
         assert_eq!(picture_box(Some((480, 300)), 320.0), (320.0, 200.0));
+    }
+
+    #[test]
+    fn pictures_the_viewer_can_draw_open_in_it() {
+        use std::path::Path;
+        for name in [
+            "a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.bmp", "g.tiff", "h.png.",
+        ] {
+            assert!(
+                shown_in_viewer(Path::new("/m").join(name).as_path()),
+                "{name}"
+            );
+        }
+        for name in [
+            "a.heic",
+            "b.avif",
+            "c.mp4",
+            "d.mp3",
+            "e.exe",
+            "f",
+            "g.png.lnk",
+            "h.svg",
+        ] {
+            assert!(
+                !shown_in_viewer(Path::new("/m").join(name).as_path()),
+                "{name}"
+            );
+        }
     }
 }

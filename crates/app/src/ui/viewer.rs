@@ -1,0 +1,517 @@
+//! The picture viewer: its own window over the display the app is on,
+//! as in the Electron app, so the picture is limited by the display and
+//! not by the main window.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext, Bounds, Context, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Render, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px,
+};
+
+use crate::model::viewer::{
+    CLICK_SLOP, DOUBLE_CLICK_MS, ERROR_TEXT, HINT_TEXT, View, ViewerKey, key,
+};
+use crate::ui::theme::tokens;
+
+/// How many pixels one line of wheel movement counts for. Three lines,
+/// the usual notch, then zoom as one notch does in the Electron viewer.
+const WHEEL_LINE: f32 = 33.0;
+
+pub struct Viewer {
+    path: PathBuf,
+    name: String,
+    /// The picture's own size, once it is known.
+    natural: Option<(f32, f32)>,
+    failed: bool,
+    view: View,
+    stage: (f32, f32),
+    /// A press in progress: where the pointer was, and how far it has moved.
+    press: Option<((f32, f32), f32)>,
+    /// A click waiting to see whether a second one follows.
+    closing: Option<Task<()>>,
+    hint_faded: bool,
+    focus: FocusHandle,
+}
+
+impl Viewer {
+    pub fn new(
+        path: PathBuf,
+        name: String,
+        pixels: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // The file says how big the picture is. What the message said is
+        // used until the file has been read.
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { image::image_dimensions(&path).ok() }
+        });
+        cx.spawn(async move |this, cx| {
+            let size = read.await;
+            this.update(cx, |this, cx| {
+                match size {
+                    Some((w, h)) if w > 0 && h > 0 => this.natural = Some((w as f32, h as f32)),
+                    _ => this.failed = true,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        let size = window.viewport_size();
+        Viewer {
+            path,
+            name,
+            natural: pixels
+                .filter(|(w, h)| *w > 0 && *h > 0)
+                .map(|(w, h)| (w as f32, h as f32)),
+            failed: false,
+            view: View::default(),
+            stage: (f32::from(size.width), f32::from(size.height)),
+            press: None,
+            closing: None,
+            hint_faded: false,
+            focus,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    pub fn natural(&self) -> Option<(f32, f32)> {
+        self.natural
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    pub fn hint_faded(&self) -> bool {
+        self.hint_faded
+    }
+
+    fn set(&mut self, view: View, cx: &mut Context<Self>) {
+        if view != self.view {
+            self.view = view;
+            cx.notify();
+        }
+    }
+
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.set(self.view.stepped(true, self.stage), cx);
+    }
+
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.set(self.view.stepped(false, self.stage), cx);
+    }
+
+    pub fn fit(&mut self, cx: &mut Context<Self>) {
+        self.set(View::default(), cx);
+    }
+
+    /// The wheel turned at a point of the stage. `down` is in pixels.
+    pub fn wheel(&mut self, down: f32, at: (f32, f32), cx: &mut Context<Self>) {
+        self.hint_faded = true;
+        self.set(self.view.wheeled(down, at, self.stage), cx);
+        cx.notify();
+    }
+
+    pub fn press(&mut self, at: (f32, f32)) {
+        self.press = Some((at, 0.0));
+    }
+
+    pub fn drag(&mut self, to: (f32, f32), cx: &mut Context<Self>) {
+        let Some((from, moved)) = self.press else {
+            return;
+        };
+        let by = (to.0 - from.0, to.1 - from.1);
+        self.press = Some((to, moved + by.0.abs() + by.1.abs()));
+        self.set(self.view.panned(by), cx);
+    }
+
+    /// The button came up. A press that did not move is a click: one
+    /// click closes the viewer, two zoom. The close waits a moment so
+    /// that the second click of a double click still has a window to
+    /// land in.
+    pub fn release(&mut self, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, moved)) = self.press.take() else {
+            return;
+        };
+        if moved >= CLICK_SLOP {
+            return;
+        }
+        if clicks >= 2 {
+            self.closing = None;
+            self.set(self.view.toggled(self.stage), cx);
+            return;
+        }
+        self.closing = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(DOUBLE_CLICK_MS))
+                .await;
+            this.update_in(cx, |this, window, _| {
+                this.closing = None;
+                window.remove_window();
+            })
+            .ok();
+        }));
+    }
+
+    pub fn key(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match key(name) {
+            Some(ViewerKey::Close) => window.remove_window(),
+            Some(ViewerKey::In) => self.zoom_in(cx),
+            Some(ViewerKey::Out) => self.zoom_out(cx),
+            Some(ViewerKey::Fit) => self.fit(cx),
+            None => return false,
+        }
+        true
+    }
+}
+
+fn spot(position: gpui::Point<Pixels>) -> (f32, f32) {
+    (f32::from(position.x), f32::from(position.y))
+}
+
+impl Render for Viewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let size = window.viewport_size();
+        self.stage = (f32::from(size.width), f32::from(size.height));
+
+        let picture = match (self.failed, self.natural) {
+            (false, Some(natural)) => {
+                let (left, top, w, h) = self.view.frame(natural, self.stage);
+                Some(
+                    gpui::img(self.path.clone())
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(w))
+                        .h(px(h))
+                        .object_fit(gpui::ObjectFit::Fill),
+                )
+            }
+            _ => None,
+        };
+
+        let pill = || {
+            div()
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(999.))
+                .bg(gpui::black().opacity(0.6))
+                .text_color(gpui::white().opacity(0.85))
+                .text_size(px(t.scaled(12.)))
+        };
+        let tool = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .min_w(px(t.scaled(34.)))
+                .h(px(t.scaled(30.)))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_color(gpui::white())
+                .text_size(px(t.scaled(14.)))
+                .hover(|style| style.bg(gpui::white().opacity(0.16)))
+                .child(label)
+        };
+        let toolbar = div()
+            .absolute()
+            .top(px(14.))
+            .right(px(14.))
+            .flex()
+            .gap(px(4.))
+            .p(px(4.))
+            .rounded(px(10.))
+            .bg(gpui::black().opacity(0.6))
+            .occlude()
+            .child(
+                tool("zoom-out", "\u{2212}")
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_out(cx))),
+            )
+            .child(tool("zoom-in", "+").on_click(cx.listener(|this, _, _, cx| this.zoom_in(cx))))
+            .child(tool("zoom-fit", "Fit").on_click(cx.listener(|this, _, _, cx| this.fit(cx))))
+            .child(
+                tool("close", "\u{2715}")
+                    .on_click(cx.listener(|_, _, window, _| window.remove_window())),
+            );
+
+        let zoomed = self.view.scale > 1.01;
+        div()
+            .id("viewer-stage")
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(gpui::black().opacity(0.92))
+            .track_focus(&self.focus)
+            .cursor(if self.press.is_some() {
+                gpui::CursorStyle::ClosedHand
+            } else if zoomed {
+                gpui::CursorStyle::OpenHand
+            } else {
+                gpui::CursorStyle::Arrow
+            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                // The wheel reports how far the content would move, so
+                // scrolling down is a negative y.
+                let moved = event.delta.pixel_delta(px(WHEEL_LINE));
+                this.wheel(-f32::from(moved.y), spot(event.position), cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.press(spot(event.position));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.drag(spot(event.position), cx);
+                } else if this.press.take().is_some() {
+                    // The button came up somewhere this window did not see.
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.release(event.click_count, window, cx);
+                    cx.notify();
+                }),
+            )
+            .children(picture)
+            .children(self.failed.then(|| {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(gpui::white().opacity(0.8))
+                    .text_size(px(t.scaled(15.)))
+                    .child(ERROR_TEXT)
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(18.))
+                    .left(px(18.))
+                    .flex()
+                    .gap_2()
+                    .child(pill().child(self.view.label()))
+                    .children((!self.name.is_empty()).then(|| pill().child(self.name.clone()))),
+            )
+            .children((!self.hint_faded).then(|| {
+                div()
+                    .absolute()
+                    .bottom(px(22.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(pill().child(HINT_TEXT))
+            }))
+            .child(toolbar)
+    }
+}
+
+/// The viewer window that is open, if one is. There is only ever one.
+#[derive(Default)]
+struct Open(Option<WindowHandle<Viewer>>);
+
+impl Global for Open {}
+
+/// Opens the viewer on a picture, over the display with these bounds.
+/// A viewer that is already open is closed first.
+pub fn open(
+    path: PathBuf,
+    name: String,
+    pixels: Option<(u32, u32)>,
+    display: Option<Bounds<Pixels>>,
+    cx: &mut App,
+) {
+    if let Some(old) = cx.default_global::<Open>().0.take() {
+        old.update(cx, |_, window, _| window.remove_window()).ok();
+    }
+    let options = WindowOptions {
+        window_bounds: display.map(WindowBounds::Windowed),
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Viewer::new(path, name, pixels, window, cx))
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => {
+            cx.update(|cx| cx.default_global::<Open>().0 = Some(handle));
+        }
+        Err(error) => eprintln!(
+            "{}: the viewer could not be opened: {error:#}",
+            crate::PRODUCT
+        ),
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::model::viewer::DOUBLE_CLICK_SCALE;
+
+    fn picture(dir: &std::path::Path, w: u32, h: u32) -> PathBuf {
+        let path = dir.join("p.png");
+        image::RgbImage::from_pixel(w, h, image::Rgb([10, 120, 200]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    fn opened(
+        cx: &mut TestAppContext,
+        path: PathBuf,
+        pixels: Option<(u32, u32)>,
+    ) -> WindowHandle<Viewer> {
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        cx.add_window(move |window, cx| Viewer::new(path, "p.png".into(), pixels, window, cx))
+    }
+
+    fn wait(cx: &mut TestAppContext, window: WindowHandle<Viewer>, done: impl Fn(&Viewer) -> bool) {
+        let started = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            if window.read_with(cx, |viewer, _| done(viewer)).unwrap() {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(8), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn the_file_says_how_big_the_picture_is(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // The message was wrong about the size.
+        let window = opened(cx, picture(dir.path(), 64, 40), Some((999, 999)));
+        assert_eq!(
+            window.read_with(cx, |v, _| v.natural()).unwrap(),
+            Some((999.0, 999.0))
+        );
+        wait(cx, window, |v| v.natural() == Some((64.0, 40.0)));
+        assert!(!window.read_with(cx, |v, _| v.failed()).unwrap());
+    }
+
+    #[gpui::test]
+    fn a_file_that_is_not_a_picture_shows_the_error(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.png");
+        std::fs::write(&path, b"not a picture").unwrap();
+        let window = opened(cx, path, None);
+        wait(cx, window, |v| v.failed());
+    }
+
+    #[gpui::test]
+    fn keys_buttons_and_the_wheel_zoom_and_a_drag_pans(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = opened(cx, picture(dir.path(), 64, 40), None);
+        window
+            .update(cx, |v, window, cx| {
+                assert!(v.key("+", window, cx));
+                assert_eq!(v.view().scale, 1.25);
+                assert!(v.key("-", window, cx));
+                assert!(v.key("=", window, cx));
+                assert!(v.key("0", window, cx));
+                assert_eq!(v.view(), View::default());
+                assert!(!v.key("a", window, cx));
+                assert!(!v.hint_faded());
+                v.wheel(-200.0, (10.0, 10.0), cx);
+                assert!(v.view().scale > 1.0);
+                assert!(v.hint_faded());
+                v.fit(cx);
+                // A drag moves the picture and is not a click.
+                v.press((100.0, 100.0));
+                v.drag((130.0, 90.0), cx);
+                v.drag((160.0, 80.0), cx);
+                assert_eq!((v.view().x, v.view().y), (60.0, -20.0));
+                v.release(1, window, cx);
+                // A move with no press does nothing.
+                v.drag((500.0, 500.0), cx);
+                assert_eq!((v.view().x, v.view().y), (60.0, -20.0));
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(Duration::from_millis(DOUBLE_CLICK_MS * 3));
+        cx.run_until_parked();
+        // The drag did not close the viewer.
+        assert!(window.read_with(cx, |_, _| ()).is_ok());
+    }
+
+    #[gpui::test]
+    fn one_click_closes_and_two_zoom(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = opened(cx, picture(dir.path(), 64, 40), None);
+        // Two clicks: the first one's close is called off.
+        window
+            .update(cx, |v, window, cx| {
+                v.press((50.0, 50.0));
+                v.release(1, window, cx);
+                v.press((50.0, 50.0));
+                v.release(2, window, cx);
+                assert_eq!(v.view().scale, DOUBLE_CLICK_SCALE);
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(Duration::from_millis(DOUBLE_CLICK_MS * 3));
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_ok());
+        // One click, left alone, closes it.
+        window
+            .update(cx, |v, window, cx| {
+                v.press((50.0, 50.0));
+                v.release(1, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_ok());
+        cx.executor()
+            .advance_clock(Duration::from_millis(DOUBLE_CLICK_MS * 3));
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_err());
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_viewer(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = opened(cx, picture(dir.path(), 64, 40), None);
+        window
+            .update(cx, |v, window, cx| assert!(v.key("escape", window, cx)))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_err());
+    }
+}

@@ -12,7 +12,7 @@ use gpui::{
 use crate::model::format::{hue_for, initials};
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
-    ThreadItem, picture_box, subtitle,
+    ThreadItem, picture_box, shown_in_viewer, subtitle,
 };
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
@@ -260,8 +260,24 @@ impl ThreadView {
                     })
                     .flatten();
                 if let Some(path) = picture {
+                    // A picture the viewer can draw opens there. Any
+                    // other goes to the system's app, as before.
+                    let view = shown_in_viewer(&path).then(|| {
+                        let (path, name, pixels) =
+                            (path.clone(), attachment.name.clone(), attachment.pixels);
+                        cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
+                            let display = window.display(cx).map(|display| display.bounds());
+                            crate::ui::viewer::open(
+                                path.clone(),
+                                name.clone(),
+                                pixels,
+                                display,
+                                cx,
+                            );
+                        })
+                    });
                     let (w, h) = picture_box(attachment.pixels, t.scaled(PICTURE_MAX));
-                    return div()
+                    let picture = div()
                         .id(id)
                         .w(px(w))
                         .h(px(h))
@@ -289,9 +305,12 @@ impl ThreadView {
                                         .child(name.clone())
                                         .into_any_element()
                                 })
-                        })
-                        .on_click(open)
-                        .into_any_element();
+                        });
+                    return match view {
+                        Some(view) => picture.on_click(view),
+                        None => picture.on_click(open),
+                    }
+                    .into_any_element();
                 }
                 let glyph = match attachment.kind {
                     MediaKind::Image => "\u{1F5BC}",

@@ -8,7 +8,7 @@
 //! `BB_DEMO_OPEN=<chat id>` opens a chat at start (`family`, `sam`, `work`).
 //! `BB_DEMO_THEME=light` or `dark` picks the theme. `BB_DEMO_SCALE=1.3` sets
 //! the text size, `BB_DEMO_SETTINGS=1` opens the settings, `BB_DEMO_MENU=0`
-//! opens the first menu, and `BB_DEMO_UPDATE=1` has a newer build to find.
+//! opens the first menu, `BB_DEMO_VIEWER=1` opens the picture viewer, and `BB_DEMO_UPDATE=1` has a newer build to find.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use bb_core::Service;
@@ -232,6 +232,9 @@ fn main() {
             open_menu: std::env::var("BB_DEMO_MENU")
                 .ok()
                 .and_then(|n| n.parse().ok()),
+            open_viewer: std::env::var("BB_DEMO_VIEWER")
+                .is_ok()
+                .then(|| picture.clone()),
         },
     );
     let _ = std::fs::remove_dir_all(&root);
