@@ -48,6 +48,7 @@ item that is not marked done.
 | rc.10 | Arrow keys open and step an edit |
 | rc.11 | A reply quote jumps to its message; the edited message is a grey bubble with a blue line |
 | rc.12 | Buttons beside a message: react, hide, delete on this device, more |
+| rc.13 | Select text in a bubble and copy it |
 
 ## Stage 3: composer
 
@@ -99,7 +100,9 @@ Slice 3b2 (rc.10 for 3b2.1 and 3b2.4): the rest of acting on a message.
   React, Hide message, Delete on this device, More (`wrapMessageRow`). A
   folded message is one line that opens again on a click. Both choices are
   saved in the settings (`hiddenMessages`, `deletedMessages`).
-- [ ] 3b2.3 Select text within a bubble.
+- [x] 3b2.3 Select text within a bubble by dragging, and copy it with
+  Ctrl+C (the component library's window selection). A line with a link in
+  it is not selectable: the link takes the click.
 - [x] 3b2.4 A click on a reply quote goes to the message it answers and
   lights it. The Electron app has no such click; Scott asked for it on
   2026-12-13. A message that is not loaded is said to be too far back;
@@ -333,6 +336,12 @@ From the rc.12 review (hover buttons, quote click):
   quote and of the folded line.
 - Unverified: how the four glyphs draw on Windows, and touch input (the
   buttons need a pointer on the row).
+
+From rc.13 (select text):
+- A line with a link in it cannot be selected.
+- The sender name, the time, a reply quote, a folded line and the notes
+  ("This message was deleted") cannot be selected.
+- The look of a selection is not in a screenshot.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

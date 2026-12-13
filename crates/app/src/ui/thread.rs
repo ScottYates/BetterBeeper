@@ -1126,6 +1126,7 @@ impl ThreadView {
             }))
             .child({
                 let frame = div()
+                    .debug_selector(|| format!("bubble-{}", row.id))
                     .min_w_0()
                     .max_w_full()
                     .rounded(px(19.))
@@ -2851,5 +2852,76 @@ mod tests {
         vcx.simulate_click(button.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
         assert_eq!(deleted(&mut vcx), ["mine"]);
+    }
+
+    #[gpui::test]
+    fn text_in_a_bubble_is_selected_by_dragging_over_it(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                json!({"id": "words", "chatID": "c2", "senderID": "ana", "senderName": "Ana",
+                "text": "alpha beta gamma", "sortKey": "9",
+                "timestamp": chrono::Utc::now().to_rfc3339()}),
+            ],
+        );
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
+        });
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:words")
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let bubble = vcx
+            .debug_bounds("bubble-words")
+            .expect("the bubble is drawn");
+        let y = bubble.origin.y + px(20.);
+        let from = gpui::point(bubble.origin.x + px(14.), y);
+        let to = gpui::point(bubble.origin.x + px(110.), y);
+        let none = gpui::Modifiers::default();
+        vcx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), none);
+        vcx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        assert!(selected.contains("beta"), "selected: {selected:?}");
+        // Ctrl+C copies it, also with the keyboard in the message box.
+        let view = vcx.update(|window, cx| {
+            window
+                .root::<gpui_component::Root>()
+                .flatten()
+                .map(|root| {
+                    root.read(cx)
+                        .view()
+                        .clone()
+                        .downcast::<ThreadView>()
+                        .unwrap()
+                })
+                .unwrap()
+        });
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        vcx.run_until_parked();
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(selected.trim()));
     }
 }

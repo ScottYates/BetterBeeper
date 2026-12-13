@@ -20,6 +20,8 @@ better-beeper-core = { path = "../core" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "1bc793c775fe7be41c5c796076630fc7ee3aae85" }
+# The same repository and revision: text that can be selected lives here.
+gpui-base = { git = "https://github.com/longbridge/gpui-kit", rev = "1bc793c775fe7be41c5c796076630fc7ee3aae85" }
 chrono = "0.4"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

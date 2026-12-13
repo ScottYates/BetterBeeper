@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
     SharedString, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
 };
+use gpui_base::SelectableText;
 
 use crate::model::theme::Tokens;
 use crate::ui::theme::color;
@@ -209,10 +210,16 @@ pub fn element(
                 highlights.push((range, style));
             }
         }
-        let styled = StyledText::new(content).with_highlights(highlights);
         let words: AnyElement = if link_ranges.is_empty() {
-            styled.into_any_element()
+            // Text that can be selected with the pointer and copied. A line
+            // with a link in it is not: its link takes the click.
+            SelectableText::new(SharedString::from(format!("{id}-{ix}")), content)
+                .highlights(highlights)
+                // The link colour is the one that stands out on this bubble.
+                .selection_color(link.opacity(0.35))
+                .into_any_element()
         } else {
+            let styled = StyledText::new(content).with_highlights(highlights);
             let open = open.clone();
             InteractiveText::new(SharedString::from(format!("{id}-{ix}")), styled)
                 .on_click(link_ranges, move |which, _, cx| {
