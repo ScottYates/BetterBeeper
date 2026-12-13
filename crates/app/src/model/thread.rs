@@ -197,6 +197,8 @@ pub enum MetaBit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplyQuote {
+    /// The message that is answered. A click on the quote goes to it.
+    pub message_id: String,
     pub text: String,
     pub title: String,
 }
@@ -371,6 +373,7 @@ fn reply_of(message: &Message, by_id: &HashMap<&str, &Message>) -> Option<ReplyQ
         .filter(|name| !name.is_empty());
     let clipped = clip_text(&text, 90);
     Some(ReplyQuote {
+        message_id: linked.to_owned(),
         text: match who {
             Some(who) => format!("{who}: {clipped}"),
             None => clipped,
@@ -924,6 +927,8 @@ mod tests {
         assert_eq!(reply(1), None);
         assert_eq!(reply(2).unwrap().text, "Ana: Tom & Jerry at 5?");
         assert_eq!(reply(3).unwrap().text, "Original message");
+        assert_eq!(reply(2).unwrap().message_id, "1");
+        assert_eq!(reply(3).unwrap().message_id, "not-loaded");
         assert_eq!(reply(5).unwrap().text, "LOCATION");
     }
 

@@ -12,7 +12,9 @@ use gpui::{
 
 use std::collections::HashMap;
 
-use gpui_component::input::{InputEvent, Paste, Position, Textarea, TextareaState};
+use gpui_component::input::{
+    InputEvent, MoveDown, MoveUp, Paste, Position, Textarea, TextareaState,
+};
 use gpui_component::tooltip::Tooltip;
 
 use crate::model::chat_actions::{
@@ -25,7 +27,7 @@ use crate::model::composer::{
 use crate::model::format::{hue_for, initials};
 use crate::model::message_menu::{
     Action, CANCEL_EDIT_TIP, CANCEL_REPLY_TIP, DELETE_CONFIRM, DELETE_TEXT, DELETE_TITLE, EMOJI,
-    EditStep, SAVE_LABEL, menu_items, plain_text,
+    EditStep, Mark, SAVE_LABEL, mark as mark_of, menu_items, plain_text,
 };
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
@@ -448,6 +450,25 @@ impl ThreadView {
         .detach();
     }
 
+    /// An Up or Down arrow in the message box. True when the key was
+    /// used to open or change an edit.
+    pub fn arrow_key(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Not from behind a dialog, a menu or a question.
+        if self.session.read(cx).covered() || self.popup.is_some() || self.asking_delete.is_some() {
+            return false;
+        }
+        let typed = self.composer_text(cx);
+        let Some(text) = self
+            .store
+            .update(cx, |store, cx| store.arrow_edit(up, &typed, cx))
+        else {
+            return false;
+        };
+        self.set_composer_text(&text, window, cx);
+        self.focus_box(window, cx);
+        true
+    }
+
     /// Whether the message box has the keyboard.
     pub fn composer_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         use gpui::Focusable as _;
@@ -623,6 +644,14 @@ impl ThreadView {
                     item_ix: top.item_ix + added,
                     offset_in_item: top.offset_in_item,
                 });
+            }
+        }
+        // A message the store asks to be shown: an arrow pointed at it, or
+        // a quote of it was clicked.
+        if let Some(id) = self.store.update(cx, |store, _| store.take_jump()) {
+            let key = format!("msg:{id}");
+            if let Some(ix) = fresh.iter().position(|(item, _)| *item == key) {
+                self.list.scroll_to_reveal_item(ix);
             }
         }
         self.listed = fresh;
@@ -975,7 +1004,14 @@ impl ThreadView {
                     .child(author)
             }))
             .children(row.reply.clone().map(|reply| {
+                let target = reply.message_id.clone();
                 div()
+                    .id(gpui::SharedString::from(format!("quote-{}", row.id)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store
+                            .update(cx, |store, cx| store.jump_to(&target, cx));
+                    }))
                     .border_l_2()
                     .border_color(color(t.accent))
                     .pl(px(9.))
@@ -989,7 +1025,28 @@ impl ThreadView {
                     .text_color(color(t.text_dim))
                     .child(reply.text)
             }))
-            .child(bubble)
+            .child({
+                let store = self.store.read(cx);
+                let mark = mark_of(
+                    &row.id,
+                    store.editing().map(|e| e.message_id.as_str()),
+                    store.not_editable(),
+                );
+                let lit = store.lit() == Some(row.id.as_str());
+                let frame = div()
+                    .min_w_0()
+                    .max_w_full()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(lit, |frame| frame.bg(color(t.accent_soft)));
+                match mark {
+                    Mark::None => frame,
+                    Mark::Editing => frame.border_color(color(t.accent)),
+                    Mark::NotEditable => frame.border_dashed().border_color(color(t.text_faint)),
+                }
+                .child(bubble)
+            })
             .children(meta);
         column = if out {
             column.items_end()
@@ -1474,6 +1531,18 @@ impl Render for ThreadView {
             .relative()
             // A picture or files on the clipboard are attached. Text is
             // left for the box to paste.
+            // Up and Down in an empty or untouched box open and step an
+            // edit. Otherwise they are the caret's.
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.arrow_key(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.arrow_key(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &Paste, _, cx| {
                 if this.paste(cx) {
                     cx.stop_propagation();
@@ -2404,5 +2473,69 @@ mod tests {
             .update(cx, |view, window, cx| assert!(!view.escape(window, cx)))
             .unwrap();
         assert!(thread.read_with(cx, |t, _| t.reply_to().is_some()));
+    }
+
+    #[gpui::test]
+    fn up_in_an_empty_box_opens_the_last_message_for_editing(cx: &mut TestAppContext) {
+        let (_f, session, thread, window) = view_with_own(cx);
+        let editing = |cx: &mut TestAppContext| {
+            thread.read_with(cx, |t, _| t.editing().map(|e| e.message_id.clone()))
+        };
+        // Text in the box: the arrow is left to the caret.
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("hi", window, cx);
+                assert!(!view.arrow_key(true, window, cx));
+                view.set_composer_text("", window, cx);
+            })
+            .unwrap();
+        assert_eq!(editing(cx), None);
+        // A menu is open: the arrow is not ours.
+        session.update(cx, |s, cx| s.set_menu_open(true, cx));
+        window
+            .update(cx, |view, window, cx| {
+                assert!(!view.arrow_key(true, window, cx))
+            })
+            .unwrap();
+        assert_eq!(editing(cx), None);
+        session.update(cx, |s, cx| s.set_menu_open(false, cx));
+        // An empty box: the message goes into it.
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.arrow_key(true, window, cx));
+                assert_eq!(view.composer_text(cx), "Tom & I are late");
+                // Nothing older: the key is left alone and the edit stays.
+                assert!(!view.arrow_key(true, window, cx));
+                assert_eq!(view.composer_text(cx), "Tom & I are late");
+            })
+            .unwrap();
+        assert_eq!(editing(cx).as_deref(), Some("mine"));
+    }
+
+    #[gpui::test]
+    fn the_up_key_itself_reaches_the_edit(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| view.focus_box(window, cx))
+            .unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("up");
+        vcx.run_until_parked();
+        assert_eq!(
+            thread
+                .read_with(&vcx, |t, _| t.editing().map(|e| e.message_id.clone()))
+                .as_deref(),
+            Some("mine")
+        );
+        // Typed text makes the arrow the caret's again: the edit stays.
+        vcx.simulate_input("x");
+        vcx.simulate_keystrokes("up");
+        vcx.run_until_parked();
+        let text = window
+            .update(&mut vcx, |view, _, cx| view.composer_text(cx))
+            .unwrap();
+        assert!(text.contains('x'), "{text}");
     }
 }

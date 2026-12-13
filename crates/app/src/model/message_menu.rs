@@ -4,7 +4,7 @@
 //! `updateReplyPreview` in the Electron app's `thread.js`, and
 //! `composer-edit.js`.
 
-use bb_core::composer_edit_rules::is_editable_message;
+use bb_core::composer_edit_rules::{ChatRefusal, Refusal, is_editable_message};
 use bb_core::entities::{clip_text, decode_entities};
 use bb_core::model::{Chat, Message};
 use bb_core::share::can_share;
@@ -134,6 +134,102 @@ pub fn edit_step(original: &str, typed: &str) -> EditStep {
     } else {
         EditStep::Save(text.to_owned())
     }
+}
+
+/// Said when an arrow would start an edit while a file waits to be sent.
+pub const ATTACHMENT_BEFORE_EDIT: &str = "Send or remove the attachment before editing";
+/// Said when a quote points at a message that is not loaded.
+pub const TOO_FAR_BACK: &str = "That message is further back than this chat has loaded.";
+
+/// How long ago, in the short form of the Electron app's `relative`.
+pub fn relative(then_ms: i64, now_ms: i64) -> String {
+    let seconds = ((now_ms - then_ms) as f64 / 1000.0).round() as i64;
+    if seconds < 60 {
+        "just now".to_owned()
+    } else if seconds < 3600 {
+        format!("{}m ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}h ago", seconds / 3600)
+    } else {
+        format!("{}d ago", seconds / 86_400)
+    }
+}
+
+/// Why an arrow key found nothing to edit, in the words of
+/// `refusalMessage`. `window` is the chat's edit window ("24 hours"), or
+/// empty when it has none.
+pub fn refusal_text(window: &str, refusal: &ChatRefusal, now_ms: i64) -> String {
+    match refusal.code {
+        Refusal::ChatCannotEdit => "This chat does not support editing messages".to_owned(),
+        Refusal::ChatReadOnly => "This chat is read-only, so there is nothing to edit".to_owned(),
+        Refusal::NoOwnMessages => "You have not sent any messages in this chat yet".to_owned(),
+        Refusal::TooOld => {
+            let window = if window.is_empty() {
+                String::new()
+            } else {
+                format!(" for {window} after you send them")
+            };
+            let last = match refusal.newest_own_at.filter(|at| *at != 0) {
+                Some(at) => format!(" Your last one here was sent {}.", relative(at, now_ms)),
+                None => String::new(),
+            };
+            format!("Messages can only be edited{window}.{last}")
+        }
+        Refusal::HasAttachment => "A message with an attachment cannot be edited".to_owned(),
+        Refusal::NotConfirmed => "That message has not been sent yet".to_owned(),
+        _ => "There is nothing here to edit".to_owned(),
+    }
+}
+
+/// The mark on a bubble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    /// Open in the message box: a solid line.
+    Editing,
+    /// Pointed at because it cannot be edited: a dashed line.
+    NotEditable,
+}
+
+pub fn mark(id: &str, editing: Option<&str>, not_editable: Option<&str>) -> Mark {
+    if editing == Some(id) {
+        Mark::Editing
+    } else if not_editable == Some(id) {
+        Mark::NotEditable
+    } else {
+        Mark::None
+    }
+}
+
+/// What an Up or Down arrow in the message box does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    /// The key is the caret's.
+    Leave,
+    /// Open an edit on the newest message that can be edited.
+    Start,
+    /// Go to the message this many places later in the list.
+    Step(i32),
+}
+
+/// `original` is the text the edit was loaded with, when one is open.
+/// Text that was typed or changed keeps the arrows for the caret.
+pub fn arrow(original: Option<&str>, typed: &str, up: bool) -> Arrow {
+    match original {
+        None if typed.trim().is_empty() => Arrow::Start,
+        None => Arrow::Leave,
+        Some(original) if typed == original => Arrow::Step(if up { -1 } else { 1 }),
+        Some(_) => Arrow::Leave,
+    }
+}
+
+/// The place a step lands on in a list of `len`, from `current` or from
+/// the newest when the current message is not in the list. A step off
+/// either end goes nowhere.
+pub fn step_index(len: usize, current: Option<usize>, delta: i32) -> Option<usize> {
+    let from = current.unwrap_or(len.checked_sub(1)?) as i64;
+    let next = from + i64::from(delta);
+    (0..len as i64).contains(&next).then_some(next as usize)
 }
 
 fn key_of(reaction: &Value) -> Option<&str> {
@@ -384,5 +480,88 @@ mod tests {
         ));
         assert!(!has(json!({"id": "m", "text": "  "})));
         assert!(!has(json!({"id": "m", "text": "hi", "isDeleted": true})));
+    }
+
+    #[test]
+    fn how_long_ago() {
+        let now = 1_000_000_000;
+        assert_eq!(relative(now - 59_400, now), "just now");
+        assert_eq!(relative(now - 60_000, now), "1m ago");
+        assert_eq!(relative(now - 3_599_000, now), "59m ago");
+        assert_eq!(relative(now - 3_600_000, now), "1h ago");
+        assert_eq!(relative(now - 4 * 86_400_000, now), "4d ago");
+    }
+
+    #[test]
+    fn why_nothing_can_be_edited() {
+        let now = 1_000_000_000;
+        let refusal = |code, newest_own_at| ChatRefusal {
+            code,
+            message: None,
+            max_age_seconds: None,
+            newest_own_at,
+        };
+        assert_eq!(
+            refusal_text(
+                "24 hours",
+                &refusal(Refusal::TooOld, Some(now - 4 * 86_400_000)),
+                now
+            ),
+            "Messages can only be edited for 24 hours after you send them. \
+             Your last one here was sent 4d ago."
+        );
+        assert_eq!(
+            refusal_text("", &refusal(Refusal::TooOld, None), now),
+            "Messages can only be edited."
+        );
+        for (code, text) in [
+            (
+                Refusal::ChatCannotEdit,
+                "This chat does not support editing messages",
+            ),
+            (
+                Refusal::ChatReadOnly,
+                "This chat is read-only, so there is nothing to edit",
+            ),
+            (
+                Refusal::NoOwnMessages,
+                "You have not sent any messages in this chat yet",
+            ),
+            (
+                Refusal::HasAttachment,
+                "A message with an attachment cannot be edited",
+            ),
+            (Refusal::NotConfirmed, "That message has not been sent yet"),
+            (Refusal::Deleted, "There is nothing here to edit"),
+        ] {
+            assert_eq!(refusal_text("24 hours", &refusal(code, None), now), text);
+        }
+    }
+
+    #[test]
+    fn arrows_edit_only_from_an_empty_or_untouched_box() {
+        assert_eq!(arrow(None, "  \n", true), Arrow::Start);
+        assert_eq!(arrow(None, "", false), Arrow::Start);
+        assert_eq!(arrow(None, "hi", true), Arrow::Leave);
+        assert_eq!(arrow(Some("old"), "old", true), Arrow::Step(-1));
+        assert_eq!(arrow(Some("old"), "old", false), Arrow::Step(1));
+        assert_eq!(arrow(Some("old"), "old ", true), Arrow::Leave);
+    }
+
+    #[test]
+    fn a_step_stops_at_both_ends() {
+        assert_eq!(step_index(3, Some(1), -1), Some(0));
+        assert_eq!(step_index(3, Some(0), -1), None);
+        assert_eq!(step_index(3, Some(2), 1), None);
+        assert_eq!(step_index(3, None, -1), Some(1));
+        assert_eq!(step_index(0, None, -1), None);
+    }
+
+    #[test]
+    fn a_bubble_is_marked_as_edited_or_as_not_editable() {
+        assert_eq!(mark("a", Some("a"), None), Mark::Editing);
+        assert_eq!(mark("a", None, Some("a")), Mark::NotEditable);
+        assert_eq!(mark("a", Some("a"), Some("a")), Mark::Editing);
+        assert_eq!(mark("a", Some("b"), Some("c")), Mark::None);
     }
 }

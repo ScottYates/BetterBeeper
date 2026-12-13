@@ -30,6 +30,9 @@ pub struct Launch {
     pub attach: bool,
     /// A message to open the share dialog on, with two chats ticked.
     pub share: Option<String>,
+    /// Press Up in the empty message box, which opens the last own
+    /// message for editing.
+    pub edit: bool,
 }
 
 pub fn run() {
@@ -54,6 +57,7 @@ pub fn run_with(
         message_menu,
         attach,
         share,
+        edit,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -149,6 +153,31 @@ pub fn run_with(
                                     10,
                                     cx,
                                 );
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                if edit {
+                    let view = shell.read(cx).thread_view().clone();
+                    let handle = window.window_handle();
+                    let mut done = false;
+                    cx.observe(&thread_for_menu, move |thread, cx| {
+                        let thread_now = thread.read(cx);
+                        if !done
+                            && thread_now.status() == store::thread::ThreadStatus::Ready
+                            && !thread_now.items().is_empty()
+                        {
+                            done = true;
+                            let view = view.clone();
+                            cx.defer(move |cx| {
+                                handle
+                                    .update(cx, |_, window, cx| {
+                                        view.update(cx, |view, cx| {
+                                            view.arrow_key(true, window, cx);
+                                        });
+                                    })
+                                    .ok();
                             });
                         }
                     })

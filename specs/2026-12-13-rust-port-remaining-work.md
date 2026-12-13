@@ -45,6 +45,7 @@ item that is not marked done.
 | rc.7 | Attach files: button, paste, drop |
 | rc.8 | Mute, pin, archive, mark unread; toasts |
 | rc.9 | Share a message with other chats |
+| rc.10 | Arrow keys open and step an edit; a reply quote jumps to its message |
 
 ## Stage 3: composer
 
@@ -88,15 +89,16 @@ Slice 3b (rc.6): acting on a message.
 - [x] 3b.5 Delete for everyone: asks first, then `messages_delete`.
 - [x] 3b.6 Copy text and copy message ID.
 
-Slice 3b2 (after 3c): the rest of acting on a message.
-- [ ] 3b2.1 Up and Down arrows in an empty box step through own messages to
+Slice 3b2 (rc.10 for 3b2.1 and 3b2.4): the rest of acting on a message.
+- [x] 3b2.1 Up and Down arrows in an empty box step through own messages to
   edit (`handleArrow`, `stepEdit`, `explainNoEdit` and its wording in
   `composer-edit.js`); the "editing" and "not editable" marks on the bubble.
 - [ ] 3b2.2 Hover actions on a message row: the local delete (hide here
   only, the list in settings) and fold (`thread.js`, "Fold a message away").
 - [ ] 3b2.3 Select text within a bubble.
-- [ ] 3b2.4 The reply quote in a bubble jumps to the message it answers, if
-  the Electron app does that.
+- [x] 3b2.4 The reply quote in a bubble jumps to the message it answers,
+  when that message is loaded. A message that is not loaded is said to be
+  too far back; fetching it comes with stage 4.4.
 
 Slice 3c (rc.7): attachments.
 - [x] 3c.1 Attach button and file picker, chips for the files that wait,

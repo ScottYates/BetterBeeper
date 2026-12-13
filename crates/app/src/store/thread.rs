@@ -5,7 +5,9 @@
 use std::collections::HashSet;
 
 use bb_core::client::SendMessage;
-use bb_core::composer_edit_rules::is_editable_message;
+use bb_core::composer_edit_rules::{
+    chat_allows_edit, chat_edit_refusal, edit_window_label, editable_messages, is_editable_message,
+};
 use bb_core::entities::encode_entities;
 use bb_core::history::sync::{Job, JobState};
 use bb_core::model::{Chat, Message};
@@ -16,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::session::Session;
 use crate::model::composer::{self, PendingAttachment};
-use crate::model::message_menu::{self, EditStep};
+use crate::model::message_menu::{self, Arrow, EditStep};
 use crate::model::thread::{ThreadItem, items, renderable};
 
 /// How many older messages one scroll to the top asks for.
@@ -32,6 +34,9 @@ pub enum ThreadStatus {
     /// The messages could not be read and there is nothing to show.
     Failed,
 }
+
+/// How long a message that was jumped to stays lit.
+pub const LIT_MS: u64 = 1200;
 
 pub struct ThreadStore {
     session: Entity<Session>,
@@ -63,6 +68,13 @@ pub struct ThreadStore {
     restored: Option<(String, String)>,
     /// Counts sends, so two in the same millisecond get different ids.
     sends: u64,
+    /// The message an arrow could not edit.
+    not_editable: Option<String>,
+    /// A message the view is asked to scroll to.
+    jump: Option<String>,
+    lit: Option<String>,
+    /// Counts jumps, so an earlier one does not put out a later light.
+    jumps: u64,
 }
 
 /// Something to tell the user about the thread: a send that failed, a
@@ -132,6 +144,10 @@ impl ThreadStore {
             notice: None,
             restored: None,
             sends: 0,
+            not_editable: None,
+            jump: None,
+            lit: None,
+            jumps: 0,
         }
     }
 
@@ -252,6 +268,7 @@ impl ThreadStore {
         }
         let original = message_menu::plain_text(&message);
         self.reply = None;
+        self.not_editable = None;
         self.sends += 1;
         self.editing = Some(Editing {
             message_id: message.id.clone(),
@@ -262,6 +279,116 @@ impl ThreadStore {
         });
         cx.notify();
         Some(original)
+    }
+
+    /// An Up or Down arrow in the message box, which holds `typed`. Gives
+    /// the text of the message the box now edits, or nothing when the key
+    /// is left to the caret.
+    pub fn arrow_edit(&mut self, up: bool, typed: &str, cx: &mut Context<Self>) -> Option<String> {
+        let original = self.editing.as_ref().map(|e| e.original.as_str());
+        let step = match message_menu::arrow(original, typed, up) {
+            Arrow::Leave => return None,
+            Arrow::Start => None,
+            Arrow::Step(delta) => Some(delta),
+        };
+        let chat = self.chat(cx)?;
+        let now = Utc::now().timestamp_millis();
+        let messages = self.session.read(cx).state().messages(&chat.id).to_vec();
+        let ids: Vec<String> = editable_messages(&chat, &messages, now)
+            .into_iter()
+            .map(|message| message.id.clone())
+            .collect();
+        let target = match step {
+            Some(delta) => {
+                let current = self
+                    .editing
+                    .as_ref()
+                    .and_then(|e| ids.iter().position(|id| *id == e.message_id));
+                message_menu::step_index(ids.len(), current, delta)?
+            }
+            None => {
+                // A file that waits has been uploaded already. It is not
+                // dropped for an edit.
+                if chat_allows_edit(&chat) && !self.attachments.is_empty() {
+                    self.toast(message_menu::ATTACHMENT_BEFORE_EDIT, true, cx);
+                    return None;
+                }
+                let Some(newest) = ids.len().checked_sub(1) else {
+                    self.explain_no_edit(&chat, &messages, now, cx);
+                    return None;
+                };
+                newest
+            }
+        };
+        self.start_edit(&ids[target], cx)
+    }
+
+    /// Says why nothing can be edited, and points at the message the
+    /// reason is about.
+    fn explain_no_edit(
+        &mut self,
+        chat: &Chat,
+        messages: &[Message],
+        now: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(refusal) = chat_edit_refusal(chat, messages, now) else {
+            return;
+        };
+        if let Some(message) = &refusal.message {
+            self.not_editable = Some(message.id.clone());
+            self.jump = Some(message.id.clone());
+        }
+        let text = message_menu::refusal_text(&edit_window_label(chat), &refusal, now);
+        self.toast(text, false, cx);
+        cx.notify();
+    }
+
+    fn toast(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.session
+            .update(cx, |session, cx| session.say(text, error, cx));
+    }
+
+    /// The message an arrow pointed at because it cannot be edited.
+    pub fn not_editable(&self) -> Option<&str> {
+        self.not_editable.as_deref()
+    }
+
+    /// Asks the view to show a message of this chat, as a click on a reply
+    /// quote does. The message is lit for a moment.
+    pub fn jump_to(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if self.message(message_id, cx).is_none() {
+            self.toast(message_menu::TOO_FAR_BACK, false, cx);
+            return;
+        }
+        self.jump = Some(message_id.to_owned());
+        self.lit = Some(message_id.to_owned());
+        self.jumps += 1;
+        let mine = self.jumps;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(LIT_MS))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.jumps == mine && this.lit.take().is_some() {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The message the view was asked to show, once.
+    pub fn take_jump(&mut self) -> Option<String> {
+        self.jump.take()
+    }
+
+    /// The message that was just jumped to, while it is lit.
+    pub fn lit(&self) -> Option<&str> {
+        self.lit.as_deref()
     }
 
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
@@ -910,6 +1037,9 @@ impl ThreadStore {
             self.notice = None;
             self.reply = None;
             self.editing = None;
+            self.not_editable = None;
+            self.jump = None;
+            self.lit = None;
             self.attachments.clear();
             self.uploads += 1;
             self.uploading = 0;
@@ -1826,7 +1956,9 @@ pub(crate) mod tests {
         );
     }
 
-    use crate::model::message_menu::{DELETED_NOTE, EDITED_NOTE, EMPTY_EDIT_TEXT};
+    use crate::model::message_menu::{
+        ATTACHMENT_BEFORE_EDIT, DELETED_NOTE, EDITED_NOTE, EMPTY_EDIT_TEXT, TOO_FAR_BACK,
+    };
 
     /// The group chat open, with one message of ours in it, sent a minute ago.
     fn opened_with_own(cx: &mut TestAppContext) -> (Fixture, Entity<Session>, Entity<ThreadStore>) {
@@ -2488,5 +2620,166 @@ pub(crate) mod tests {
             thread.read_with(cx, |t, _| t.notice().map(|n| n.error)),
             Some(true)
         );
+    }
+
+    fn toast_of(session: &Entity<Session>, cx: &mut TestAppContext) -> Option<String> {
+        session.read_with(cx, |s, _| s.toast().map(|t| t.text.clone()))
+    }
+
+    fn opened_with_two_own(
+        cx: &mut TestAppContext,
+    ) -> (Fixture, Entity<Session>, Entity<ThreadStore>) {
+        let (f, session, thread) = opened_app(cx);
+        let at = |seconds| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                json!({"id": "older", "chatID": "c2", "isSender": true, "senderID": "me",
+                "text": "first", "sortKey": "8", "timestamp": at(120)}),
+                json!({"id": "mine", "chatID": "c2", "isSender": true, "senderID": "me",
+                "text": "Tom &amp; I are late", "sortKey": "9", "timestamp": at(60)}),
+            ],
+        );
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:older")
+        });
+        (f, session, thread)
+    }
+
+    #[gpui::test]
+    fn arrows_step_through_the_messages_that_can_be_edited(cx: &mut TestAppContext) {
+        let (_f, _session, thread) = opened_with_two_own(cx);
+        let editing = |thread: &Entity<ThreadStore>, cx: &mut TestAppContext| {
+            thread.read_with(cx, |t, _| t.editing().map(|e| e.message_id.clone()))
+        };
+        // Something is being written: the arrow is the caret's.
+        assert_eq!(
+            thread.update(cx, |t, cx| t.arrow_edit(true, "hi", cx)),
+            None
+        );
+        assert_eq!(editing(&thread, cx), None);
+        // An empty box: the newest message opens.
+        let newest = thread.update(cx, |t, cx| t.arrow_edit(true, " ", cx));
+        assert_eq!(newest.as_deref(), Some("Tom & I are late"));
+        assert_eq!(editing(&thread, cx).as_deref(), Some("mine"));
+        // Changed text keeps the arrows.
+        assert_eq!(
+            thread.update(cx, |t, cx| t.arrow_edit(true, "Tom & I are here", cx)),
+            None
+        );
+        assert_eq!(editing(&thread, cx).as_deref(), Some("mine"));
+        // Untouched: up goes to the older one and stops there.
+        let older = thread.update(cx, |t, cx| t.arrow_edit(true, "Tom & I are late", cx));
+        assert_eq!(older.as_deref(), Some("first"));
+        assert_eq!(editing(&thread, cx).as_deref(), Some("older"));
+        assert_eq!(
+            thread.update(cx, |t, cx| t.arrow_edit(true, "first", cx)),
+            None
+        );
+        assert_eq!(editing(&thread, cx).as_deref(), Some("older"));
+        // Down comes back and stops at the newest.
+        let back = thread.update(cx, |t, cx| t.arrow_edit(false, "first", cx));
+        assert_eq!(back.as_deref(), Some("Tom & I are late"));
+        assert_eq!(
+            thread.update(cx, |t, cx| t.arrow_edit(false, "Tom & I are late", cx)),
+            None
+        );
+        assert_eq!(editing(&thread, cx).as_deref(), Some("mine"));
+    }
+
+    #[gpui::test]
+    fn an_arrow_that_finds_nothing_says_why_and_points_at_the_message(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        // Nothing of ours in the chat.
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        assert_eq!(thread.update(cx, |t, cx| t.arrow_edit(true, "", cx)), None);
+        assert_eq!(
+            toast_of(&session, cx).as_deref(),
+            Some("You have not sent any messages in this chat yet")
+        );
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.not_editable().map(str::to_owned)),
+            None
+        );
+        // Ours, but a file: it is pointed at.
+        f.fake.seed_messages(
+            "c1",
+            vec![
+                json!({"id": "file", "chatID": "c1", "isSender": true, "senderID": "me",
+                "text": "", "sortKey": "9",
+                "attachments": [{"type": "img", "fileName": "a.png"}],
+                "timestamp": chrono::Utc::now().to_rfc3339()}),
+            ],
+        );
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:file")
+        });
+        assert_eq!(thread.update(cx, |t, cx| t.arrow_edit(true, "", cx)), None);
+        assert_eq!(
+            toast_of(&session, cx).as_deref(),
+            Some("A message with an attachment cannot be edited")
+        );
+        assert_eq!(
+            thread
+                .read_with(cx, |t, _| t.not_editable().map(str::to_owned))
+                .as_deref(),
+            Some("file")
+        );
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_jump()).as_deref(),
+            Some("file")
+        );
+        // The mark goes with the chat.
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.not_editable().map(str::to_owned)),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn an_arrow_does_not_start_an_edit_over_a_file_that_waits(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_two_own(cx);
+        thread.update(cx, |t, cx| {
+            t.attach_bytes(vec![1, 2], "pasted-image.png", "image/png", 10, cx);
+        });
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        assert_eq!(thread.update(cx, |t, cx| t.arrow_edit(true, "", cx)), None);
+        assert_eq!(thread.read_with(cx, |t, _| t.editing().cloned()), None);
+        assert_eq!(
+            toast_of(&session, cx).as_deref(),
+            Some(ATTACHMENT_BEFORE_EDIT)
+        );
+    }
+
+    #[gpui::test]
+    fn a_jump_shows_a_loaded_message_and_lights_it_for_a_moment(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_two_own(cx);
+        thread.update(cx, |t, cx| t.jump_to("older", cx));
+        assert_eq!(
+            thread
+                .read_with(cx, |t, _| t.lit().map(str::to_owned))
+                .as_deref(),
+            Some("older")
+        );
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_jump()).as_deref(),
+            Some("older")
+        );
+        assert_eq!(thread.update(cx, |t, _| t.take_jump()), None);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(LIT_MS + 50));
+        cx.run_until_parked();
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.lit().map(str::to_owned)),
+            None
+        );
+        // A message that is not loaded: said, and nothing moves.
+        thread.update(cx, |t, cx| t.jump_to("gone", cx));
+        assert_eq!(toast_of(&session, cx).as_deref(), Some(TOO_FAR_BACK));
+        assert_eq!(thread.update(cx, |t, _| t.take_jump()), None);
     }
 }
