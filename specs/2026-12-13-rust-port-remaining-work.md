@@ -52,18 +52,23 @@ drafts), `composer-edit.js`, `composer-edit-rules.js`, `share.js`,
 Slice 3a (rc.5): message box and sending.
 - [x] 3a.1 `model/composer.rs`: when Enter sends, what is sent, failure
   wording, the bubble shown before Beeper answers.
-- [ ] 3a.2 `ThreadStore::send_text`: bubble first, then `messages_send`;
+- [x] 3a.2 `ThreadStore::send_text`: bubble first, then `messages_send`;
   rekey on the answer; on error mark the bubble failed, say what is known,
   and hand the text back only when the send surely failed. Read-only chats
   refuse with the Electron wording.
-- [ ] 3a.3 Message box under the thread: multi-line, grows to 8 rows,
+- [x] 3a.3 Message box under the thread: multi-line, grows to 8 rows,
   "Write a message..." placeholder, Send button, Enter by the
   `sendOnEnter` setting, Ctrl+Enter always, focus on opening a chat.
-- [ ] 3a.4 A notice line for send problems (the Electron app's toasts).
-- [ ] 3a.5 Drafts: the text typed in a chat is kept per chat while the app
+- [x] 3a.4 A notice line for send problems (the Electron app's toasts).
+- [x] 3a.5 Drafts: the text typed in a chat is kept per chat while the app
   runs, as in the Electron app (check `thread.js` for whether it is saved to
   Beeper's draft).
-- [ ] 3a.6 Demo shot with text in the box and a pending bubble.
+- [x] 3a.6 The demo shots show the box. A pending bubble is not in the demo
+  data.
+
+Notes on 3a: the Electron app has one box for all chats; here each chat keeps
+its own unsent text while the app runs. Escape in the box closes the chat, as
+Escape did before the box existed.
 
 Slice 3b (rc.6): acting on a message.
 - [ ] 3b.1 Message context menu (right click) with the Electron entries and

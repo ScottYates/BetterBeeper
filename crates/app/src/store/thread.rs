@@ -2,6 +2,7 @@
 //! `thread.js` (`openChat`, `refreshActiveChat`, `loadOlder`,
 //! `onHistoryProgress`, `applyMessageEvent`, `closeThread`).
 
+use bb_core::client::SendMessage;
 use bb_core::history::sync::{Job, JobState};
 use bb_core::model::Chat;
 use bb_core::service::Opened;
@@ -10,6 +11,7 @@ use gpui::{Context, Entity};
 use serde_json::{Value, json};
 
 use super::session::Session;
+use crate::model::composer;
 use crate::model::thread::{ThreadItem, items, renderable};
 
 /// How many older messages one scroll to the top asks for.
@@ -41,6 +43,18 @@ pub struct ThreadStore {
     rebuilds: u64,
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
+    notice: Option<Notice>,
+    restored: Option<String>,
+    /// Counts sends, so two in the same millisecond get different ids.
+    sends: u64,
+}
+
+/// Something to tell the user about the thread: a send that failed, a
+/// chat that cannot be written to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
 }
 
 fn values_of(opened: &Opened) -> Vec<Value> {
@@ -66,6 +80,9 @@ impl ThreadStore {
             opening: 0,
             rebuilds: 0,
             settled: false,
+            notice: None,
+            restored: None,
+            sends: 0,
         }
     }
 
@@ -112,6 +129,106 @@ impl ThreadStore {
 
     /// Opens a chat: what is already known is shown at once, then the
     /// stored history is read and a catch-up with Beeper is queued.
+    pub fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
+    }
+
+    pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notice.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            error,
+        });
+        cx.notify();
+    }
+
+    /// The text of a send that surely failed, handed back once so the
+    /// message box can offer it again.
+    pub fn take_restored(&mut self) -> Option<String> {
+        self.restored.take()
+    }
+
+    /// Sends text to the open chat. True when the text was taken, so the
+    /// message box can be emptied.
+    pub fn send_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(text) = composer::sendable(text) else {
+            return false;
+        };
+        let Some(chat) = self.chat(cx) else {
+            return false;
+        };
+        if chat.is_read_only {
+            self.say(composer::READ_ONLY_TEXT, true, cx);
+            return false;
+        }
+        self.notice = None;
+        self.sends += 1;
+        let now = Utc::now().timestamp_millis();
+        let txn = composer::txn_id(now, self.sends);
+        let chat_id = chat.id.clone();
+        // The bubble goes in before the round trip: Beeper can deliver the
+        // real message while the answer is still on its way.
+        self.session.update(cx, |session, cx| {
+            let me = session
+                .state()
+                .self_user_id_for(chat.account_id.as_deref().unwrap_or_default())
+                .map(str::to_owned);
+            let bubble = composer::pending_message(&chat, me.as_deref(), &text, None, &txn, now);
+            session.state_mut(cx).upsert_message(&chat_id, &bubble, now);
+        });
+        let work = self.session.read(cx).backend().run({
+            let chat_id = chat_id.clone();
+            let message = SendMessage {
+                text: Some(text.clone()),
+                reply_to_message_id: None,
+                attachment: None,
+            };
+            move |service| async move { service.messages_send(&chat_id, &message).await }
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| match answer {
+                Some(Ok(sent)) => {
+                    // The bubble takes the id Beeper will use, so the real
+                    // message merges into it. Nothing to do when the real
+                    // one already took its place.
+                    if let Some(id) = sent.get("pendingMessageID").and_then(Value::as_str) {
+                        this.session.update(cx, |session, cx| {
+                            session.state_mut(cx).rekey_message(&chat_id, &txn, id);
+                        });
+                    }
+                }
+                failed => {
+                    let (code, message) = match failed {
+                        Some(Err(error)) => (error.code(), error.to_string()),
+                        _ => ("error".to_owned(), "The app is shutting down.".to_owned()),
+                    };
+                    // Only the bubble put in here can be failed. If it is
+                    // gone, the real message arrived and did go out.
+                    let still_ours = this.session.update(cx, |session, cx| {
+                        session.state_mut(cx).mark_send_failed(&chat_id, &txn)
+                    });
+                    if !still_ours {
+                        this.say(composer::ARRIVED_TEXT, false, cx);
+                        return;
+                    }
+                    if composer::should_restore(&code) {
+                        this.restored = Some(text.clone());
+                    }
+                    this.say(composer::failure_text(&code, &message), true, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
     pub fn open(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
             session.set_active_chat(Some(chat_id.to_owned()), cx)
@@ -796,5 +913,205 @@ pub(crate) mod tests {
         until(cx, &thread, |t| t.status() != ThreadStatus::Empty);
         settle(cx, Duration::from_millis(300));
         assert!(!f.marked_read("c1"));
+    }
+
+    use crate::model::composer::{ARRIVED_TEXT, NO_ANSWER_TEXT, READ_ONLY_TEXT};
+    use bb_core::send_status::{SendState, send_state};
+
+    fn opened_chat(cx: &mut TestAppContext) -> (Fixture, Entity<Session>, Entity<ThreadStore>) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        (f, session, thread)
+    }
+
+    /// Our own messages in c1 that are not from the seed: (id, text, state).
+    fn sent(
+        session: &Entity<Session>,
+        cx: &mut TestAppContext,
+    ) -> Vec<(String, String, SendState)> {
+        session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .filter(|m| m.id.starts_with("~txn:") || m.id.starts_with("sent-"))
+                .map(|m| {
+                    (
+                        m.id.clone(),
+                        m.text.clone().unwrap_or_default(),
+                        send_state(m),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_sent_message_shows_at_once_and_then_takes_beepers_id(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_chat(cx);
+        assert!(thread.update(cx, |t, cx| t.send_text("  hello there \n", cx)));
+        // Before any answer: a pending bubble of ours, with the trimmed text.
+        let now = sent(&session, cx);
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert!(now[0].0.starts_with("~txn:local:"));
+        assert_eq!(
+            (now[0].1.as_str(), now[0].2),
+            ("hello there", SendState::Pending)
+        );
+        until_true(cx, "the send reached Beeper", || {
+            !f.fake
+                .requests_to("/v1/chats/c1/messages")
+                .iter()
+                .all(|r| r.method != "POST")
+        });
+        let posted = f
+            .fake
+            .requests_to("/v1/chats/c1/messages")
+            .into_iter()
+            .find(|r| r.method == "POST")
+            .unwrap();
+        assert_eq!(posted.body["text"], "hello there");
+        assert!(posted.body.get("replyToMessageID").is_none());
+        // The bubble takes the id Beeper gave, and there is still one.
+        until(cx, &session, |s| {
+            s.state().messages("c1").iter().any(|m| m.id == "sent-1")
+        });
+        let after = sent(&session, cx);
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+        assert_eq!(thread.update(cx, |t, _| t.take_restored()), None);
+        // The thread shows it.
+        until(cx, &thread, |t| {
+            t.items()
+                .iter()
+                .any(|i| matches!(i, ThreadItem::Message(m) if m.id == "sent-1"))
+        });
+    }
+
+    #[gpui::test]
+    fn empty_text_and_a_closed_thread_send_nothing(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        assert!(!thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        assert!(!thread.update(cx, |t, cx| t.send_text(" \n ", cx)));
+        settle(cx, Duration::from_millis(150));
+        assert!(sent(&session, cx).is_empty());
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c1/messages")
+                .iter()
+                .all(|r| r.method != "POST")
+        );
+    }
+
+    #[gpui::test]
+    fn a_read_only_chat_refuses_with_the_reason(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_chat(cx);
+        session.update(cx, |s, cx| {
+            let mut chat = serde_json::to_value(s.state().chat("c1").unwrap()).unwrap();
+            chat["isReadOnly"] = json!(true);
+            s.state_mut(cx).upsert_chat(&chat);
+        });
+        assert!(!thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: READ_ONLY_TEXT.into(),
+                error: true
+            })
+        );
+        settle(cx, Duration::from_millis(150));
+        assert!(sent(&session, cx).is_empty());
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c1/messages")
+                .iter()
+                .all(|r| r.method != "POST")
+        );
+        thread.update(cx, |t, cx| t.clear_notice(cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn a_refused_send_fails_the_bubble_and_hands_the_text_back(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_chat(cx);
+        f.fake
+            .fail_next(500, json!({"message": "The bridge is down"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        until(cx, &thread, |t| t.notice().is_some());
+        let notice = thread.read_with(cx, |t, _| t.notice().cloned()).unwrap();
+        assert!(notice.error);
+        assert!(
+            notice.text.starts_with("Could not send: "),
+            "{}",
+            notice.text
+        );
+        let now = sent(&session, cx);
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].2, SendState::Failed);
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_restored()),
+            Some("hello".into())
+        );
+        // Handed back once.
+        assert_eq!(thread.update(cx, |t, _| t.take_restored()), None);
+    }
+
+    #[gpui::test]
+    fn a_send_with_no_answer_keeps_its_text_in_the_bubble_only(cx: &mut TestAppContext) {
+        let (mut f, session, thread) = opened_chat(cx);
+        f.fake.shut();
+        assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        until(cx, &thread, |t| t.notice().is_some());
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: NO_ANSWER_TEXT.into(),
+                error: true
+            })
+        );
+        assert_eq!(sent(&session, cx)[0].2, SendState::Failed);
+        assert_eq!(thread.update(cx, |t, _| t.take_restored()), None);
+    }
+
+    #[gpui::test]
+    fn an_error_after_the_message_arrived_fails_nothing(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_chat(cx);
+        f.fake.fail_next(500, json!({"message": "late"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        // The real message lands first, as the Signal bridge does it, and
+        // takes the bubble's place.
+        session.update(cx, |s, cx| {
+            let now = chrono::Utc::now().timestamp_millis();
+            s.state_mut(cx).upsert_messages(
+                "c1",
+                &[
+                    json!({"id": "sent-real", "chatID": "c1", "isSender": true, "text": "hello",
+                    "timestamp": chrono::Utc::now().to_rfc3339(), "sortKey": now.to_string()}),
+                ],
+                now,
+            );
+        });
+        let left = sent(&session, cx);
+        assert_eq!(left.len(), 1, "the bubble was absorbed: {left:?}");
+        assert_eq!(left[0].0, "sent-real");
+        until(cx, &thread, |t| t.notice().is_some());
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: ARRIVED_TEXT.into(),
+                error: false
+            })
+        );
+        assert_eq!(thread.update(cx, |t, _| t.take_restored()), None);
+        let failed = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .filter(|m| send_state(m) == SendState::Failed)
+                .count()
+        });
+        assert_eq!(failed, 0);
     }
 }

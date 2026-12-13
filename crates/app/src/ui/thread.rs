@@ -1,14 +1,19 @@
-//! The open chat: a header and the messages. Read-only in this stage.
+//! The open chat: a header, the messages, and the message box.
 
 use bb_core::media_kind::MediaKind;
 use bb_core::send_status::SendState;
 use bb_core::state::chat_title;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ListAlignment, ListState, ParentElement, Render, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, list, px,
+    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, list, px,
 };
 
+use std::collections::HashMap;
+
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
+
+use crate::model::composer::{PLACEHOLDER, SEND_LABEL, enter_sends};
 use crate::model::format::{hue_for, initials};
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
@@ -18,6 +23,7 @@ use crate::store::avatars::Avatars;
 use crate::store::session::Session;
 use crate::store::thread::{ThreadStatus, ThreadStore};
 use crate::ui::avatar::avatar;
+use crate::ui::button::{Kind, button};
 use crate::ui::rich_text;
 use crate::ui::theme::{color, tokens};
 
@@ -33,6 +39,10 @@ pub struct ThreadView {
     listed_chat: Option<String>,
     listed: Vec<(String, u64)>,
     focus: FocusHandle,
+    /// The message box.
+    composer: Entity<TextareaState>,
+    /// What was typed in each chat and not sent, while the app runs.
+    drafts: HashMap<String, String>,
 }
 
 /// The stretch of a list that changed between two drawings: the old range
@@ -94,6 +104,31 @@ impl ThreadView {
         })
         .detach();
         cx.observe(&avatars, |_, _, cx| cx.notify()).detach();
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .placeholder(PLACEHOLDER)
+        });
+        // With the setting on, the box keeps a plain Enter for sending and
+        // does not add a line for it.
+        let by_setting = session.read(cx).settings().send_on_enter;
+        composer.update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
+        cx.observe(&session, |this, session, cx| {
+            let by_setting = session.read(cx).settings().send_on_enter;
+            this.composer
+                .update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
+        })
+        .detach();
+        cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary, shift } = event {
+                    this.enter(*shift, *secondary, window, cx);
+                }
+            },
+        )
+        .detach();
         let mut view = ThreadView {
             store,
             session,
@@ -102,9 +137,46 @@ impl ThreadView {
             listed_chat: None,
             listed: Vec::new(),
             focus: cx.focus_handle(),
+            composer,
+            drafts: HashMap::new(),
         };
         view.follow_store(None, cx);
         view
+    }
+
+    /// What is in the message box.
+    pub fn composer_text(&self, cx: &gpui::App) -> String {
+        self.composer.read(cx).value().to_string()
+    }
+
+    pub fn set_composer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+    }
+
+    /// Sends what is in the message box.
+    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer_text(cx);
+        if self
+            .store
+            .update(cx, |store, cx| store.send_text(&text, cx))
+        {
+            self.set_composer_text("", window, cx);
+        }
+    }
+
+    /// Enter was pressed in the message box.
+    pub fn enter(
+        &mut self,
+        shift: bool,
+        secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let by_setting = self.session.read(cx).settings().send_on_enter;
+        if enter_sends(by_setting, shift, secondary) {
+            self.send(window, cx);
+        }
     }
 
     /// How many items the list has been told about.
@@ -122,14 +194,38 @@ impl ThreadView {
             .iter()
             .map(|item| (item.key(), item.signature()))
             .collect();
+        let restored = self.store.update(cx, |store, _| store.take_restored());
+        let mut window = window;
+        // A send that surely failed gets its text back, unless something
+        // else has been typed since.
+        if let (Some(text), Some(window)) = (restored, window.as_mut())
+            && self.composer_text(cx).trim().is_empty()
+        {
+            self.set_composer_text(&text, window, cx);
+        }
         if chat != self.listed_chat {
             // Another chat: start again from its newest message.
             self.list.reset(fresh.len());
-            self.listed_chat = chat.clone();
-            if chat.is_some()
-                && let Some(window) = window
-            {
-                self.focus.focus(window, cx);
+            let left = std::mem::replace(&mut self.listed_chat, chat.clone());
+            if let Some(window) = window {
+                // What was typed stays with the chat it was typed in.
+                let typed = self.composer_text(cx);
+                if let Some(left) = left {
+                    if typed.trim().is_empty() {
+                        self.drafts.remove(&left);
+                    } else {
+                        self.drafts.insert(left, typed);
+                    }
+                }
+                let draft = chat
+                    .as_ref()
+                    .and_then(|chat| self.drafts.get(chat).cloned())
+                    .unwrap_or_default();
+                self.set_composer_text(&draft, window, cx);
+                if chat.is_some() {
+                    self.composer
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
             }
         } else if let Some((old, count)) = changed_range(&self.listed, &fresh) {
             let added = added_in_front(&self.listed, &fresh);
@@ -644,6 +740,31 @@ impl Render for ThreadView {
 
         // What went wrong with the last attachment that was clicked.
         let problem = self.avatars.read(cx).problem().map(str::to_owned);
+        let notice = self.store.read(cx).notice().cloned();
+        let open = self.store.read(cx).chat_id().is_some();
+        let composer = open.then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_end()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(10.))
+                .bg(color(t.bg_elev))
+                .border_t_1()
+                .border_color(color(t.border_soft))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(t.scaled(14.)))
+                        .child(Textarea::new(&self.composer)),
+                )
+                .child(
+                    button("send", SEND_LABEL, Kind::Primary, false, &t)
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                )
+        });
 
         div()
             .size_full()
@@ -664,6 +785,27 @@ impl Render for ThreadView {
                     .child(crate::model::thread::EARLIER_TEXT)
             }))
             .child(body)
+            .children(notice.map(|notice| {
+                div()
+                    .id("thread-notice")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(14.))
+                    .py(px(7.))
+                    .bg(color(t.bg_elev))
+                    .border_t_1()
+                    .border_color(color(t.border_soft))
+                    .text_size(px(t.scaled(12.5)))
+                    .text_color(color(if notice.error { t.danger } else { t.text_dim }))
+                    .cursor_pointer()
+                    .child(div().flex_1().min_w_0().child(notice.text))
+                    .child("\u{2715}")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |store, cx| store.clear_notice(cx));
+                    }))
+            }))
             .children(problem.map(|text| {
                 div()
                     .id("attachment-problem")
@@ -686,6 +828,7 @@ impl Render for ThreadView {
                             .update(cx, |avatars, cx| avatars.clear_problem(cx));
                     }))
             }))
+            .children(composer)
     }
 }
 
@@ -843,6 +986,162 @@ mod tests {
         assert_eq!(
             window.read_with(cx, |view, _| view.listed_count()).unwrap(),
             after
+        );
+    }
+
+    fn view_on(
+        chat: &str,
+        cx: &mut TestAppContext,
+    ) -> (
+        crate::store::testing::Fixture,
+        Entity<Session>,
+        Entity<ThreadStore>,
+        gpui::WindowHandle<ThreadView>,
+    ) {
+        let (f, session, thread) = opened_app(cx);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| ThreadView::new(thread, session, avatars, window, cx)
+        });
+        thread.update(cx, |t, cx| t.open(chat, cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        (f, session, thread, window)
+    }
+
+    fn pending_texts(
+        session: &Entity<Session>,
+        chat: &str,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        session.read_with(cx, |s, _| {
+            s.state()
+                .messages(chat)
+                .iter()
+                .filter(|m| m.id.starts_with("~txn:") || m.id.starts_with("sent-"))
+                .map(|m| m.text.clone().unwrap_or_default())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn sending_takes_the_text_out_of_the_box(cx: &mut TestAppContext) {
+        let (_f, session, _thread, window) = view_on("c1", cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("hello", window, cx);
+                view.send(window, cx);
+                assert_eq!(view.composer_text(cx), "");
+            })
+            .unwrap();
+        assert_eq!(pending_texts(&session, "c1", cx), ["hello"]);
+        // Nothing to send: nothing happens.
+        window
+            .update(cx, |view, window, cx| view.send(window, cx))
+            .unwrap();
+        assert_eq!(pending_texts(&session, "c1", cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn enter_sends_by_the_setting_and_ctrl_enter_always(cx: &mut TestAppContext) {
+        let (_f, session, _thread, window) = view_on("c1", cx);
+        // The default: Enter sends, Shift+Enter does not.
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("one", window, cx);
+                view.enter(true, false, window, cx);
+                assert_eq!(view.composer_text(cx), "one");
+                view.enter(false, false, window, cx);
+                assert_eq!(view.composer_text(cx), "");
+            })
+            .unwrap();
+        assert_eq!(pending_texts(&session, "c1", cx), ["one"]);
+        session.update(cx, |s, cx| {
+            let mut patch = serde_json::Map::new();
+            patch.insert("sendOnEnter".into(), json!(false));
+            s.save_settings(patch, cx);
+        });
+        until(cx, &session, |s| !s.settings().send_on_enter);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("two", window, cx);
+                view.enter(false, false, window, cx);
+                assert_eq!(view.composer_text(cx), "two");
+                view.enter(false, true, window, cx);
+                assert_eq!(view.composer_text(cx), "");
+            })
+            .unwrap();
+        assert_eq!(pending_texts(&session, "c1", cx).len(), 2);
+    }
+
+    #[gpui::test]
+    fn a_refused_send_puts_the_text_back_unless_something_new_was_typed(cx: &mut TestAppContext) {
+        let (f, _session, thread, window) = view_on("c1", cx);
+        f.fake.fail_next(500, json!({"message": "no"}));
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("first", window, cx);
+                view.send(window, cx);
+            })
+            .unwrap();
+        until(cx, &thread, |t| t.notice().is_some());
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "first"
+        );
+        // Again, but this time something else is typed before the answer.
+        f.fake.fail_next(500, json!({"message": "no"}));
+        window
+            .update(cx, |view, window, cx| {
+                view.send(window, cx);
+                view.set_composer_text("typing on", window, cx);
+            })
+            .unwrap();
+        until(cx, &thread, |t| t.notice().is_some());
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "typing on"
+        );
+    }
+
+    #[gpui::test]
+    fn each_chat_keeps_what_was_typed_in_it(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_on("c1", cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("for the first chat", window, cx)
+            })
+            .unwrap();
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("for the second", window, cx)
+            })
+            .unwrap();
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "for the first chat"
         );
     }
 }
