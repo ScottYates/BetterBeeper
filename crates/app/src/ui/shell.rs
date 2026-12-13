@@ -272,19 +272,15 @@ impl Render for Shell {
                             .border_color(color(if toast.error { t.danger } else { t.border }))
                             .text_color(color(t.text))
                             .text_size(px(t.scaled(13.)))
-                            .cursor_pointer()
-                            .occlude()
-                            .child(toast.text)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session
-                                    .update(cx, |session, cx| session.dismiss_toast(cx));
-                            })),
+                            // It takes no clicks: what is under it, the
+                            // message box for one, stays usable.
+                            .child(toast.text),
                     ),
             )
             .with_priority(3)
         }));
-        // The dialog is drawn over everything, on a dimmed window that
-        // takes the clicks meant for what is behind it.
+        // The dialog is drawn over the window's content, on a dimmed
+        // layer that takes the clicks meant for what is behind it.
         root.children(self.settings.clone().map(|dialog| {
             deferred(
                 div()

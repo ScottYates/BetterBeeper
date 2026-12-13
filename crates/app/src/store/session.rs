@@ -126,6 +126,8 @@ pub struct Session {
     settings_open: bool,
     menu_open: bool,
     toast: Option<Toast>,
+    /// The actions on chats (chat, which one) that are on their way.
+    acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
     toasts: u64,
     /// The last check for updates was asked for by the user, so its answer
@@ -204,6 +206,7 @@ impl Session {
             settings_open: false,
             menu_open: false,
             toast: None,
+            acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
             update_running: false,
@@ -1034,7 +1037,11 @@ impl Session {
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(TOAST_MS))
+                .timer(std::time::Duration::from_millis(if error {
+                    TOAST_ERROR_MS
+                } else {
+                    TOAST_MS
+                }))
                 .await;
             this.update(cx, |this, cx| {
                 // A newer toast has its own time.
@@ -1076,6 +1083,9 @@ impl Session {
             return;
         };
         let muting = !chat.is_muted;
+        if !self.begin_action(chat_id, "mute") {
+            return;
+        }
         let work = self.backend.run({
             let chat_id = chat_id.to_owned();
             move |service| async move {
@@ -1087,30 +1097,20 @@ impl Session {
         let chat_id = chat_id.to_owned();
         cx.spawn(async move |this, cx| {
             let answer = work.await;
-            this.update(cx, |this, cx| match answer {
-                Some(Ok(updated)) => {
-                    // Beeper's answer is merged over the chat as it is now.
-                    if let Some(mut merged) = this
-                        .state
-                        .chat(&chat_id)
-                        .and_then(|chat| serde_json::to_value(chat).ok())
-                    {
-                        if let (Some(into), Some(from)) =
-                            (merged.as_object_mut(), updated.as_object())
-                        {
-                            for (key, value) in from {
-                                into.insert(key.clone(), value.clone());
-                            }
-                            into.insert("isMuted".to_owned(), Value::Bool(muting));
-                        }
-                        this.state_mut(cx).upsert_chat(&merged);
+            this.update(cx, |this, cx| {
+                this.acting.remove(&(chat_id.clone(), "mute"));
+                match answer {
+                    Some(Ok(_)) => {
+                        // Only what was asked for is changed. The rest of
+                        // Beeper's answer can be older than what is shown.
+                        this.set_chat_flag(&chat_id, "isMuted", muting, cx);
+                        this.say(UPDATED_NOTE, false, cx);
                     }
-                    this.say(UPDATED_NOTE, false, cx);
+                    Some(Err(error)) => {
+                        this.say(format!("Could not update the chat: {error}"), true, cx)
+                    }
+                    None => {}
                 }
-                Some(Err(error)) => {
-                    this.say(format!("Could not update the chat: {error}"), true, cx)
-                }
-                None => {}
             })
             .ok();
         })
@@ -1121,7 +1121,11 @@ impl Session {
     /// request for some chats and changes nothing; those are remembered
     /// here as archived.
     pub fn set_archived(&mut self, chat_id: &str, archived: bool, cx: &mut Context<Self>) {
-        if self.state.chat(chat_id).is_none() {
+        self.archive(chat_id, archived, false, cx);
+    }
+
+    fn archive(&mut self, chat_id: &str, archived: bool, from_list: bool, cx: &mut Context<Self>) {
+        if self.state.chat(chat_id).is_none() || !self.begin_action(chat_id, "archive") {
             return;
         }
         let work = self.backend.run({
@@ -1151,7 +1155,8 @@ impl Session {
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             this.update(cx, |this, cx| {
-                let (fresh, verdict) = match answer {
+                this.acting.remove(&(chat_id.clone(), "archive"));
+                let (_, verdict) = match answer {
                     Some(Ok(answer)) => answer,
                     Some(Err(error)) => {
                         let what = if archived { "archive" } else { "restore" };
@@ -1163,22 +1168,7 @@ impl Session {
                 if let Some(keep) = archive_override(archived, verdict) {
                     this.state_mut(cx).set_archived_override(&chat_id, keep);
                 }
-                if let Some(mut merged) = this
-                    .state
-                    .chat(&chat_id)
-                    .and_then(|chat| serde_json::to_value(chat).ok())
-                {
-                    if let (Some(into), Some(from)) = (
-                        merged.as_object_mut(),
-                        fresh.as_ref().and_then(Value::as_object),
-                    ) {
-                        for (key, value) in from {
-                            into.insert(key.clone(), value.clone());
-                        }
-                    }
-                    merged["isArchived"] = Value::Bool(archived);
-                    this.state_mut(cx).upsert_chat(&merged);
-                }
+                this.set_chat_flag(&chat_id, "isArchived", archived, cx);
                 let mut patch = serde_json::Map::new();
                 patch.insert(
                     "archivedChats".to_owned(),
@@ -1186,8 +1176,10 @@ impl Session {
                 );
                 this.save_settings(patch, cx);
                 this.say(archive_note(archived, verdict), false, cx);
-                // An archived chat leaves the screen with the list it was in.
-                if archived && this.active_chat.as_deref() == Some(chat_id.as_str()) {
+                // An archived chat leaves the screen with the list it was
+                // in. From a row of the list, a restored one does too.
+                if (archived || from_list) && this.active_chat.as_deref() == Some(chat_id.as_str())
+                {
                     this.set_active_chat(None, cx);
                 }
             })
@@ -1196,9 +1188,38 @@ impl Session {
         .detach();
     }
 
+    /// The archive button on a chat list row: archives the chat, or moves
+    /// it back to the inbox. Either way the chat closes if it is the open
+    /// one, since it leaves the list being looked at.
+    pub fn archive_from_list(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.state.chat(chat_id) else {
+            return;
+        };
+        let archived = self.state.is_archived(chat);
+        self.archive(chat_id, !archived, true, cx);
+    }
+
+    /// Notes that an action on a chat is on its way to Beeper. False when
+    /// the same one already is: a second click asks nothing.
+    fn begin_action(&mut self, chat_id: &str, what: &'static str) -> bool {
+        self.acting.insert((chat_id.to_owned(), what))
+    }
+
+    /// Sets one flag of a chat as it is now, leaving the rest alone.
+    fn set_chat_flag(&mut self, chat_id: &str, key: &str, on: bool, cx: &mut Context<Self>) {
+        if let Some(mut chat) = self
+            .state
+            .chat(chat_id)
+            .and_then(|chat| serde_json::to_value(chat).ok())
+        {
+            chat[key] = Value::Bool(on);
+            self.state_mut(cx).upsert_chat(&chat);
+        }
+    }
+
     /// Marks a chat unread at Beeper and closes it.
     pub fn mark_unread(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        if self.state.chat(chat_id).is_none() {
+        if self.state.chat(chat_id).is_none() || !self.begin_action(chat_id, "unread") {
             return;
         }
         let work = self.backend.run({
@@ -1208,6 +1229,10 @@ impl Session {
         let chat_id = chat_id.to_owned();
         cx.spawn(async move |this, cx| {
             let answer = work.await;
+            this.update(cx, |this, _| {
+                this.acting.remove(&(chat_id.clone(), "unread"));
+            })
+            .ok();
             this.update(cx, |this, cx| match answer {
                 Some(Ok(_)) => {
                     if let Some(mut chat) = this
@@ -1251,8 +1276,9 @@ pub struct Toast {
     pub error: bool,
 }
 
-/// How long a toast stays.
+/// How long a toast stays, and how long one that reports a problem does.
 pub const TOAST_MS: u64 = 2600;
+pub const TOAST_ERROR_MS: u64 = 4200;
 
 #[cfg(test)]
 mod tests {
@@ -1710,12 +1736,12 @@ mod tests {
         assert_eq!(said(&session, cx), Some(("first".into(), false)));
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(TOAST_MS - 500));
-        session.update(cx, |s, cx| s.say("second", true, cx));
+        session.update(cx, |s, cx| s.say("second", false, cx));
         // The first one's time runs out; the second stays its own time.
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(1000));
         cx.run_until_parked();
-        assert_eq!(said(&session, cx), Some(("second".into(), true)));
+        assert_eq!(said(&session, cx), Some(("second".into(), false)));
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(TOAST_MS));
         cx.run_until_parked();
@@ -1871,5 +1897,121 @@ mod tests {
             None
         );
         assert_eq!(f.fake.requests_to("/v1/chats/c1/unread").len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_toast_about_a_problem_stays_longer(cx: &mut TestAppContext) {
+        let (_f, session) = with_chats(cx);
+        session.update(cx, |s, cx| s.say("could not", true, cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(TOAST_MS + 300));
+        cx.run_until_parked();
+        assert_eq!(said(&session, cx), Some(("could not".into(), true)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(TOAST_ERROR_MS));
+        cx.run_until_parked();
+        assert_eq!(said(&session, cx), None);
+    }
+
+    #[gpui::test]
+    fn beepers_answer_changes_only_what_was_asked_for(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        // Beeper's copy has an old unread count; ours is newer.
+        f.fake
+            .seed_chat(json!({"id": "c1", "title": "Stale title", "unreadCount": 7}));
+        let before = session.read_with(cx, |s, _| {
+            let chat = s.state().chat("c1").unwrap();
+            (chat.title.clone(), chat.unread_count)
+        });
+        session.update(cx, |s, cx| s.toggle_mute("c1", cx));
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|c| c.is_muted)
+        });
+        session.update(cx, |s, cx| s.set_archived("c1", true, cx));
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|c| c.is_archived)
+        });
+        let after = session.read_with(cx, |s, _| {
+            let chat = s.state().chat("c1").unwrap();
+            (chat.title.clone(), chat.unread_count)
+        });
+        assert_eq!(after, before);
+    }
+
+    #[gpui::test]
+    fn a_second_click_while_the_first_is_on_its_way_asks_nothing(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        session.update(cx, |s, cx| {
+            s.toggle_mute("c1", cx);
+            s.toggle_mute("c1", cx);
+            s.set_archived("c2", true, cx);
+            s.set_archived("c2", true, cx);
+            s.mark_unread("c1", cx);
+            s.mark_unread("c1", cx);
+        });
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|c| c.is_muted)
+                && s.state().chat("c2").is_some_and(|c| c.is_archived)
+        });
+        until_true(cx, "the unread was asked", || {
+            !f.fake.requests_to("/v1/chats/c1/unread").is_empty()
+        });
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(200));
+        let count = |method: &str, path: &str| {
+            f.fake
+                .requests_to(path)
+                .iter()
+                .filter(|r| r.method == method)
+                .count()
+        };
+        assert_eq!(count("PATCH", "/v1/chats/c1"), 1);
+        assert_eq!(count("POST", "/v1/chats/c2/archive"), 1);
+        assert_eq!(count("POST", "/v1/chats/c1/unread"), 1);
+        // Once answered, the next click counts again.
+        session.update(cx, |s, cx| s.toggle_mute("c1", cx));
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|c| !c.is_muted)
+        });
+    }
+
+    #[gpui::test]
+    fn the_row_button_closes_the_open_chat_both_ways(cx: &mut TestAppContext) {
+        let (_f, session) = with_chats(cx);
+        let archived = |s: &Session| {
+            s.state()
+                .chat("c1")
+                .is_some_and(|c| s.state().is_archived(c))
+        };
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".into()), cx);
+            s.archive_from_list("c1", cx);
+        });
+        until(cx, &session, archived);
+        until(cx, &session, |s| s.active_chat().is_none());
+        // Opened from the Archive view and moved back: it closes too.
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".into()), cx);
+            s.archive_from_list("c1", cx);
+        });
+        until(cx, &session, |s| !archived(s));
+        until(cx, &session, |s| s.active_chat().is_none());
+        // The header's restore leaves the chat open.
+        session.update(cx, |s, cx| {
+            s.set_archived("c2", true, cx);
+        });
+        until(cx, &session, |s| {
+            s.state().chat("c2").is_some_and(|c| c.is_archived)
+        });
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c2".into()), cx);
+            s.set_archived("c2", false, cx);
+        });
+        until(cx, &session, |s| {
+            s.state().chat("c2").is_some_and(|c| !c.is_archived)
+        });
+        assert_eq!(
+            session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
+            Some("c2".into())
+        );
     }
 }

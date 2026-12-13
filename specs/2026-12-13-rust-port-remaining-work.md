@@ -204,6 +204,20 @@ From the viewer review:
 - Whether focus returns to the main window when the viewer closes is
   unverified.
 
+From the chat actions review (slice 3d):
+- Pin is kept in this app's settings only. The Electron app also sends
+  `isPinned` to Beeper, which drops it.
+- An archive whose check could not reach Beeper says "Chat archived" and can
+  come back at the next refresh. The Electron app does the same.
+- The answer to an action that arrives after a sign-out still shows its
+  toast, and an ignored archive is still saved.
+- A live refresh that lands between a mark-unread request and its answer
+  can mark the chat read again.
+- The buttons do not show that an action is on its way (an ignored archive
+  takes about two seconds).
+- The tooltips are not verified on a real display; a screenshot cannot hover.
+- One archive test waits the real two-second check.
+
 From the attachments review (slice 3c):
 - After a failed message the rest of its queue is lost, and a file-only
   bubble reads "[text]" with no file name. The Electron app does the same.

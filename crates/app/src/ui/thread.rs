@@ -3,6 +3,7 @@
 use bb_core::media_kind::MediaKind;
 use bb_core::send_status::SendState;
 use bb_core::state::chat_title;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
@@ -12,6 +13,7 @@ use gpui::{
 use std::collections::HashMap;
 
 use gpui_component::input::{InputEvent, Paste, Position, Textarea, TextareaState};
+use gpui_component::tooltip::Tooltip;
 
 use crate::model::chat_actions::{
     HeaderButton, UNREAD_TIP, archive_button, mute_button, pin_button,
@@ -1111,8 +1113,11 @@ impl Render for ThreadView {
                                 .cursor_pointer()
                                 .text_size(px(t.scaled(14.)))
                                 .text_color(color(if button.on { t.accent } else { t.text_dim }))
-                                .when_on(button.on, color(t.accent_soft))
+                                .when(button.on, |this| this.bg(color(t.accent_soft)))
                                 .hover(|style| style.bg(color(t.bg_hover)))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(button.tip).build(window, cx)
+                                })
                                 .child(button.glyph)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.session.update(cx, |session, cx| match what {
@@ -1542,15 +1547,6 @@ impl Render for ThreadView {
             .children(asking)
     }
 }
-
-/// Lights a header button that is on.
-trait Lit: Styled + Sized {
-    fn when_on(self, on: bool, tint: gpui::Hsla) -> Self {
-        if on { self.bg(tint) } else { self }
-    }
-}
-
-impl<T: Styled> Lit for T {}
 
 #[cfg(test)]
 mod tests {
