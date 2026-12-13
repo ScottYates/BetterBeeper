@@ -71,17 +71,27 @@ its own unsent text while the app runs. Escape in the box closes the chat, as
 Escape did before the box existed.
 
 Slice 3b (rc.6): acting on a message.
-- [ ] 3b.1 Message context menu (right click) with the Electron entries and
-  order: Reply, React, Copy text, Edit, Delete, and the rest found there.
-- [ ] 3b.2 Reply: preview bar over the box, cancel, `replyToMessageID` on the
-  send, Escape cancels.
-- [ ] 3b.3 Reactions: quick picker, add and remove, the chips under a message
-  toggle on click.
-- [ ] 3b.4 Edit: `composer_edit_rules`, the box becomes the editor, Up arrow
-  edits the last own message if the Electron app does that, save and cancel.
-- [ ] 3b.5 Delete: confirm, then `messages_delete`; the "deleted on this
-  device" list from settings.
-- [ ] 3b.6 Copy text and select text within a bubble.
+- [x] 3b.1 Message menu on right click: Reply, React, Copy text, Edit,
+  Delete for everyone, Copy message ID, in the Electron order. "Share with..."
+  and the download entries come with slices 3c and 5.
+- [x] 3b.2 Reply: line over the box, cancel, `replyToMessageID` on the send,
+  Escape cancels.
+- [x] 3b.3 Reactions: the picker with the sixteen reactions, add and remove,
+  the chips under a message toggle on click.
+- [x] 3b.4 Edit: the box becomes the editor, Send becomes Save, Escape and
+  the X cancel, the edit is written to the local history.
+- [x] 3b.5 Delete for everyone: asks first, then `messages_delete`.
+- [x] 3b.6 Copy text and copy message ID.
+
+Slice 3b2 (after 3c): the rest of acting on a message.
+- [ ] 3b2.1 Up and Down arrows in an empty box step through own messages to
+  edit (`handleArrow`, `stepEdit`, `explainNoEdit` and its wording in
+  `composer-edit.js`); the "editing" and "not editable" marks on the bubble.
+- [ ] 3b2.2 Hover actions on a message row: the local delete (hide here
+  only, the list in settings) and fold (`thread.js`, "Fold a message away").
+- [ ] 3b2.3 Select text within a bubble.
+- [ ] 3b2.4 The reply quote in a bubble jumps to the message it answers, if
+  the Electron app does that.
 
 Slice 3c (rc.7): attachments and sharing.
 - [ ] 3c.1 Attach button and file picker, pending attachment chips, one

@@ -235,6 +235,7 @@ fn main() {
             open_viewer: std::env::var("BB_DEMO_VIEWER")
                 .is_ok()
                 .then(|| picture.clone()),
+            message_menu: std::env::var("BB_DEMO_MESSAGE_MENU").ok(),
         },
     );
     let _ = std::fs::remove_dir_all(&root);

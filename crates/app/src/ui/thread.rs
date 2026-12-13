@@ -4,7 +4,7 @@ use bb_core::media_kind::MediaKind;
 use bb_core::send_status::SendState;
 use bb_core::state::chat_title;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, list, px,
 };
@@ -15,6 +15,10 @@ use gpui_component::input::{InputEvent, Position, Textarea, TextareaState};
 
 use crate::model::composer::{PLACEHOLDER, SEND_LABEL, enter_sends};
 use crate::model::format::{hue_for, initials};
+use crate::model::message_menu::{
+    Action, CANCEL_EDIT_TIP, CANCEL_REPLY_TIP, DELETE_CONFIRM, DELETE_TEXT, DELETE_TITLE, EMOJI,
+    EditStep, SAVE_LABEL, menu_items, plain_text,
+};
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
     ThreadItem, picture_box, shown_in_viewer, subtitle,
@@ -45,6 +49,20 @@ pub struct ThreadView {
     drafts: HashMap<String, String>,
     /// The sendOnEnter setting as the box was last told.
     by_setting: bool,
+    /// The menu or the reaction picker that is open on a message.
+    popup: Option<Popup>,
+    /// The message whose deletion is being asked about.
+    asking_delete: Option<String>,
+    /// Whether the box held an edit when the store was last followed.
+    was_editing: bool,
+}
+
+/// What is open on a message, and where the pointer was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Popup {
+    pub message_id: String,
+    pub at: (f32, f32),
+    pub picker: bool,
 }
 
 /// The stretch of a list that changed between two drawings: the old range
@@ -145,9 +163,141 @@ impl ThreadView {
             composer,
             drafts: HashMap::new(),
             by_setting,
+            popup: None,
+            asking_delete: None,
+            was_editing: false,
         };
         view.follow_store(None, cx);
         view
+    }
+
+    pub fn popup(&self) -> Option<&Popup> {
+        self.popup.as_ref()
+    }
+
+    pub fn asking_delete(&self) -> Option<&str> {
+        self.asking_delete.as_deref()
+    }
+
+    /// Opens the menu for a message, where the pointer is.
+    pub fn open_menu(&mut self, message_id: &str, at: (f32, f32), cx: &mut Context<Self>) {
+        if self.store.read(cx).message(message_id, cx).is_none() {
+            return;
+        }
+        self.popup = Some(Popup {
+            message_id: message_id.to_owned(),
+            at,
+            picker: false,
+        });
+        cx.notify();
+    }
+
+    fn close_popup(&mut self, cx: &mut Context<Self>) {
+        if self.popup.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn focus_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Does a menu entry for the message the menu is open on.
+    pub fn choose(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        cx.notify();
+        let id = popup.message_id.clone();
+        match action {
+            Action::Reply => {
+                // A reply takes the place of an edit: the edit's text
+                // leaves the box with it.
+                if self.store.read(cx).editing().is_some() {
+                    self.set_composer_text("", window, cx);
+                    self.was_editing = false;
+                }
+                self.store
+                    .update(cx, |store, cx| store.start_reply(&id, cx));
+                self.focus_box(window, cx);
+            }
+            Action::React => {
+                self.popup = Some(Popup {
+                    picker: true,
+                    ..popup
+                });
+            }
+            Action::CopyText => {
+                if let Some(message) = self.store.read(cx).message(&id, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(plain_text(&message)));
+                }
+            }
+            Action::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
+            Action::Edit => {
+                let original = self.store.update(cx, |store, cx| store.start_edit(&id, cx));
+                if let Some(original) = original {
+                    self.was_editing = true;
+                    self.set_composer_text(&original, window, cx);
+                    self.focus_box(window, cx);
+                }
+            }
+            Action::DeleteForEveryone => self.asking_delete = Some(id),
+        }
+    }
+
+    /// A reaction was picked in the picker.
+    pub fn pick_reaction(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        cx.notify();
+        self.store.update(cx, |store, cx| {
+            store.toggle_reaction(&popup.message_id, key, cx)
+        });
+    }
+
+    /// The answer to "Delete message?".
+    pub fn answer_delete(&mut self, yes: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.asking_delete.take() else {
+            return;
+        };
+        cx.notify();
+        if yes {
+            self.store
+                .update(cx, |store, cx| store.delete_message(&id, cx));
+        }
+    }
+
+    /// Stops the reply or the edit that is pending.
+    pub fn cancel_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.read(cx).editing().is_some() {
+            self.store.update(cx, |store, cx| store.cancel_edit(cx));
+            self.was_editing = false;
+            self.set_composer_text("", window, cx);
+        } else {
+            self.store.update(cx, |store, cx| store.cancel_reply(cx));
+        }
+        self.focus_box(window, cx);
+    }
+
+    /// Escape: closes what is open on top, one thing per press. False
+    /// when there was nothing, so the key can close the chat.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.popup.is_some() {
+            self.close_popup(cx);
+            return true;
+        }
+        if self.asking_delete.is_some() {
+            self.answer_delete(false, cx);
+            return true;
+        }
+        let store = self.store.read(cx);
+        if store.editing().is_some() || store.reply_to().is_some() {
+            self.cancel_pending(window, cx);
+            return true;
+        }
+        false
     }
 
     /// What is in the message box.
@@ -184,6 +334,19 @@ impl ThreadView {
             return;
         }
         let text = self.composer_text(cx);
+        if self.store.read(cx).editing().is_some() {
+            // An open edit is a send that changes a message. The box is
+            // emptied when the edit ends, in `follow_store`.
+            let step = self
+                .store
+                .update(cx, |store, cx| store.save_edit(&text, cx));
+            if step == EditStep::Unchanged {
+                self.was_editing = false;
+                self.set_composer_text("", window, cx);
+            }
+            self.focus_box(window, cx);
+            return;
+        }
         if self
             .store
             .update(cx, |store, cx| store.send_text(&text, cx))
@@ -226,6 +389,20 @@ impl ThreadView {
             .collect();
         let restored = self.store.update(cx, |store, _| store.take_restored());
         let mut window = window;
+        // An edit that ended (saved, or left behind with its chat) takes
+        // its text out of the box, so it is not sent or kept as a draft.
+        let editing = self.store.read(cx).editing().is_some();
+        if self.was_editing
+            && !editing
+            && let Some(window) = window.as_mut()
+        {
+            self.set_composer_text("", window, cx);
+        }
+        self.was_editing = editing;
+        if chat != self.listed_chat {
+            self.popup = None;
+            self.asking_delete = None;
+        }
         // A send that surely failed gets its text back, in the chat it
         // was written in. The box shows the listed chat's text: if that is
         // the chat and nothing else was typed, the text goes there.
@@ -489,25 +666,33 @@ impl ThreadView {
             })
             .collect();
 
-        let reactions = (!row.reactions.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .pt_1()
-                .children(row.reactions.iter().map(|chip| {
-                    div()
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(999.))
-                        .border_1()
-                        .text_size(px(t.scaled(11.5)))
-                        .text_color(color(t.text))
-                        .bg(color(if chip.mine { t.accent_soft } else { t.bg_hover }))
-                        .border_color(color(if chip.mine { t.accent } else { t.border }))
-                        .child(chip.label.clone())
-                }))
-        });
+        let reactions =
+            (!row.reactions.is_empty()).then(|| {
+                div().flex().flex_wrap().gap_1().pt_1().children(
+                    row.reactions.iter().enumerate().map(|(n, chip)| {
+                        let (id, key) = (row.id.clone(), chip.key.clone());
+                        div()
+                            .id(gpui::SharedString::from(format!("chip-{}-{n}", row.id)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !key.is_empty() {
+                                    this.store.update(cx, |store, cx| {
+                                        store.toggle_reaction(&id, &key, cx)
+                                    });
+                                }
+                            }))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(999.))
+                            .border_1()
+                            .text_size(px(t.scaled(11.5)))
+                            .text_color(color(t.text))
+                            .bg(color(if chip.mine { t.accent_soft } else { t.bg_hover }))
+                            .border_color(color(if chip.mine { t.accent } else { t.border }))
+                            .child(chip.label.clone())
+                    }),
+                )
+            });
 
         let bubble: AnyElement = if let Body::Collapsed(summary) = &row.body {
             div()
@@ -661,7 +846,17 @@ impl ThreadView {
         } else {
             line = line.child(div().w(px(28.)).flex_none());
         }
-        line.child(column).into_any_element()
+        let id = row.id.clone();
+        line.child(column)
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let at = (f32::from(event.position.x), f32::from(event.position.y));
+                    this.open_menu(&id, at, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .into_any_element()
     }
 }
 
@@ -783,6 +978,173 @@ impl Render for ThreadView {
         let problem = self.avatars.read(cx).problem().map(str::to_owned);
         let notice = self.store.read(cx).notice().cloned();
         let open = self.store.read(cx).chat_id().is_some();
+        let editing = self.store.read(cx).editing().cloned();
+        let reply = self.store.read(cx).reply_to().cloned();
+        // The line over the box that says what the box is for right now.
+        let pending = editing
+            .as_ref()
+            .map(|editing| (editing.banner.clone(), CANCEL_EDIT_TIP))
+            .or_else(|| reply.map(|reply| (reply.preview, CANCEL_REPLY_TIP)));
+        let pending_bar = pending.filter(|_| open).map(|(text, _tip)| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px(px(14.))
+                .py(px(6.))
+                .bg(color(t.bg_elev))
+                .border_t_1()
+                .border_color(color(t.border_soft))
+                .text_size(px(t.scaled(12.5)))
+                .text_color(color(t.text_dim))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .border_l_2()
+                        .border_color(color(t.accent))
+                        .pl(px(9.))
+                        .child(text),
+                )
+                .child(
+                    div()
+                        .id("cancel-pending")
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(t.bg_hover)))
+                        .child("\u{2715}")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.cancel_pending(window, cx)),
+                        ),
+                )
+        });
+        let popup = self.popup.clone().and_then(|popup| {
+            let store = self.store.read(cx);
+            let (chat, message) = (store.chat(cx)?, store.message(&popup.message_id, cx)?);
+            let panel = div()
+                .p(px(5.))
+                .rounded(px(8.))
+                .bg(color(t.bg_elev))
+                .border_1()
+                .border_color(color(t.border))
+                .text_color(color(t.text))
+                .text_size(px(t.scaled(13.)))
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_popup(cx)));
+            let panel = if popup.picker {
+                panel
+                    .w(px(t.scaled(196.)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .children(EMOJI.iter().enumerate().map(|(n, emoji)| {
+                                div()
+                                    .id(("emoji", n))
+                                    .size(px(t.scaled(46.)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .text_size(px(t.scaled(20.)))
+                                    .hover(|style| style.bg(color(t.bg_hover)))
+                                    .child(*emoji)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pick_reaction(emoji, cx)
+                                    }))
+                            })),
+                    )
+            } else {
+                let now = chrono::Utc::now().timestamp_millis();
+                panel.min_w(px(t.scaled(190.))).children(
+                    menu_items(&chat, &message, now)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, item)| {
+                            div()
+                                .id(("message-menu", n))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_color(color(if item.danger { t.danger } else { t.text }))
+                                .hover(|style| style.bg(color(t.bg_hover)))
+                                .child(item.label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose(item.action, window, cx)
+                                }))
+                        }),
+                )
+            };
+            Some(
+                gpui::deferred(
+                    gpui::anchored()
+                        .position(gpui::point(px(popup.at.0), px(popup.at.1)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(panel),
+                )
+                .with_priority(1),
+            )
+        });
+        let asking = self.asking_delete.is_some().then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black().opacity(0.5))
+                .occlude()
+                .child(
+                    div()
+                        .w(px(t.scaled(380.)))
+                        .max_w(gpui::relative(0.9))
+                        .p(px(18.))
+                        .rounded(px(t.radius_lg))
+                        .bg(color(t.bg_elev))
+                        .border_1()
+                        .border_color(color(t.border))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(t.scaled(16.)))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(DELETE_TITLE),
+                        )
+                        .child(div().text_color(color(t.text_dim)).child(DELETE_TEXT))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .pt(px(6.))
+                                .child(
+                                    button("delete-cancel", "Cancel", Kind::Ghost, false, &t)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.answer_delete(false, cx)
+                                        })),
+                                )
+                                .child(
+                                    button(
+                                        "delete-confirm",
+                                        DELETE_CONFIRM,
+                                        Kind::Primary,
+                                        false,
+                                        &t,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.answer_delete(true, cx)),
+                                    ),
+                                ),
+                        ),
+                )
+        });
         let composer = open.then(|| {
             div()
                 .flex_none()
@@ -802,8 +1164,18 @@ impl Render for ThreadView {
                         .child(Textarea::new(&self.composer)),
                 )
                 .child(
-                    button("send", SEND_LABEL, Kind::Primary, false, &t)
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    button(
+                        "send",
+                        if editing.is_some() {
+                            SAVE_LABEL
+                        } else {
+                            SEND_LABEL
+                        },
+                        Kind::Primary,
+                        false,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
         });
 
@@ -814,6 +1186,14 @@ impl Render for ThreadView {
             .bg(color(t.bg))
             .text_color(color(t.text))
             .track_focus(&self.focus)
+            .relative()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                // Escape closes what this view has open before it reaches
+                // the window, which would close the chat.
+                if event.keystroke.key == "escape" && this.escape(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .children(header)
             .children((has_more && !empty).then(|| {
                 div()
@@ -869,7 +1249,10 @@ impl Render for ThreadView {
                             .update(cx, |avatars, cx| avatars.clear_problem(cx));
                     }))
             }))
+            .children(pending_bar)
             .children(composer)
+            .children(popup)
+            .children(asking)
     }
 }
 
@@ -1255,5 +1638,255 @@ mod tests {
                 .unwrap(),
             "meant for c1"
         );
+    }
+
+    /// The group chat open in a view, with one message of ours in it.
+    fn view_with_own(
+        cx: &mut TestAppContext,
+    ) -> (
+        crate::store::testing::Fixture,
+        Entity<Session>,
+        Entity<ThreadStore>,
+        gpui::WindowHandle<ThreadView>,
+    ) {
+        let (f, session, thread) = opened_app(cx);
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                json!({"id": "mine", "chatID": "c2", "isSender": true, "senderID": "me",
+                "text": "Tom &amp; I are late", "sortKey": "9",
+                "timestamp": (chrono::Utc::now() - chrono::Duration::seconds(60)).to_rfc3339()}),
+            ],
+        );
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| ThreadView::new(thread, session, avatars, window, cx)
+        });
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:mine")
+        });
+        cx.run_until_parked();
+        (f, session, thread, window)
+    }
+
+    #[gpui::test]
+    fn the_menu_replies_copies_and_opens_the_picker(cx: &mut TestAppContext) {
+        let (f, session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("t0001", (40.0, 60.0), cx);
+                assert_eq!(
+                    view.popup(),
+                    Some(&Popup {
+                        message_id: "t0001".into(),
+                        at: (40.0, 60.0),
+                        picker: false
+                    })
+                );
+                view.choose(Action::Reply, window, cx);
+                assert_eq!(view.popup(), None);
+            })
+            .unwrap();
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.reply_to().map(|r| r.message_id.clone())),
+            Some("t0001".into())
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::CopyText, window, cx);
+                assert_eq!(view.popup(), None);
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("Tom & I are late".into())
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::CopyId, window, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("mine".into())
+        );
+        // React swaps the menu for the picker, in the same place.
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("t0001", (40.0, 60.0), cx);
+                view.choose(Action::React, window, cx);
+                assert_eq!(
+                    view.popup(),
+                    Some(&Popup {
+                        message_id: "t0001".into(),
+                        at: (40.0, 60.0),
+                        picker: true
+                    })
+                );
+                view.pick_reaction("\u{1F44D}", cx);
+                assert_eq!(view.popup(), None);
+            })
+            .unwrap();
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .any(|m| m.id == "t0001" && !m.reactions.is_empty())
+        });
+        assert!(
+            !f.fake
+                .requests_to("/v1/chats/c2/messages/t0001/reactions")
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn an_edit_goes_through_the_message_box(cx: &mut TestAppContext) {
+        let (f, _session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("half a thought", window, cx);
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::Edit, window, cx);
+                assert_eq!(view.composer_text(cx), "Tom & I are late");
+                // Send saves the edit; it does not send a message.
+                view.set_composer_text("Tom & I are here", window, cx);
+                view.send(window, cx);
+            })
+            .unwrap();
+        until(cx, &thread, |t| t.editing().is_none());
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages/mine")
+                .iter()
+                .any(|r| r.method == "PUT")
+        );
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages")
+                .iter()
+                .all(|r| r.method != "POST")
+        );
+        // Cancelling an edit empties the box too.
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::Edit, window, cx);
+                assert_eq!(view.composer_text(cx), "Tom & I are here");
+                view.cancel_pending(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+        assert_eq!(thread.read_with(cx, |t, _| t.editing().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn an_edit_left_behind_is_not_kept_as_unsent_text(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::Edit, window, cx);
+            })
+            .unwrap();
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+    }
+
+    #[gpui::test]
+    fn deleting_asks_first(cx: &mut TestAppContext) {
+        let (f, session, _thread, window) = view_with_own(cx);
+        let deletes = || {
+            f.fake
+                .requests_to("/v1/chats/c2/messages/mine")
+                .iter()
+                .filter(|r| r.method == "DELETE")
+                .count()
+        };
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::DeleteForEveryone, window, cx);
+                assert_eq!(view.asking_delete(), Some("mine"));
+                view.answer_delete(false, cx);
+                assert_eq!(view.asking_delete(), None);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(deletes(), 0);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::DeleteForEveryone, window, cx);
+                view.answer_delete(true, cx);
+                assert_eq!(view.asking_delete(), None);
+            })
+            .unwrap();
+        until(cx, &session, |s| {
+            s.state().messages("c2").iter().all(|m| m.id != "mine")
+        });
+        assert_eq!(deletes(), 1);
+    }
+
+    #[gpui::test]
+    fn escape_closes_one_thing_per_press(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                assert!(!view.escape(window, cx));
+                view.open_menu("t0001", (1.0, 2.0), cx);
+                view.choose(Action::Reply, window, cx);
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::DeleteForEveryone, window, cx);
+                view.open_menu("mine", (1.0, 2.0), cx);
+                // The menu, then the question, then the reply.
+                assert!(view.escape(window, cx));
+                assert_eq!(view.popup(), None);
+                assert_eq!(view.asking_delete(), Some("mine"));
+                assert!(view.escape(window, cx));
+                assert_eq!(view.asking_delete(), None);
+            })
+            .unwrap();
+        assert!(thread.read_with(cx, |t, _| t.reply_to().is_some()));
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.escape(window, cx));
+                assert!(!view.escape(window, cx));
+            })
+            .unwrap();
+        assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
     }
 }

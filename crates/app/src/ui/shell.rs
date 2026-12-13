@@ -33,6 +33,7 @@ pub struct Shell {
     settings: Option<Entity<SettingsDialog>>,
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
+    thread_view: Entity<ThreadView>,
 }
 
 impl Shell {
@@ -47,7 +48,9 @@ impl Shell {
         let main = cx.new(|cx| MainLayout::new(session.clone(), avatars.clone(), cx));
         let thread_view =
             cx.new(|cx| ThreadView::new(thread.clone(), session.clone(), avatars, window, cx));
-        main.update(cx, |main, cx| main.set_thread(thread_view.into(), cx));
+        main.update(cx, |main, cx| {
+            main.set_thread(thread_view.clone().into(), cx)
+        });
         // The theme follows the settings and the system. It is applied here
         // as well as at start-up because building the window's root sets the
         // component library's own colours.
@@ -100,7 +103,12 @@ impl Shell {
             settings: None,
             focus,
             thread,
+            thread_view,
         }
+    }
+
+    pub fn thread_view(&self) -> &Entity<ThreadView> {
+        &self.thread_view
     }
 
     pub fn menu(&self) -> &Entity<MenuBar> {

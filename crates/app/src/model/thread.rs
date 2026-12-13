@@ -171,6 +171,8 @@ pub fn picture_box(pixels: Option<(u32, u32)>, max: f32) -> (f32, f32) {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionChip {
+    /// The reaction itself, for adding or taking away ours.
+    pub key: String,
     pub label: String,
     pub mine: bool,
 }
@@ -389,6 +391,7 @@ fn reactions_of(message: &Message, self_id: Option<&str>) -> Vec<ReactionChip> {
                     _ => false,
                 });
             ReactionChip {
+                key: reaction.key().unwrap_or_default().to_owned(),
                 label: format!(
                     "{} {}",
                     reaction.key().unwrap_or("?"),
@@ -873,18 +876,22 @@ mod tests {
             row.reactions,
             vec![
                 ReactionChip {
+                    key: "\u{1F44D}".into(),
                     label: "\u{1F44D} 2".into(),
                     mine: true
                 },
                 ReactionChip {
+                    key: "\u{2764}".into(),
                     label: "\u{2764} 5".into(),
                     mine: false
                 },
                 ReactionChip {
+                    key: String::new(),
                     label: "? 1".into(),
                     mine: false
                 },
                 ReactionChip {
+                    key: String::new(),
                     label: "? 1".into(),
                     mine: false
                 },
