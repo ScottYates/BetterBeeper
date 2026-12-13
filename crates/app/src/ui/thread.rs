@@ -27,7 +27,8 @@ use crate::model::composer::{
 use crate::model::format::{hue_for, initials};
 use crate::model::message_menu::{
     Action, CANCEL_EDIT_TIP, CANCEL_REPLY_TIP, DELETE_CONFIRM, DELETE_TEXT, DELETE_TITLE, EMOJI,
-    EditStep, Mark, SAVE_LABEL, mark as mark_of, menu_items, plain_text,
+    EditStep, Hover, Mark, SAVE_LABEL, SHOW_TIP, hover_buttons, mark as mark_of, menu_items,
+    plain_text,
 };
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
@@ -474,6 +475,50 @@ impl ThreadView {
         true
     }
 
+    /// A button beside a message was pressed, with the pointer at `at`.
+    pub fn hover(
+        &mut self,
+        action: Hover,
+        message_id: &str,
+        at: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        // Not from behind a dialog or a question.
+        if self.session.read(cx).covered() || self.asking_delete.is_some() {
+            return;
+        }
+        match action {
+            Hover::React => {
+                self.popup = Some(Popup {
+                    message_id: message_id.to_owned(),
+                    at,
+                    picker: true,
+                });
+                cx.notify();
+            }
+            Hover::More => self.open_menu(message_id, at, cx),
+            Hover::Hide => {
+                self.close_popup(cx);
+                self.session.update(cx, |session, cx| {
+                    session.set_message_hidden(message_id, true, cx)
+                });
+            }
+            Hover::DeleteHere => {
+                self.close_popup(cx);
+                self.session.update(cx, |session, cx| {
+                    session.delete_message_here(message_id, cx)
+                });
+            }
+        }
+    }
+
+    /// A folded message was clicked: it opens again.
+    pub fn show_message(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.set_message_hidden(message_id, false, cx)
+        });
+    }
+
     /// A click on a reply quote: go to the message it answers.
     pub fn open_quote(&mut self, message_id: &str, cx: &mut Context<Self>) {
         self.store
@@ -911,7 +956,12 @@ impl ThreadView {
             });
 
         let bubble: AnyElement = if let Body::Collapsed(summary) = &row.body {
+            let folded = row.id.clone();
             div()
+                .id(gpui::SharedString::from(format!("folded-{}", row.id)))
+                .cursor_pointer()
+                .tooltip(|window, cx| Tooltip::new(SHOW_TIP).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_message(&folded, cx)))
                 .flex()
                 .items_center()
                 .gap(px(7.))
@@ -1083,8 +1133,48 @@ impl ThreadView {
         } else {
             line = line.child(div().w(px(28.)).flex_none());
         }
+        // The buttons beside the bubble. They are not drawn until the
+        // pointer is on the row, and take no clicks until then: one of
+        // them deletes.
+        let folded = matches!(row.body, Body::Collapsed(_));
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .gap(px(1.))
+            .self_center()
+            .invisible()
+            .group_hover("msg-row", |style| style.visible())
+            .children(hover_buttons(folded).into_iter().map(|button| {
+                let id = row.id.clone();
+                div()
+                    .id(gpui::SharedString::from(format!(
+                        "hover-{:?}-{}",
+                        button.action, row.id
+                    )))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(t.scaled(24.)))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(t.scaled(12.5)))
+                    .text_color(color(t.text_dim))
+                    .hover(|style| style.bg(color(t.bg_hover)))
+                    .tooltip(move |window, cx| Tooltip::new(button.tip).build(window, cx))
+                    .child(button.glyph)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        let at = event.position();
+                        this.hover(button.action, &id, (f32::from(at.x), f32::from(at.y)), cx);
+                        cx.stop_propagation();
+                    }))
+            }));
         let id = row.id.clone();
-        line.child(column)
+        let line = if out {
+            line.child(buttons).child(column)
+        } else {
+            line.child(column).child(buttons)
+        };
+        line.group("msg-row")
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -2590,5 +2680,70 @@ mod tests {
                 .as_deref(),
             Some(crate::model::message_menu::TOO_FAR_BACK)
         );
+    }
+
+    #[gpui::test]
+    fn the_buttons_beside_a_message_fold_delete_and_open_the_menus(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        let body = |cx: &mut TestAppContext| {
+            thread.read_with(cx, |t, _| {
+                t.items().iter().find_map(|item| match item {
+                    ThreadItem::Message(row) if row.id == "mine" => Some(row.body.clone()),
+                    _ => None,
+                })
+            })
+        };
+        let press = |action, cx: &mut TestAppContext| {
+            window
+                .update(cx, |view, _, cx| view.hover(action, "mine", (5.0, 6.0), cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        // The picker and the menu open where the pointer is.
+        press(Hover::React, cx);
+        let popup = window
+            .update(cx, |view, _, _| view.popup().cloned())
+            .unwrap();
+        assert_eq!(
+            popup,
+            Some(Popup {
+                message_id: "mine".into(),
+                at: (5.0, 6.0),
+                picker: true
+            })
+        );
+        press(Hover::More, cx);
+        let popup = window
+            .update(cx, |view, _, _| view.popup().cloned())
+            .unwrap();
+        assert_eq!(
+            popup,
+            Some(Popup {
+                message_id: "mine".into(),
+                at: (5.0, 6.0),
+                picker: false
+            })
+        );
+        // Folded: one line stands for the message, and a click opens it.
+        press(Hover::Hide, cx);
+        // The line is the stored text, as in the Electron app.
+        assert_eq!(
+            body(cx),
+            Some(Body::Collapsed("Tom &amp; I are late".into()))
+        );
+        assert_eq!(
+            window
+                .update(cx, |view, _, _| view.popup().cloned())
+                .unwrap(),
+            None
+        );
+        window
+            .update(cx, |view, _, cx| view.show_message("mine", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(body(cx), Some(Body::Text(_))), "{:?}", body(cx));
+        // Deleted here: the row is gone.
+        press(Hover::DeleteHere, cx);
+        assert_eq!(body(cx), None);
     }
 }

@@ -181,6 +181,45 @@ pub fn refusal_text(window: &str, refusal: &ChatRefusal, now_ms: i64) -> String 
     }
 }
 
+/// A button shown beside a message while the pointer is on its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hover {
+    React,
+    Hide,
+    DeleteHere,
+    More,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoverButton {
+    pub action: Hover,
+    pub glyph: &'static str,
+    pub tip: &'static str,
+}
+
+pub const HIDDEN_NOTE: &str = "Message hidden";
+pub const SHOWN_NOTE: &str = "Message shown";
+pub const DELETED_HERE_NOTE: &str = "Deleted on this device";
+/// The tip on a folded message.
+pub const SHOW_TIP: &str = "Show this message";
+
+/// The buttons beside a message, as `wrapMessageRow` lists them. A folded
+/// message opens again from its own line, so it has no Hide.
+pub fn hover_buttons(folded: bool) -> Vec<HoverButton> {
+    let button = |action, glyph, tip| HoverButton { action, glyph, tip };
+    let mut buttons = vec![button(Hover::React, "\u{1F60A}", "React")];
+    if !folded {
+        buttons.push(button(Hover::Hide, "\u{1F441}", "Hide message"));
+    }
+    buttons.push(button(
+        Hover::DeleteHere,
+        "\u{1F5D1}",
+        "Delete on this device",
+    ));
+    buttons.push(button(Hover::More, "\u{22EF}", "More"));
+    buttons
+}
+
 /// The mark on a bubble.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -578,5 +617,28 @@ mod tests {
         assert!(Mark::Editing.grey_bubble());
         assert!(!Mark::NotEditable.grey_bubble());
         assert!(!Mark::None.grey_bubble());
+    }
+
+    #[test]
+    fn the_buttons_beside_a_message() {
+        let tips = |folded| -> Vec<(Hover, &str, &str)> {
+            hover_buttons(folded)
+                .into_iter()
+                .map(|b| (b.action, b.glyph, b.tip))
+                .collect()
+        };
+        assert_eq!(
+            tips(false),
+            [
+                (Hover::React, "\u{1F60A}", "React"),
+                (Hover::Hide, "\u{1F441}", "Hide message"),
+                (Hover::DeleteHere, "\u{1F5D1}", "Delete on this device"),
+                (Hover::More, "\u{22EF}", "More"),
+            ]
+        );
+        assert_eq!(
+            tips(true).iter().map(|b| b.0).collect::<Vec<_>>(),
+            [Hover::React, Hover::DeleteHere, Hover::More]
+        );
     }
 }

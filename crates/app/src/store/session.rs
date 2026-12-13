@@ -6,6 +6,7 @@ use crate::model::chat_actions::{
     CONFIRM_ATTEMPTS, CONFIRM_DELAY_MS, PINNED_NOTE, UNPINNED_NOTE, UNREAD_NOTE, UPDATED_NOTE,
     Verdict, archive_note, archive_override,
 };
+use crate::model::message_menu::{DELETED_HERE_NOTE, HIDDEN_NOTE, SHOWN_NOTE};
 use std::collections::HashSet;
 
 use crate::model::menu::{API_DOCS_URL, Command};
@@ -492,6 +493,45 @@ impl Session {
         let mut patch = serde_json::Map::new();
         patch.insert("textScale".to_owned(), Value::from(scale));
         self.save_settings(patch, cx);
+    }
+
+    /// Folds a message away on this device, or opens it again. Beeper is
+    /// not told.
+    pub fn set_message_hidden(&mut self, message_id: &str, hidden: bool, cx: &mut Context<Self>) {
+        if message_id.is_empty() {
+            return;
+        }
+        self.state_mut(cx).set_message_hidden(message_id, hidden);
+        let list: Vec<Value> = self
+            .state
+            .hidden_list()
+            .iter()
+            .cloned()
+            .map(Value::from)
+            .collect();
+        let mut patch = serde_json::Map::new();
+        patch.insert("hiddenMessages".to_owned(), Value::Array(list));
+        self.save_settings(patch, cx);
+        self.say(if hidden { HIDDEN_NOTE } else { SHOWN_NOTE }, false, cx);
+    }
+
+    /// Takes a message out of the thread on this device. Beeper keeps it.
+    pub fn delete_message_here(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if message_id.is_empty() {
+            return;
+        }
+        self.state_mut(cx).set_message_deleted(message_id, true);
+        let list: Vec<Value> = self
+            .state
+            .deleted_list()
+            .iter()
+            .cloned()
+            .map(Value::from)
+            .collect();
+        let mut patch = serde_json::Map::new();
+        patch.insert("deletedMessages".to_owned(), Value::Array(list));
+        self.save_settings(patch, cx);
+        self.say(DELETED_HERE_NOTE, false, cx);
     }
 
     /// Shows again the messages deleted on this device. Returns how many.
@@ -2052,6 +2092,34 @@ mod tests {
             assert!(s.share().is_some());
             s.sign_out(cx);
             assert!(s.share().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_message_is_folded_or_deleted_on_this_device_and_the_choice_is_saved(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let toast = |cx: &mut TestAppContext| {
+            session.read_with(cx, |s, _| s.toast().map(|t| t.text.clone()))
+        };
+        session.update(cx, |s, cx| s.set_message_hidden("m1", true, cx));
+        assert!(session.read_with(cx, |s, _| s.state().is_message_hidden("m1")));
+        assert_eq!(toast(cx).as_deref(), Some("Message hidden"));
+        session.update(cx, |s, cx| s.set_message_hidden("m2", true, cx));
+        session.update(cx, |s, cx| s.set_message_hidden("m1", false, cx));
+        assert!(!session.read_with(cx, |s, _| s.state().is_message_hidden("m1")));
+        assert_eq!(toast(cx).as_deref(), Some("Message shown"));
+        session.update(cx, |s, cx| s.delete_message_here("m3", cx));
+        assert!(session.read_with(cx, |s, _| s.state().is_message_deleted("m3")));
+        assert_eq!(toast(cx).as_deref(), Some("Deleted on this device"));
+        let service = f.backend.service().clone();
+        until_true(cx, "both lists saved", || {
+            let saved = service.settings_get();
+            saved.hidden_messages == ["m2"] && saved.deleted_messages == ["m3"]
         });
     }
 }

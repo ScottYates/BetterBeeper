@@ -33,6 +33,8 @@ pub struct Launch {
     /// Press Up in the empty message box, which opens the last own
     /// message for editing.
     pub edit: bool,
+    /// A message to fold away.
+    pub fold: Option<String>,
 }
 
 pub fn run() {
@@ -58,6 +60,7 @@ pub fn run_with(
         attach,
         share,
         edit,
+        fold,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -90,6 +93,7 @@ pub fn run_with(
         };
         let thread_for_menu = thread.clone();
         let session_for_share = session.clone();
+        let session_for_fold = session.clone();
         let opening = cx.open_window(options, {
             let session = session.clone();
             move |window, cx| {
@@ -153,6 +157,19 @@ pub fn run_with(
                                     10,
                                     cx,
                                 );
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                if let Some(message_id) = fold {
+                    let session = session_for_fold.clone();
+                    let mut done = false;
+                    cx.observe(&thread_for_menu, move |thread, cx| {
+                        if !done && thread.read(cx).message(&message_id, cx).is_some() {
+                            done = true;
+                            session.update(cx, |session, cx| {
+                                session.set_message_hidden(&message_id, true, cx)
                             });
                         }
                     })

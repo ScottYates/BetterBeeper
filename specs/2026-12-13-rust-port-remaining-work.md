@@ -47,6 +47,7 @@ item that is not marked done.
 | rc.9 | Share a message with other chats |
 | rc.10 | Arrow keys open and step an edit |
 | rc.11 | A reply quote jumps to its message; the edited message is a grey bubble with a blue line |
+| rc.12 | Buttons beside a message: react, hide, delete on this device, more |
 
 ## Stage 3: composer
 
@@ -94,8 +95,10 @@ Slice 3b2 (rc.10 for 3b2.1 and 3b2.4): the rest of acting on a message.
 - [x] 3b2.1 Up and Down arrows in an empty box step through own messages to
   edit (`handleArrow`, `stepEdit`, `explainNoEdit` and its wording in
   `composer-edit.js`); the "editing" and "not editable" marks on the bubble.
-- [ ] 3b2.2 Hover actions on a message row: the local delete (hide here
-  only, the list in settings) and fold (`thread.js`, "Fold a message away").
+- [x] 3b2.2 Buttons beside a message while the pointer is on its row:
+  React, Hide message, Delete on this device, More (`wrapMessageRow`). A
+  folded message is one line that opens again on a click. Both choices are
+  saved in the settings (`hiddenMessages`, `deletedMessages`).
 - [ ] 3b2.3 Select text within a bubble.
 - [x] 3b2.4 A click on a reply quote goes to the message it answers and
   lights it. The Electron app has no such click; Scott asked for it on
@@ -312,6 +315,16 @@ From the rc.10 review (arrow keys):
   steps with real keys or presses Down. Nothing tests the scroll in the
   view or the marks in the draw.
 - The Up key under an IME and on macOS is unverified.
+
+From rc.12 (hover buttons), before review:
+- A folded message's line shows the stored text, so `&amp;` is not decoded.
+  The Electron app reads the same field; whether it shows the same is not
+  checked.
+- The small "Hide this message" button beside a folded line in the Electron
+  app is not ported.
+- A fold or a local delete that could not be saved is not reported
+  (Electron: "Hidden for now, but this could not be saved").
+- The buttons are not in a screenshot: they need the pointer on a row.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day
