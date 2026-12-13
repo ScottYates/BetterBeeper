@@ -474,6 +474,12 @@ impl ThreadView {
         true
     }
 
+    /// A click on a reply quote: go to the message it answers.
+    pub fn open_quote(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        self.store
+            .update(cx, |store, cx| store.jump_to(message_id, cx));
+    }
+
     /// Whether the message box has the keyboard.
     pub fn composer_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         use gpui::Focusable as _;
@@ -707,7 +713,17 @@ impl ThreadView {
     fn render_message(&self, row: &MessageRow, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let out = row.outgoing;
-        let (bubble_bg, bubble_text, time_color, link_color) = if out {
+        let mark = {
+            let store = self.store.read(cx);
+            mark_of(
+                &row.id,
+                store.editing().map(|e| e.message_id.as_str()),
+                store.not_editable(),
+            )
+        };
+        // The message that is being edited is grey, so the accent line
+        // round it shows.
+        let (bubble_bg, bubble_text, time_color, link_color) = if out && !mark.grey_bubble() {
             let text = color(t.bubble_out_text);
             (color(t.bubble_out), text, text.opacity(0.72), text)
         } else {
@@ -1009,7 +1025,11 @@ impl ThreadView {
                     .child(author)
             }))
             .children(row.reply.clone().map(|reply| {
+                let target = reply.message_id.clone();
                 div()
+                    .id(gpui::SharedString::from(format!("quote-{}", row.id)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_quote(&target, cx)))
                     .border_l_2()
                     .border_color(color(t.accent))
                     .pl(px(9.))
@@ -1024,12 +1044,6 @@ impl ThreadView {
                     .child(reply.text)
             }))
             .child({
-                let store = self.store.read(cx);
-                let mark = mark_of(
-                    &row.id,
-                    store.editing().map(|e| e.message_id.as_str()),
-                    store.not_editable(),
-                );
                 let frame = div()
                     .min_w_0()
                     .max_w_full()
@@ -2549,5 +2563,32 @@ mod tests {
             })
             .unwrap();
         assert!(thread.read_with(cx, |t, _| t.editing().is_none()));
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_quote_goes_to_the_message_it_answers(cx: &mut TestAppContext) {
+        let (_f, session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, _, cx| view.open_quote("mine", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            thread
+                .read_with(cx, |t, _| t.lit().map(str::to_owned))
+                .as_deref(),
+            Some("mine")
+        );
+        // The view took the request and scrolled.
+        assert_eq!(thread.update(cx, |t, _| t.take_jump()), None);
+        // A message that is not loaded is said to be too far back.
+        window
+            .update(cx, |view, _, cx| view.open_quote("not-loaded", cx))
+            .unwrap();
+        assert_eq!(
+            session
+                .read_with(cx, |s, _| s.toast().map(|t| t.text.clone()))
+                .as_deref(),
+            Some(crate::model::message_menu::TOO_FAR_BACK)
+        );
     }
 }

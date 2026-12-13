@@ -191,6 +191,14 @@ pub enum Mark {
     NotEditable,
 }
 
+impl Mark {
+    /// The message that is open in the message box is drawn as a grey
+    /// bubble with the accent line round it, so the line can be seen.
+    pub fn grey_bubble(self) -> bool {
+        self == Mark::Editing
+    }
+}
+
 pub fn mark(id: &str, editing: Option<&str>, not_editable: Option<&str>) -> Mark {
     if editing == Some(id) {
         Mark::Editing
@@ -563,5 +571,12 @@ mod tests {
         assert_eq!(mark("a", None, Some("a")), Mark::NotEditable);
         assert_eq!(mark("a", Some("a"), Some("a")), Mark::Editing);
         assert_eq!(mark("a", Some("b"), Some("c")), Mark::None);
+    }
+
+    #[test]
+    fn only_the_message_being_edited_is_drawn_grey() {
+        assert!(Mark::Editing.grey_bubble());
+        assert!(!Mark::NotEditable.grey_bubble());
+        assert!(!Mark::None.grey_bubble());
     }
 }

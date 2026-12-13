@@ -46,6 +46,7 @@ item that is not marked done.
 | rc.8 | Mute, pin, archive, mark unread; toasts |
 | rc.9 | Share a message with other chats |
 | rc.10 | Arrow keys open and step an edit |
+| rc.11 | A reply quote jumps to its message; the edited message is a grey bubble with a blue line |
 
 ## Stage 3: composer
 
@@ -96,10 +97,13 @@ Slice 3b2 (rc.10 for 3b2.1 and 3b2.4): the rest of acting on a message.
 - [ ] 3b2.2 Hover actions on a message row: the local delete (hide here
   only, the list in settings) and fold (`thread.js`, "Fold a message away").
 - [ ] 3b2.3 Select text within a bubble.
-- [x] 3b2.4 The reply quote does not jump in the Electron app
-  (`replyQuoteNode` has no click), so there is nothing to port. The store
-  can scroll to a message and light it (`jump_to`); the arrow keys use it
-  and stage 4 will.
+- [x] 3b2.4 A click on a reply quote goes to the message it answers and
+  lights it. The Electron app has no such click; Scott asked for it on
+  2026-12-13. A message that is not loaded is said to be too far back;
+  fetching it comes with stage 4.4.
+- [x] 3b2.5 The message being edited is a grey bubble with the accent line
+  round it (Scott, 2026-12-13). The Electron style sheet keeps the bubble's
+  own colour.
 
 Slice 3c (rc.7): attachments.
 - [x] 3c.1 Attach button and file picker, chips for the files that wait,
@@ -304,8 +308,6 @@ From the rc.10 review (arrow keys):
 - The refusal toasts stay 2.6 seconds; Electron shows them for 4.5.
 - Each bubble sits in a 1 px frame, so rows are 2 px taller than in rc.9.
   The frame's corners do not follow a collapsed bubble.
-- In the dark theme the "editing" line has the colour of the own bubble, as
-  in Electron.
 - The key test has one own message, so its second half cannot fail. No test
   steps with real keys or presses Down. Nothing tests the scroll in the
   view or the marks in the draw.
