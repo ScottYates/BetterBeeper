@@ -389,16 +389,30 @@ From the rc.15 review (sidebar search):
 - After Escape takes a search off with a chat open, the keyboard is on the
   window, not in the message box. The Electron app does the same.
 
-From rc.16 (conversation search), before review:
+From the rc.16 review (conversation search):
 - Going to a match reads older pages one after the other (50 messages
   each, at most 100 pages). The Electron app moves a window onto the match
   without reading what is between. A match more than 5000 messages back is
-  said to be too far back.
+  said to be too far back. Speed on a long real chat is not measured.
+- A match only Beeper knows is shown from a fetched copy when the stored
+  history does not lead to it. What was round it is fetched afterwards
+  (`history_refresh`), so the thread can show it next to much newer
+  messages until then.
 - The match the arrows are on is lit across its row for 1.2 seconds. The
   Electron app keeps a mark on it.
 - A match that cannot be reached is said in a toast, not in the search row.
+- Marked in the Electron app and not here: sender names, reply quotes,
+  folded lines, file names.
+- A query in letters whose lower case is longer or position-dependent
+  (a dotted capital I, a final sigma) is counted and not marked.
+- Escape closes the search before a selection is dropped and before an
+  edit is cancelled; the Electron app cancels the edit first.
+- A page of only hidden messages does not move the paging forward, in a
+  seek and in scrolling alike. A page that fails ends a seek with the "too
+  far back" wording.
+- The search tests wait 400 ms of real time for the catch-up instead of
+  `history_drain`. The one-word test does not prove the merge.
 - The tests of the search store were not run against stubs first.
-- A line with a link in it shows marks but is still not selectable.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

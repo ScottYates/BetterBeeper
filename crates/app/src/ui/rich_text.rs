@@ -246,7 +246,21 @@ pub fn element(
                 },
             )
         });
-        let highlights: Vec<_> = gpui::combine_highlights(highlights, marks).collect();
+        let marked: Vec<_> = marks.clone().map(|(range, _)| range).collect();
+        let mark_color = color(tokens.warn).opacity(0.45);
+        let highlights: Vec<_> = gpui::combine_highlights(highlights, marks)
+            .map(|(range, mut style)| {
+                // The mark's background wins over the text's own, such as
+                // the one behind code.
+                if marked
+                    .iter()
+                    .any(|mark| mark.start <= range.start && range.end <= mark.end)
+                {
+                    style.background_color = Some(mark_color);
+                }
+                (range, style)
+            })
+            .collect();
         let words: AnyElement = if link_ranges.is_empty() {
             // Text that can be selected with the pointer and copied. A line
             // with a link in it is not: its link takes the click.

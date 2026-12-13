@@ -111,6 +111,8 @@ pub struct Session {
     active_chat: Option<String>,
     /// A chat and the message it is to be shown at.
     focus_message: Option<(String, String)>,
+    /// That message as Beeper gave it, when the store may not lead to it.
+    focus_extra: Option<Value>,
     live_status: EventStatus,
     /// What the live stream last said about itself: why it dropped, or
     /// when it will try again.
@@ -232,6 +234,7 @@ impl Session {
             busy: Busy::No,
             active_chat: None,
             focus_message: None,
+            focus_extra: None,
             live_status: EventStatus::Idle,
             live_detail: String::new(),
             window_active: true,
@@ -944,6 +947,7 @@ impl Session {
         self.active_chat = None;
         // A message of the account that is left is not shared any more.
         self.focus_message = None;
+        self.focus_extra = None;
         self.share = None;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
@@ -1329,6 +1333,7 @@ impl Session {
     /// does. The thread goes to the message once it has it.
     pub fn open_chat_at(&mut self, chat_id: &str, message_id: &str, cx: &mut Context<Self>) {
         self.focus_message = Some((chat_id.to_owned(), message_id.to_owned()));
+        self.focus_extra = None;
         if self.active_chat.as_deref() == Some(chat_id) {
             cx.notify();
         } else {
@@ -1336,6 +1341,22 @@ impl Session {
             self.subscribe_visible(cx);
             cx.notify();
         }
+    }
+
+    /// Opens a chat on a message that was fetched from Beeper. When the
+    /// stored history does not lead to it, the thread shows it from this
+    /// copy.
+    pub fn open_chat_at_with(&mut self, chat_id: &str, message: Value, cx: &mut Context<Self>) {
+        let Some(id) = message.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            return;
+        };
+        self.open_chat_at(chat_id, &id, cx);
+        self.focus_extra = Some(message);
+    }
+
+    /// The fetched copy of the message that is asked for, once.
+    pub fn take_focus_extra(&mut self) -> Option<Value> {
+        self.focus_extra.take()
     }
 
     /// The message the open chat is to be shown at.
@@ -1349,11 +1370,13 @@ impl Session {
     /// The thread has gone to the message, or cannot.
     pub fn clear_focus_message(&mut self) {
         self.focus_message = None;
+        self.focus_extra = None;
     }
 
     pub fn set_active_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
         // A message asked for belongs to the opening that asked for it.
         self.focus_message = None;
+        self.focus_extra = None;
         if self.active_chat == chat_id {
             return;
         }

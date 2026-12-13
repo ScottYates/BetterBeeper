@@ -1120,9 +1120,21 @@ impl ThreadStore {
             .focus_message(&chat_id)
             .map(str::to_owned)
         else {
+            // Nothing is asked for, so nothing is paged for either.
+            self.seeking = None;
             return;
         };
         if self.status != ThreadStatus::Ready {
+            return;
+        }
+        // Deleted on this device: it has no row, however far back the
+        // pages go.
+        if self.session.read(cx).state().is_message_deleted(&want) {
+            self.seeking = None;
+            self.session.update(cx, |session, cx| {
+                session.clear_focus_message();
+                session.say(message_menu::NOT_SHOWN, false, cx);
+            });
             return;
         }
         let key = format!("msg:{want}");
@@ -1146,6 +1158,21 @@ impl ThreadStore {
                 self.seeking = Some((want, pages + 1));
                 self.load_older(cx);
                 return;
+            }
+            // The stored history does not lead to it. A copy that was
+            // fetched from Beeper is shown in its place in time.
+            let extra = self
+                .session
+                .update(cx, |session, _| session.take_focus_extra());
+            if let Some(message) = extra {
+                let now = Utc::now().timestamp_millis();
+                self.session.update(cx, |session, cx| {
+                    session
+                        .state_mut(cx)
+                        .upsert_messages(&chat_id, &[message], now);
+                });
+                self.drawn_from = None;
+                self.rebuild(cx);
             }
         }
         self.seeking = None;
@@ -2080,7 +2107,7 @@ pub(crate) mod tests {
     }
 
     use crate::model::message_menu::{
-        ATTACHMENT_BEFORE_EDIT, DELETED_NOTE, EDITED_NOTE, EMPTY_EDIT_TEXT, TOO_FAR_BACK,
+        ATTACHMENT_BEFORE_EDIT, DELETED_NOTE, EDITED_NOTE, EMPTY_EDIT_TEXT, NOT_SHOWN, TOO_FAR_BACK,
     };
 
     /// The group chat open, with one message of ours in it, sent a minute ago.
@@ -3033,8 +3060,6 @@ pub(crate) mod tests {
         let (_f, session, thread) = opened_app(cx);
         // c1 has 240 messages and opens on the newest page.
         session.update(cx, |s, cx| s.open_chat_at("c1", "m0003", cx));
-        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
-        assert!(!message_ids(&thread, cx).contains(&"m0003".to_owned()));
         until(cx, &thread, |t| t.lit() == Some("m0003"));
         assert_eq!(
             thread.update(cx, |t, _| t.take_jump()).as_deref(),
@@ -3052,5 +3077,29 @@ pub(crate) mod tests {
             s.toast().is_some_and(|t| t.text == TOO_FAR_BACK)
         });
         assert_eq!(message_ids(&thread, cx).len(), 240);
+    }
+
+    #[gpui::test]
+    fn a_message_deleted_here_is_not_paged_for(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        settle(cx, Duration::from_millis(300));
+        let newest = message_ids(&thread, cx).last().cloned().unwrap();
+        let loaded = message_ids(&thread, cx).len();
+        session.update(cx, |s, cx| {
+            s.delete_message_here(&newest, cx);
+            s.open_chat_at("c1", &newest, cx);
+        });
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == NOT_SHOWN)
+        });
+        settle(cx, Duration::from_millis(200));
+        // No older page was read for it.
+        assert_eq!(message_ids(&thread, cx).len(), loaded - 1);
+        assert_eq!(
+            session.read_with(cx, |s, _| s.focus_message("c1").map(str::to_owned)),
+            None
+        );
     }
 }

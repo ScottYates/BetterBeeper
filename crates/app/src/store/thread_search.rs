@@ -7,6 +7,7 @@ use bb_core::search_nav::next_index;
 use gpui::{Context, Entity};
 use serde_json::Value;
 
+use crate::model::message_menu::MATCH_NOT_LOADED;
 use crate::model::thread_search::{
     LOCAL_LIMIT, Match, REMOTE_LIMIT, count_text, is_single_word, merge, terms_of,
 };
@@ -103,11 +104,17 @@ impl ThreadSearch {
         self.current = None;
         self.searching = false;
         self.token += 1;
+        // A match that was being gone to is not gone to any more.
+        self.session
+            .update(cx, |session, _| session.clear_focus_message());
         cx.notify();
     }
 
     /// Searches the open chat for `text` and goes to the oldest match.
     pub fn ask(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
         self.query = text.trim().to_owned();
         self.token += 1;
         let token = self.token;
@@ -148,7 +155,13 @@ impl ThreadSearch {
                 } else {
                     Vec::new()
                 };
-                merge(local, &remote, &query)
+                let matches = merge(local, &remote, &query);
+                // What only Beeper knew is fetched into the store, so the next
+                // search finds it there and the thread has what is round it.
+                if matches.iter().any(|found| found.remote) {
+                    service.history_refresh(&chat_id);
+                }
+                matches
             });
         cx.spawn(async move |this, cx| {
             let matches = work.await.unwrap_or_default();
@@ -158,7 +171,12 @@ impl ThreadSearch {
                     return;
                 }
                 this.searching = false;
-                this.matches = matches;
+                // A message deleted on this device has no row to go to.
+                let state = this.session.read(cx).state();
+                this.matches = matches
+                    .into_iter()
+                    .filter(|found| !state.is_message_deleted(&found.id))
+                    .collect();
                 cx.notify();
                 if !this.matches.is_empty() {
                     this.go_to(0, cx);
@@ -204,17 +222,20 @@ impl ThreadSearch {
             let (chat_id, id) = (chat_id.clone(), found.id.clone());
             move |service| async move {
                 let message = service.messages_get(&chat_id, &id).await.ok()?;
-                service.history_upsert(&chat_id, &message).ok()
+                service.history_upsert(&chat_id, &message).ok();
+                Some(message)
             }
         });
         cx.spawn(async move |this, cx| {
-            work.await;
+            let message = work.await.flatten();
             this.update(cx, |this, cx| {
-                if this.token == token && this.current == Some(index) {
-                    this.session.update(cx, |session, cx| {
-                        session.open_chat_at(&chat_id, &found.id, cx)
-                    });
+                if this.token != token || this.current != Some(index) {
+                    return;
                 }
+                this.session.update(cx, |session, cx| match message {
+                    Some(message) => session.open_chat_at_with(&chat_id, message, cx),
+                    None => session.say(MATCH_NOT_LOADED, true, cx),
+                });
             })
             .ok();
         })
@@ -229,6 +250,7 @@ mod tests {
     use gpui::{AppContext, TestAppContext};
 
     use super::*;
+    use crate::model::message_menu::MATCH_NOT_LOADED;
     use crate::store::live;
     use crate::store::testing::{Fixture, settle, until};
     use crate::store::thread::{ThreadStatus, ThreadStore};
@@ -348,5 +370,61 @@ mod tests {
         thread.update(cx, |t, cx| t.close(cx));
         search.update(cx, |s, cx| s.open(cx));
         assert!(!search.read_with(cx, |s, _| s.is_open()));
+    }
+
+    #[gpui::test]
+    fn a_match_only_beeper_knows_is_fetched_and_shown(cx: &mut TestAppContext) {
+        let (f, session, thread, search) = opened(cx);
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        settle(cx, Duration::from_millis(300));
+        let ghost = serde_json::json!({"id": "ghost", "chatID": "c2", "text": "a zebra crossed",
+            "senderName": "Ana", "timestamp": "2020-01-01T00:00:00Z", "sortKey": "0"});
+        f.fake.serve_json(
+            "/v1/messages/search",
+            serde_json::json!({"items": [ghost.clone()]}),
+        );
+        // Beeper finds it and then does not give it: said, and nothing moves.
+        search.update(cx, |s, cx| {
+            s.open(cx);
+            s.ask("zebra", cx);
+        });
+        until(cx, &search, |s| !s.searching());
+        assert_eq!(search.read_with(cx, |s, _| s.matches().len()), 1);
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == MATCH_NOT_LOADED)
+        });
+        assert_eq!(
+            session.read_with(cx, |s, _| s.focus_message("c2").map(str::to_owned)),
+            None
+        );
+        // Now Beeper gives it: the thread shows it, though the store had
+        // nothing older to page through.
+        f.fake.serve_json("/v1/chats/c2/messages/ghost", ghost);
+        search.update(cx, |s, cx| s.ask("zebra ", cx));
+        until(cx, &thread, |t| t.lit() == Some("ghost"));
+        // Closing the search stops a jump that is still wanted.
+        session.update(cx, |s, cx| s.open_chat_at("c2", "never", cx));
+        search.update(cx, |s, cx| s.close(cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.focus_message("c2").map(str::to_owned)),
+            None
+        );
+        // A search that is not open asks nothing.
+        search.update(cx, |s, cx| s.ask("zebra", cx));
+        assert!(search.read_with(cx, |s, _| s.query().is_empty() && s.terms().is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_message_deleted_on_this_device_is_not_a_match(cx: &mut TestAppContext) {
+        let (_f, session, _thread, search) = opened(cx);
+        session.update(cx, |s, cx| s.delete_message_here("m0235", cx));
+        search.update(cx, |s, cx| {
+            s.open(cx);
+            s.ask("message 235", cx);
+        });
+        until(cx, &search, |s| !s.searching());
+        assert!(search.read_with(cx, |s, _| s.matches().is_empty()));
+        assert_eq!(search.read_with(cx, |s, _| s.count_text()), "No matches");
     }
 }

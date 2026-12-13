@@ -637,6 +637,24 @@ impl ThreadView {
         cx.notify();
     }
 
+    fn search_box_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.search_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Takes the conversation's search off without moving the keyboard.
+    /// True when it was open.
+    pub fn dismiss_search(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.search.read(cx).is_open() {
+            return false;
+        }
+        self.drop_search_box();
+        self.search.update(cx, |search, cx| search.close(cx));
+        cx.notify();
+        true
+    }
+
     fn drop_search_box(&mut self) {
         self.typed += 1;
         self.last_typed.clear();
@@ -872,7 +890,13 @@ impl ThreadView {
         if let Some(id) = self.store.update(cx, |store, _| store.take_jump()) {
             let key = format!("msg:{id}");
             if let Some(ix) = fresh.iter().position(|(item, _)| *item == key) {
-                self.list.scroll_to_reveal_item(ix);
+                // The message goes to the top. Revealing it adds up the
+                // heights of the rows on the way, and rows that were never
+                // drawn have none, so a jump down would land short.
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(0.),
+                });
             }
         }
         self.listed = fresh;
@@ -1912,7 +1936,11 @@ impl Render for ThreadView {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                // In the search box a paste is the box's own.
+                if this.search_box_focused(window, cx) {
+                    return;
+                }
                 if this.paste(cx) {
                     cx.stop_propagation();
                 }
@@ -3290,5 +3318,40 @@ mod tests {
             .advance_clock(std::time::Duration::from_millis(300));
         cx.run_until_parked();
         assert_eq!(search.read_with(cx, |s, _| s.query().to_owned()), "");
+    }
+
+    #[gpui::test]
+    fn a_jump_puts_the_message_at_the_top_whichever_way_it_goes(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| ThreadView::new(thread, session, avatars, window, cx)
+        });
+        // All 240 messages of c1, paged in by going to an old one.
+        session.update(cx, |s, cx| s.open_chat_at("c1", "m0003", cx));
+        until(cx, &thread, |t| t.lit() == Some("m0003"));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let top = |vcx: &mut gpui::VisualTestContext| {
+            let ix = window
+                .update(vcx, |view, _, _| view.list.logical_scroll_top().item_ix)
+                .unwrap();
+            thread.read_with(vcx, |t, _| t.items()[ix].key())
+        };
+        assert_eq!(top(&mut vcx), "msg:m0003");
+        // Down, over rows that were never drawn.
+        thread.update(&mut vcx, |t, cx| t.jump_to("m0200", cx));
+        draw(&mut vcx);
+        assert_eq!(top(&mut vcx), "msg:m0200");
+        thread.update(&mut vcx, |t, cx| t.jump_to("m0100", cx));
+        draw(&mut vcx);
+        assert_eq!(top(&mut vcx), "msg:m0100");
     }
 }

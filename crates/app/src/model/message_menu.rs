@@ -141,6 +141,11 @@ pub const ATTACHMENT_BEFORE_EDIT: &str = "Send or remove the attachment before e
 /// Said when a quote points at a message that is not loaded.
 pub const TOO_FAR_BACK: &str = "That message is further back than this chat has loaded.";
 
+/// Said when a message that is asked for is deleted on this device.
+pub const NOT_SHOWN: &str = "That message is deleted on this device.";
+/// Said when Beeper does not give a match it found.
+pub const MATCH_NOT_LOADED: &str = "Could not load that match.";
+
 /// How long ago, in the short form of the Electron app's `relative`.
 pub fn relative(then_ms: i64, now_ms: i64) -> String {
     let seconds = ((now_ms - then_ms) as f64 / 1000.0).round() as i64;

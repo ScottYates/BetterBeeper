@@ -181,6 +181,14 @@ impl Shell {
                 sidebar.update(cx, |sidebar, cx| sidebar.clear_filter(cx));
                 return true;
             }
+            // The conversation's search closes before the conversation,
+            // wherever the keyboard is.
+            if self
+                .thread_view
+                .update(cx, |view, cx| view.dismiss_search(cx))
+            {
+                return true;
+            }
             if self.thread.read(cx).chat_id().is_some() {
                 self.thread.update(cx, |thread, cx| thread.close(cx));
                 return true;
@@ -978,6 +986,15 @@ mod tests {
         vcx.run_until_parked();
         assert_eq!(search.read_with(&vcx, |s, _| s.current()), Some(0));
         // Escape closes the search; the chat stays open.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!search.read_with(&vcx, |s, _| s.is_open()));
+        assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
+        // The same with the keyboard on the window and not in the thread.
+        vcx.simulate_keystrokes(find);
+        vcx.run_until_parked();
+        assert!(search.read_with(&vcx, |s, _| s.is_open()));
+        vcx.update(|window, cx| shell.update(cx, |shell, cx| window.focus(&shell.focus, cx)));
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         assert!(!search.read_with(&vcx, |s, _| s.is_open()));
