@@ -53,6 +53,8 @@ pub struct ThreadStore {
     reply: Option<ReplyTo>,
     editing: Option<Editing>,
     attachments: Vec<PendingAttachment>,
+    /// How many uploads of this round have not been answered.
+    uploading: usize,
     /// Goes up when the box is sent or its chat left, so an upload that
     /// finishes afterwards is not added to the next message.
     uploads: u64,
@@ -69,6 +71,13 @@ pub struct ThreadStore {
 pub struct Notice {
     pub text: String,
     pub error: bool,
+}
+
+/// Why a file was not uploaded.
+enum Refused {
+    TooBig(u64),
+    Folder,
+    Failed(String),
 }
 
 /// The message a reply will answer.
@@ -118,6 +127,7 @@ impl ThreadStore {
             reply: None,
             editing: None,
             attachments: Vec::new(),
+            uploading: 0,
             uploads: 0,
             notice: None,
             restored: None,
@@ -533,6 +543,16 @@ impl ThreadStore {
         &self.attachments
     }
 
+    /// How many files are on their way to Beeper for the message box.
+    pub fn uploading(&self) -> usize {
+        self.uploading
+    }
+
+    /// One upload of this round was answered.
+    fn upload_done(&mut self) {
+        self.uploading = self.uploading.saturating_sub(1);
+    }
+
     pub fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.attachments.len() {
             self.attachments.remove(index);
@@ -561,6 +581,8 @@ impl ThreadStore {
         // Sizes are read off the main thread, with the uploads.
         let backend = self.session.read(cx).backend().clone();
         let round = self.uploads;
+        self.uploading += paths.len();
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let mut done = 0;
             for path in paths {
@@ -569,15 +591,20 @@ impl ThreadStore {
                     .run({
                         let path = path.clone();
                         move |service| async move {
-                            let size = tokio::fs::metadata(&path).await.map(|m| m.len());
-                            match (size, limit) {
-                                (Ok(size), Some(limit)) if size > limit => Err(Ok(size)),
-                                (Err(error), _) => Err(Err(error.to_string())),
-                                _ => service
-                                    .assets_upload(&path)
-                                    .await
-                                    .map_err(|error| Err(error.to_string())),
+                            let about = match tokio::fs::metadata(&path).await {
+                                Ok(about) => about,
+                                Err(error) => return Err(Refused::Failed(error.to_string())),
+                            };
+                            if !about.is_file() {
+                                return Err(Refused::Folder);
                             }
+                            if limit.is_some_and(|limit| about.len() > limit) {
+                                return Err(Refused::TooBig(about.len()));
+                            }
+                            service
+                                .assets_upload(&path)
+                                .await
+                                .map_err(|error| Refused::Failed(error.to_string()))
                         }
                     })
                     .await;
@@ -590,6 +617,8 @@ impl ThreadStore {
                         {
                             return false;
                         }
+                        this.upload_done();
+                        cx.notify();
                         match answer {
                             Some(Ok(upload)) => {
                                 match PendingAttachment::from_upload(&upload, &name, "") {
@@ -610,12 +639,16 @@ impl ThreadStore {
                                     }
                                 }
                             }
-                            Some(Err(Ok(size))) => {
+                            Some(Err(Refused::TooBig(size))) => {
                                 let limit = limit.unwrap_or_default();
                                 this.say(composer::too_big_text(&name, size, limit), true, cx);
                                 false
                             }
-                            Some(Err(Err(message))) => {
+                            Some(Err(Refused::Folder)) => {
+                                this.say(composer::folder_text(&name), true, cx);
+                                false
+                            }
+                            Some(Err(Refused::Failed(message))) => {
                                 this.say(composer::upload_failed_text(&message), true, cx);
                                 false
                             }
@@ -670,18 +703,26 @@ impl ThreadStore {
             }
         });
         let round = self.uploads;
+        self.uploading += 1;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 if this.chat_id.as_deref() != Some(chat_id.as_str()) || this.uploads != round {
                     return;
                 }
+                this.upload_done();
+                cx.notify();
                 match answer {
                     Some(Ok(upload)) => match PendingAttachment::from_upload(&upload, &name, &mime)
                     {
                         Some(pending) => {
                             this.attachments.push(pending);
-                            this.say(composer::attached_text(1), false, cx);
+                            cx.notify();
+                            // A refusal said meanwhile stays; it matters more.
+                            if !this.notice.as_ref().is_some_and(|notice| notice.error) {
+                                this.say(composer::attached_text(1), false, cx);
+                            }
                         }
                         None => this.say(
                             composer::upload_failed_text("Beeper gave no upload id."),
@@ -741,6 +782,12 @@ impl ThreadStore {
     /// Sends text to the open chat. True when the text was taken, so the
     /// message box can be emptied.
     pub fn send_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        // A file on its way would miss this message. The text stays in the
+        // box until the file is there.
+        if self.uploading > 0 {
+            self.say(composer::UPLOADING_TEXT, true, cx);
+            return false;
+        }
         let queue = composer::send_queue(text, &self.attachments);
         if queue.is_empty() {
             return false;
@@ -865,6 +912,7 @@ impl ThreadStore {
             self.editing = None;
             self.attachments.clear();
             self.uploads += 1;
+            self.uploading = 0;
             match active {
                 Some(chat_id) => self.begin_open(chat_id, cx),
                 None => {
@@ -2348,7 +2396,7 @@ pub(crate) mod tests {
         until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
         settle(cx, Duration::from_millis(200));
         // The failing one was not recorded as sent and the second never left.
-        assert!(posts(&f, "c1").is_empty() || posts(&f, "c1").len() == 1);
+        assert_eq!(posts(&f, "c1").len(), 1);
         let bubbles = session.read_with(cx, |s, _| {
             s.state()
                 .messages("c1")
@@ -2360,6 +2408,85 @@ pub(crate) mod tests {
         assert_eq!(
             thread.update(cx, |t, _| t.take_restored()),
             Some(("c1".into(), "look".into()))
+        );
+    }
+
+    #[gpui::test]
+    fn a_send_waits_for_a_file_that_is_still_uploading(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("one.png", 5)]);
+        thread.update(cx, |t, cx| {
+            t.attach_paths(paths, None, false, cx);
+            assert_eq!(t.uploading(), 1);
+            // Too soon: the text stays in the box and the reason is said.
+            assert!(!t.send_text("caption", cx));
+            assert_eq!(
+                t.notice().cloned(),
+                Some(Notice {
+                    text: composer::UPLOADING_TEXT.into(),
+                    error: true
+                })
+            );
+        });
+        until(cx, &thread, |t| {
+            t.uploading() == 0 && t.attachments().len() == 1
+        });
+        assert!(posts(&f, "c1").is_empty());
+        assert!(thread.update(cx, |t, cx| t.send_text("caption", cx)));
+        until_true(cx, "it went out", || posts(&f, "c1").len() == 1);
+        assert_eq!(posts(&f, "c1")[0]["attachment"]["fileName"], "one.png");
+    }
+
+    #[gpui::test]
+    fn an_upload_that_finishes_after_the_chat_was_left_is_not_added_to_another(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("one.png", 5)]);
+        thread.update(cx, |t, cx| {
+            t.attach_paths(paths, None, true, cx);
+            t.attach_bytes(vec![1, 2], "pasted-image.png", "image/png", 10, cx);
+            t.open("c2", cx);
+            assert_eq!(t.uploading(), 0);
+        });
+        until_true(cx, "the uploads were answered", || {
+            f.fake.requests_to("/v1/assets/upload").len() == 2
+        });
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        settle(cx, Duration::from_millis(200));
+        assert!(thread.read_with(cx, |t, _| t.attachments().is_empty()));
+        assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn a_folder_is_refused_by_name_and_a_refusal_is_not_covered_up(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Photos");
+        std::fs::create_dir(&folder).unwrap();
+        thread.update(cx, |t, cx| {
+            t.attach_paths(vec![folder], Some(1000), true, cx)
+        });
+        until(cx, &thread, |t| t.notice().is_some());
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: "Photos is a folder. Only files can be attached.".into(),
+                error: true
+            })
+        );
+        assert!(f.fake.requests_to("/v1/assets/upload").is_empty());
+        // A refusal for one paste stays when another paste is attached.
+        thread.update(cx, |t, cx| {
+            t.attach_bytes(vec![0; 50], "big.png", "image/png", 10, cx);
+            t.attach_bytes(vec![1], "small.png", "image/png", 10, cx);
+        });
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().map(|n| n.error)),
+            Some(true)
         );
     }
 }

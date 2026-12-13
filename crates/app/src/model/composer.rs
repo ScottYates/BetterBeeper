@@ -186,6 +186,31 @@ pub fn pasted_name(extension: &str) -> String {
     format!("pasted-image.{extension}")
 }
 
+pub const UPLOADING_TEXT: &str = "A file is still uploading. Send when it has finished.";
+pub const UPLOADING_CHIP: &str = "Uploading\u{2026}";
+
+pub fn folder_text(name: &str) -> String {
+    format!("{name} is a folder. Only files can be attached.")
+}
+
+/// A pasted picture as it is uploaded. Windows can hand over a
+/// screenshot as an uncompressed bitmap of many megabytes; that is turned
+/// into a PNG. Gives the bytes, the file ending and the type.
+pub fn web_picture(bytes: Vec<u8>, extension: &str, mime: &str) -> (Vec<u8>, String, String) {
+    let as_it_is = |bytes| (bytes, extension.to_owned(), mime.to_owned());
+    if mime != "image/bmp" {
+        return as_it_is(bytes);
+    }
+    let Ok(picture) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp) else {
+        return as_it_is(bytes);
+    };
+    let mut png = Vec::new();
+    match picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png) {
+        Ok(()) => (png, "png".to_owned(), "image/png".to_owned()),
+        Err(_) => as_it_is(bytes),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +384,34 @@ mod tests {
         assert_eq!(attached_text(3), "Attached 3 files");
         assert_eq!(upload_failed_text("no room"), "Upload failed: no room");
         assert_eq!(pasted_name("png"), "pasted-image.png");
+    }
+
+    #[test]
+    fn a_pasted_bitmap_is_uploaded_as_a_png() {
+        let mut bmp = Vec::new();
+        image::RgbImage::from_pixel(40, 30, image::Rgb([9, 99, 199]))
+            .write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        let (bytes, extension, mime) = web_picture(bmp.clone(), "bmp", "image/bmp");
+        assert_eq!((extension.as_str(), mime.as_str()), ("png", "image/png"));
+        assert!(bytes.len() < bmp.len());
+        let back = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+        assert_eq!((back.width(), back.height()), (40, 30));
+        assert_eq!(back.to_rgb8().get_pixel(3, 3), &image::Rgb([9, 99, 199]));
+        // What the web already shows is left alone.
+        let png = bytes.clone();
+        assert_eq!(
+            web_picture(png.clone(), "png", "image/png"),
+            (png, "png".to_owned(), "image/png".to_owned())
+        );
+        // Bytes that are not the picture they claim to be are left alone too.
+        assert_eq!(
+            web_picture(vec![1, 2, 3], "bmp", "image/bmp"),
+            (vec![1, 2, 3], "bmp".to_owned(), "image/bmp".to_owned())
+        );
+        assert_eq!(
+            folder_text("Photos"),
+            "Photos is a folder. Only files can be attached."
+        );
     }
 }

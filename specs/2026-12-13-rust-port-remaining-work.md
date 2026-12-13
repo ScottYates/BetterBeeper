@@ -42,6 +42,7 @@ item that is not marked done.
 | rc.4 | Picture viewer |
 | rc.5 | Message box and sending |
 | rc.6 | Message menu, reply, reactions, edit, delete for everyone |
+| rc.7 | Attach files: button, paste, drop |
 
 ## Stage 3: composer
 
@@ -190,6 +191,24 @@ From the viewer review:
 - No test sends a real scroll event or clicks a toolbar button.
 - Whether focus returns to the main window when the viewer closes is
   unverified.
+
+From the attachments review (slice 3c):
+- After a failed message the rest of its queue is lost, and a file-only
+  bubble reads "[text]" with no file name. The Electron app does the same.
+  The unsent files could go back as chips.
+- Two sends in quick succession can interleave their messages.
+- The picker attaches to the chat that is open when it closes.
+- The focus does not return to the box after attaching.
+- Drop: the tint covers only the message list; no hint text; a drop with no
+  chat open or on the chat list does nothing. No tooltips on the paperclip or
+  a chip's remove.
+- The chip strip has no height limit.
+- Pasted pictures are all named `pasted-image.<ending>` (the Electron app
+  numbers them).
+- The Paste action route, the drop route and the picker have no test; the
+  methods behind them do. Which picture format Windows puts first on the
+  clipboard is unverified.
+- Core reads a whole file into memory to upload it (now limited to 100 MB).
 
 From the message actions review (slice 3b):
 - Escape with the focus outside the thread (in the sidebar) closes the chat
