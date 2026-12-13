@@ -337,7 +337,7 @@ mod tests {
         );
         // A file with no text is a send too.
         assert_eq!(
-            send_queue("", &[a.clone()]),
+            send_queue("", std::slice::from_ref(&a)),
             [Outgoing {
                 text: None,
                 attachment: Some(a)

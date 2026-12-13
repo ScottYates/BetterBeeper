@@ -15,7 +15,7 @@ use gpui::{Context, Entity};
 use serde_json::{Value, json};
 
 use super::session::Session;
-use crate::model::composer;
+use crate::model::composer::{self, PendingAttachment};
 use crate::model::message_menu::{self, EditStep};
 use crate::model::thread::{ThreadItem, items, renderable};
 
@@ -52,6 +52,10 @@ pub struct ThreadStore {
     reacting: HashSet<(String, String)>,
     reply: Option<ReplyTo>,
     editing: Option<Editing>,
+    attachments: Vec<PendingAttachment>,
+    /// Goes up when the box is sent or its chat left, so an upload that
+    /// finishes afterwards is not added to the next message.
+    uploads: u64,
     notice: Option<Notice>,
     /// The chat and text of a send that surely failed.
     restored: Option<(String, String)>,
@@ -113,6 +117,8 @@ impl ThreadStore {
             reacting: HashSet::new(),
             reply: None,
             editing: None,
+            attachments: Vec::new(),
+            uploads: 0,
             notice: None,
             restored: None,
             sends: 0,
@@ -521,12 +527,224 @@ impl ThreadStore {
         .detach();
     }
 
+    /// The files that are uploaded and wait to be sent with the next
+    /// message.
+    pub fn attachments(&self) -> &[PendingAttachment] {
+        &self.attachments
+    }
+
+    pub fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.attachments.len() {
+            self.attachments.remove(index);
+            cx.notify();
+        }
+    }
+
+    /// Uploads files and adds them to the message box. A file over
+    /// `limit` bytes is refused by name. `announce` says how many were
+    /// attached, as after a paste or a drop.
+    pub fn attach_paths(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        limit: Option<u64>,
+        announce: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        let name_of = |path: &std::path::Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        // Sizes are read off the main thread, with the uploads.
+        let backend = self.session.read(cx).backend().clone();
+        let round = self.uploads;
+        cx.spawn(async move |this, cx| {
+            let mut done = 0;
+            for path in paths {
+                let name = name_of(&path);
+                let answer = backend
+                    .run({
+                        let path = path.clone();
+                        move |service| async move {
+                            let size = tokio::fs::metadata(&path).await.map(|m| m.len());
+                            match (size, limit) {
+                                (Ok(size), Some(limit)) if size > limit => Err(Ok(size)),
+                                (Err(error), _) => Err(Err(error.to_string())),
+                                _ => service
+                                    .assets_upload(&path)
+                                    .await
+                                    .map_err(|error| Err(error.to_string())),
+                            }
+                        }
+                    })
+                    .await;
+                let kept = this
+                    .update(cx, |this, cx| {
+                        // The chat was left, or the box was sent, while
+                        // this was uploading: it is not added to another.
+                        if this.chat_id.as_deref() != Some(chat_id.as_str())
+                            || this.uploads != round
+                        {
+                            return false;
+                        }
+                        match answer {
+                            Some(Ok(upload)) => {
+                                match PendingAttachment::from_upload(&upload, &name, "") {
+                                    Some(pending) => {
+                                        this.attachments.push(pending);
+                                        cx.notify();
+                                        true
+                                    }
+                                    None => {
+                                        this.say(
+                                            composer::upload_failed_text(
+                                                "Beeper gave no upload id.",
+                                            ),
+                                            true,
+                                            cx,
+                                        );
+                                        false
+                                    }
+                                }
+                            }
+                            Some(Err(Ok(size))) => {
+                                let limit = limit.unwrap_or_default();
+                                this.say(composer::too_big_text(&name, size, limit), true, cx);
+                                false
+                            }
+                            Some(Err(Err(message))) => {
+                                this.say(composer::upload_failed_text(&message), true, cx);
+                                false
+                            }
+                            None => false,
+                        }
+                    })
+                    .unwrap_or(false);
+                if kept {
+                    done += 1;
+                }
+            }
+            if done > 0 && announce {
+                this.update(cx, |this, cx| {
+                    // A refusal said meanwhile stays; it matters more.
+                    if !this.notice.as_ref().is_some_and(|notice| notice.error) {
+                        this.say(composer::attached_text(done), false, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Uploads bytes that are not a file, such as a pasted picture.
+    pub fn attach_bytes(
+        &mut self,
+        data: Vec<u8>,
+        file_name: &str,
+        mime_type: &str,
+        limit: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        if data.len() as u64 > limit {
+            self.say(
+                composer::too_big_text(file_name, data.len() as u64, limit),
+                true,
+                cx,
+            );
+            return;
+        }
+        let (name, mime) = (file_name.to_owned(), mime_type.to_owned());
+        let work = self.session.read(cx).backend().run({
+            let (name, mime) = (name.clone(), mime.clone());
+            move |service| async move {
+                service
+                    .assets_upload_bytes(data, Some(&name), Some(&mime))
+                    .await
+            }
+        });
+        let round = self.uploads;
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.chat_id.as_deref() != Some(chat_id.as_str()) || this.uploads != round {
+                    return;
+                }
+                match answer {
+                    Some(Ok(upload)) => match PendingAttachment::from_upload(&upload, &name, &mime)
+                    {
+                        Some(pending) => {
+                            this.attachments.push(pending);
+                            this.say(composer::attached_text(1), false, cx);
+                        }
+                        None => this.say(
+                            composer::upload_failed_text("Beeper gave no upload id."),
+                            true,
+                            cx,
+                        ),
+                    },
+                    Some(Err(error)) => {
+                        this.say(composer::upload_failed_text(&error.to_string()), true, cx)
+                    }
+                    None => {}
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts the bubble for one outgoing message into the chat and starts
+    /// its send. Gives the bubble's id and the answer to wait for.
+    fn begin_send(
+        &mut self,
+        chat: &Chat,
+        outgoing: &composer::Outgoing,
+        reply_to: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> (
+        String,
+        impl Future<Output = Option<bb_core::Result<Value>>> + use<>,
+    ) {
+        self.sends += 1;
+        let now = Utc::now().timestamp_millis();
+        let txn = composer::txn_id(now, self.sends);
+        let text = outgoing.text.clone().unwrap_or_default();
+        // The bubble goes in before the round trip: Beeper can deliver the
+        // real message while the answer is still on its way.
+        self.session.update(cx, |session, cx| {
+            let me = session
+                .state()
+                .self_user_id_for(chat.account_id.as_deref().unwrap_or_default())
+                .map(str::to_owned);
+            let bubble = composer::pending_message(chat, me.as_deref(), &text, reply_to, &txn, now);
+            session.state_mut(cx).upsert_message(&chat.id, &bubble, now);
+        });
+        let work = self.session.read(cx).backend().run({
+            let chat_id = chat.id.clone();
+            let message = SendMessage {
+                text: outgoing.text.clone(),
+                reply_to_message_id: reply_to.map(str::to_owned),
+                attachment: outgoing.attachment.as_ref().map(|a| a.payload()),
+            };
+            move |service| async move { service.messages_send(&chat_id, &message).await }
+        });
+        (txn, work)
+    }
+
     /// Sends text to the open chat. True when the text was taken, so the
     /// message box can be emptied.
     pub fn send_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let Some(text) = composer::sendable(text) else {
+        let queue = composer::send_queue(text, &self.attachments);
+        if queue.is_empty() {
             return false;
-        };
+        }
         let Some(chat) = self.chat(cx) else {
             return false;
         };
@@ -535,80 +753,88 @@ impl ThreadStore {
             return false;
         }
         self.notice = None;
+        self.attachments.clear();
+        self.uploads += 1;
         let reply_to = self.reply.take().map(|reply| reply.message_id);
-        self.sends += 1;
-        let now = Utc::now().timestamp_millis();
-        let txn = composer::txn_id(now, self.sends);
         let chat_id = chat.id.clone();
-        // The bubble goes in before the round trip: Beeper can deliver the
-        // real message while the answer is still on its way.
-        self.session.update(cx, |session, cx| {
-            let me = session
-                .state()
-                .self_user_id_for(chat.account_id.as_deref().unwrap_or_default())
-                .map(str::to_owned);
-            let bubble = composer::pending_message(
-                &chat,
-                me.as_deref(),
-                &text,
-                reply_to.as_deref(),
-                &txn,
-                now,
-            );
-            session.state_mut(cx).upsert_message(&chat_id, &bubble, now);
-        });
-        let work = self.session.read(cx).backend().run({
-            let chat_id = chat_id.clone();
-            let message = SendMessage {
-                text: Some(text.clone()),
-                reply_to_message_id: reply_to.clone(),
-                attachment: None,
-            };
-            move |service| async move { service.messages_send(&chat_id, &message).await }
-        });
+        cx.notify();
+        // One message after another, each waiting for the one before, and
+        // none after a failure.
+        // The first bubble is in before this returns. The rest follow,
+        // each when the one before has been answered.
+        let mut queue = queue.into_iter();
+        let Some(first) = queue.next() else {
+            return false;
+        };
+        let mut started = Some(self.begin_send(&chat, &first, reply_to.as_deref(), cx));
+        let mut text = first.text.unwrap_or_default();
         cx.spawn(async move |this, cx| {
-            let answer = work.await;
-            this.update(cx, |this, cx| match answer {
-                Some(Ok(sent)) => {
-                    // The bubble takes the id Beeper will use, so the real
-                    // message merges into it. Nothing to do when the real
-                    // one already took its place.
-                    if let Some(id) = sent.get("pendingMessageID").and_then(Value::as_str) {
-                        this.session.update(cx, |session, cx| {
-                            session.state_mut(cx).rekey_message(&chat_id, &txn, id);
-                        });
+            loop {
+                let (txn, work) = match started.take() {
+                    Some(started) => started,
+                    None => {
+                        let Some(next) = queue.next() else {
+                            return;
+                        };
+                        let Ok(started) =
+                            this.update(cx, |this, cx| this.begin_send(&chat, &next, None, cx))
+                        else {
+                            return;
+                        };
+                        text = next.text.unwrap_or_default();
+                        started
                     }
-                }
-                failed => {
-                    let (code, message) = match failed {
-                        Some(Err(error)) => (error.code(), error.to_string()),
-                        _ => ("error".to_owned(), "The app is shutting down.".to_owned()),
-                    };
-                    // Only the bubble put in here can be failed. If it is
-                    // gone, the real message arrived and did go out.
-                    let still_ours = this.session.update(cx, |session, cx| {
-                        session.state_mut(cx).mark_send_failed(&chat_id, &txn)
-                    });
-                    // What is said goes under the chat it is about. If
-                    // that chat is no longer the open one, the failed
-                    // bubble in it says enough.
-                    let here = this.chat_id.as_deref() == Some(chat_id.as_str());
-                    if !still_ours {
-                        if here {
-                            this.say(composer::ARRIVED_TEXT, false, cx);
+                };
+                let answer = work.await;
+                let go_on = this
+                    .update(cx, |this, cx| match answer {
+                        Some(Ok(sent)) => {
+                            // The bubble takes the id Beeper will use, so the
+                            // real message merges into it. Nothing to do when
+                            // the real one already took its place.
+                            if let Some(id) = sent.get("pendingMessageID").and_then(Value::as_str) {
+                                this.session.update(cx, |session, cx| {
+                                    session.state_mut(cx).rekey_message(&chat_id, &txn, id);
+                                });
+                            }
+                            true
                         }
-                        return;
-                    }
-                    if composer::should_restore(&code) {
-                        this.restored = Some((chat_id.clone(), text.clone()));
-                        cx.notify();
-                    }
-                    if here {
-                        this.say(composer::failure_text(&code, &message), true, cx);
-                    }
+                        failed => {
+                            let (code, message) = match failed {
+                                Some(Err(error)) => (error.code(), error.to_string()),
+                                _ => ("error".to_owned(), "The app is shutting down.".to_owned()),
+                            };
+                            // Only the bubble put in here can be failed. If
+                            // it is gone, the real message arrived and did go
+                            // out.
+                            let still_ours = this.session.update(cx, |session, cx| {
+                                session.state_mut(cx).mark_send_failed(&chat_id, &txn)
+                            });
+                            // What is said goes under the chat it is about.
+                            // If that chat is no longer the open one, the
+                            // failed bubble in it says enough.
+                            let here = this.chat_id.as_deref() == Some(chat_id.as_str());
+                            if !still_ours {
+                                if here {
+                                    this.say(composer::ARRIVED_TEXT, false, cx);
+                                }
+                                return false;
+                            }
+                            if !text.is_empty() && composer::should_restore(&code) {
+                                this.restored = Some((chat_id.clone(), text.clone()));
+                                cx.notify();
+                            }
+                            if here {
+                                this.say(composer::failure_text(&code, &message), true, cx);
+                            }
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    return;
                 }
-            })
-            .ok();
+            }
         })
         .detach();
         true
@@ -637,6 +863,8 @@ impl ThreadStore {
             self.notice = None;
             self.reply = None;
             self.editing = None;
+            self.attachments.clear();
+            self.uploads += 1;
             match active {
                 Some(chat_id) => self.begin_open(chat_id, cx),
                 None => {
@@ -1950,6 +2178,188 @@ pub(crate) mod tests {
         assert!(
             matches!(back, None | Some((true, _))),
             "the deleted message is shown again: {back:?}"
+        );
+    }
+
+    fn files(dir: &std::path::Path, names: &[(&str, usize)]) -> Vec<std::path::PathBuf> {
+        names
+            .iter()
+            .map(|(name, size)| {
+                let path = dir.join(name);
+                std::fs::write(&path, vec![7u8; *size]).unwrap();
+                path
+            })
+            .collect()
+    }
+
+    fn posts(f: &Fixture, chat: &str) -> Vec<Value> {
+        f.fake
+            .requests_to(&format!("/v1/chats/{chat}/messages"))
+            .into_iter()
+            .filter(|r| r.method == "POST")
+            .map(|r| r.body)
+            .collect()
+    }
+
+    #[gpui::test]
+    fn files_are_uploaded_and_wait_in_the_box(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("cat.png", 10), ("notes.txt", 20)]);
+        thread.update(cx, |t, cx| t.attach_paths(paths, Some(1000), true, cx));
+        until(cx, &thread, |t| t.attachments().len() == 2);
+        let waiting = thread.read_with(cx, |t, _| t.attachments().to_vec());
+        assert_eq!(waiting[0].file_name, "cat.png");
+        assert_eq!(waiting[0].upload_id, "upload-1");
+        assert_eq!(waiting[1].file_name, "notes.txt");
+        assert_eq!(waiting[1].upload_id, "upload-2");
+        assert_eq!(f.fake.requests_to("/v1/assets/upload").len(), 2);
+        until(cx, &thread, |t| {
+            t.notice()
+                == Some(&Notice {
+                    text: "Attached 2 files".into(),
+                    error: false,
+                })
+        });
+        thread.update(cx, |t, cx| t.remove_attachment(0, cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.attachments().len()), 1);
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.attachments()[0].file_name.clone()),
+            "notes.txt"
+        );
+        // Leaving the chat drops what was waiting.
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        assert!(thread.read_with(cx, |t, _| t.attachments().is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_file_over_the_limit_is_refused_by_name(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(
+            dir.path(),
+            &[("big.bin", 2 * 1024 * 1024), ("small.txt", 5)],
+        );
+        thread.update(cx, |t, cx| {
+            t.attach_paths(paths, Some(1024 * 1024), false, cx)
+        });
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.attachments()[0].file_name.clone()),
+            "small.txt"
+        );
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: "big.bin is 2.0 MB, over the 1 MB limit".into(),
+                error: true
+            })
+        );
+        assert_eq!(f.fake.requests_to("/v1/assets/upload").len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_failed_upload_says_so_and_attaches_nothing(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("a.txt", 5)]);
+        f.fake
+            .fail_next_on("POST", "/assets/upload", 500, json!({"message": "no room"}));
+        thread.update(cx, |t, cx| t.attach_paths(paths, None, true, cx));
+        until(cx, &thread, |t| t.notice().is_some());
+        let notice = thread.read_with(cx, |t, _| t.notice().cloned()).unwrap();
+        assert!(
+            notice.error && notice.text.starts_with("Upload failed: "),
+            "{notice:?}"
+        );
+        assert!(thread.read_with(cx, |t, _| t.attachments().is_empty()));
+    }
+
+    #[gpui::test]
+    fn pasted_bytes_are_uploaded_under_a_name(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        thread.update(cx, |t, cx| {
+            t.attach_bytes(vec![1, 2, 3], "pasted-image.png", "image/png", 10, cx);
+            // Too big for a paste.
+            t.attach_bytes(vec![0; 50], "pasted-image.png", "image/png", 10, cx);
+        });
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        let waiting = thread.read_with(cx, |t, _| t.attachments()[0].clone());
+        assert_eq!(
+            (waiting.file_name.as_str(), waiting.mime_type.as_str()),
+            ("pasted-image.png", "image/png")
+        );
+        settle(cx, Duration::from_millis(150));
+        assert_eq!(f.fake.requests_to("/v1/assets/upload").len(), 1);
+    }
+
+    #[gpui::test]
+    fn text_goes_with_the_first_file_and_each_other_file_is_its_own_message(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("one.png", 5), ("two.png", 5)]);
+        thread.update(cx, |t, cx| t.attach_paths(paths, None, false, cx));
+        until(cx, &thread, |t| t.attachments().len() == 2);
+        assert!(thread.update(cx, |t, cx| t.send_text("look", cx)));
+        // Taken out of the box at once.
+        assert!(thread.read_with(cx, |t, _| t.attachments().is_empty()));
+        until_true(cx, "both went out", || posts(&f, "c1").len() == 2);
+        let sent = posts(&f, "c1");
+        assert_eq!(sent[0]["text"], "look");
+        assert_eq!(sent[0]["attachment"]["uploadID"], "upload-1");
+        assert_eq!(sent[0]["attachment"]["fileName"], "one.png");
+        assert!(sent[1].get("text").is_none(), "{}", sent[1]);
+        assert_eq!(sent[1]["attachment"]["uploadID"], "upload-2");
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .filter(|m| m.id.starts_with("sent-"))
+                .count()
+                == 2
+        });
+    }
+
+    #[gpui::test]
+    fn a_file_alone_is_a_send(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("one.png", 5)]);
+        thread.update(cx, |t, cx| t.attach_paths(paths, None, false, cx));
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        assert!(thread.update(cx, |t, cx| t.send_text("  ", cx)));
+        until_true(cx, "it went out", || posts(&f, "c1").len() == 1);
+        let sent = posts(&f, "c1");
+        assert!(sent[0].get("text").is_none());
+        assert_eq!(sent[0]["attachment"]["uploadID"], "upload-1");
+    }
+
+    #[gpui::test]
+    fn a_failure_stops_the_rest_of_the_queue(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("one.png", 5), ("two.png", 5)]);
+        thread.update(cx, |t, cx| t.attach_paths(paths, None, false, cx));
+        until(cx, &thread, |t| t.attachments().len() == 2);
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("look", cx)));
+        until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
+        settle(cx, Duration::from_millis(200));
+        // The failing one was not recorded as sent and the second never left.
+        assert!(posts(&f, "c1").is_empty() || posts(&f, "c1").len() == 1);
+        let bubbles = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .filter(|m| m.id.starts_with("~txn:"))
+                .count()
+        });
+        assert_eq!(bubbles, 1, "only the first message got a bubble");
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_restored()),
+            Some(("c1".into(), "look".into()))
         );
     }
 }

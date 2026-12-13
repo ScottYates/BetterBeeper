@@ -66,6 +66,7 @@ struct Data {
     requests: Vec<RecordedRequest>,
     next: Vec<Next>,
     fail_sends: Vec<(u16, Value)>,
+    uploads: u64,
     fail_on: Vec<(String, String, u16, Value)>,
     refuse_mark_read: bool,
     sent: u64,
@@ -707,7 +708,9 @@ fn rest(
             ],
         ) => StatusCode::NO_CONTENT.into_response(),
         ("POST", ["v1", "assets", "upload"]) => {
-            ok(json!({"uploadID": "upload-1", "srcURL": "mxc://local/upload-1"}))
+            data.uploads += 1;
+            let id = format!("upload-{}", data.uploads);
+            ok(json!({"uploadID": id, "srcURL": format!("mxc://local/{id}")}))
         }
         ("POST", ["v1", "assets", "download"]) => ok(json!({"srcURL": body["url"]})),
         _ => not_found(),
