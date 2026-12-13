@@ -1092,6 +1092,33 @@ impl ThreadStore {
             return;
         }
         self.rebuild(cx);
+        self.seek(cx);
+    }
+
+    /// Goes to the message the chat was opened at, once the chat has it.
+    /// When the chat is loaded and does not have it, that is said.
+    fn seek(&mut self, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        let Some(want) = self
+            .session
+            .read(cx)
+            .focus_message(&chat_id)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        if self.status != ThreadStatus::Ready {
+            return;
+        }
+        let key = format!("msg:{want}");
+        let present = self.items.iter().any(|item| item.key() == key);
+        if present || self.settled {
+            self.session
+                .update(cx, |session, _| session.clear_focus_message());
+            self.jump_to(&want, cx);
+        }
     }
 
     fn begin_open(&mut self, chat_id: String, cx: &mut Context<Self>) {
@@ -1268,6 +1295,7 @@ impl ThreadStore {
         }
         if matches!(job.state, JobState::Done | JobState::Failed) {
             self.settled = true;
+            self.seek(cx);
         }
         match job.state {
             JobState::Done => {
@@ -2867,5 +2895,45 @@ pub(crate) mod tests {
         session.update(cx, |s, cx| s.delete_message_here("older", cx));
         cx.run_until_parked();
         assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn a_chat_opened_at_a_message_goes_to_it_once_it_is_loaded(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        session.update(cx, |s, cx| s.open_chat_at("c2", "t0001", cx));
+        until(cx, &thread, |t| t.lit() == Some("t0001"));
+        assert_eq!(
+            thread
+                .read_with(cx, |t, _| t.chat_id().map(str::to_owned))
+                .as_deref(),
+            Some("c2")
+        );
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_jump()).as_deref(),
+            Some("t0001")
+        );
+        // It is asked for once: a later change does not jump again.
+        assert_eq!(
+            session.read_with(cx, |s, _| s.focus_message("c2").map(str::to_owned)),
+            None
+        );
+        // The same chat, another message, while it is open.
+        session.update(cx, |s, cx| s.open_chat_at("c2", "t0002", cx));
+        until(cx, &thread, |t| t.lit() == Some("t0002"));
+        // A message the chat does not have: said, once the chat is loaded.
+        session.update(cx, |s, cx| s.open_chat_at("c2", "nowhere", cx));
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == TOO_FAR_BACK)
+        });
+        assert_eq!(
+            session.read_with(cx, |s, _| s.focus_message("c2").map(str::to_owned)),
+            None
+        );
+        // Opening a chat in the usual way forgets a message that was asked for.
+        session.update(cx, |s, cx| {
+            s.open_chat_at("c1", "m0001", cx);
+            s.set_active_chat(Some("c2".to_owned()), cx);
+            assert_eq!(s.focus_message("c1"), None);
+        });
     }
 }

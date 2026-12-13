@@ -171,8 +171,12 @@ impl Shell {
                     .update(cx, |session, cx| session.close_settings(cx));
                 return true;
             }
-            // A filter is taken back before a chat is closed.
+            // A search is taken back first, then a filter, then the chat.
             let sidebar = self.main.read(cx).sidebar().clone();
+            if sidebar.read(cx).search().read(cx).active() {
+                sidebar.update(cx, |sidebar, cx| sidebar.cancel_search(cx));
+                return true;
+            }
             if sidebar.read(cx).filter_box_open() {
                 sidebar.update(cx, |sidebar, cx| sidebar.clear_filter(cx));
                 return true;
@@ -190,6 +194,40 @@ impl Shell {
             }
             None => false,
         }
+    }
+
+    /// Ctrl+K opens the search over chats and messages. So does Ctrl+F
+    /// when no chat is open.
+    pub fn find_key(
+        &mut self,
+        key: &str,
+        mods: Mods,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform && !mods.control
+        } else {
+            mods.control && !mods.platform
+        };
+        let session = self.session.read(cx);
+        let wanted = match key {
+            "k" => true,
+            "f" => session.active_chat().is_none(),
+            _ => false,
+        };
+        if !wanted
+            || !primary
+            || mods.alt
+            || mods.shift
+            || self.showing(cx) != Showing::Main
+            || session.covered()
+        {
+            return false;
+        }
+        let sidebar = self.main.read(cx).sidebar().clone();
+        sidebar.update(cx, |sidebar, cx| sidebar.open_search(window, cx));
+        true
     }
 
     /// A character typed with no chat open and the keyboard in no text
@@ -218,6 +256,8 @@ impl Shell {
             || self.showing(cx) != Showing::Main
             || session.covered()
             || session.active_chat().is_some()
+            // The search owns the pane while it has a question.
+            || !self.main.read(cx).sidebar().read(cx).search().read(cx).query().is_empty()
         {
             return false;
         }
@@ -305,6 +345,10 @@ impl Render for Shell {
                     platform: keys.modifiers.platform,
                 };
                 if this.key(&keys.key, mods, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.find_key(&keys.key, mods, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -807,6 +851,31 @@ mod tests {
         vcx.run_until_parked();
         vcx.simulate_input("x");
         vcx.run_until_parked();
+        assert_eq!(state(&mut vcx).0, "t");
+        // Ctrl+K opens the search. While it has a question, typing with the
+        // keyboard elsewhere does not start the filter, and Escape takes
+        // the search off before the filter.
+        let search = sidebar.read_with(&vcx, |sidebar, _| sidebar.search().clone());
+        session.update(&mut vcx, |s, cx| s.close_settings(cx));
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        vcx.run_until_parked();
+        assert!(search.read_with(&vcx, |s, _| s.is_open()));
+        vcx.simulate_input("team");
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        vcx.run_until_parked();
+        assert_eq!(search.read_with(&vcx, |s, _| s.query().to_owned()), "team");
+        vcx.update(|window, cx| shell.update(cx, |shell, cx| window.focus(&shell.focus, cx)));
+        vcx.simulate_keystrokes("z");
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx).0, "t");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!search.read_with(&vcx, |s, _| s.active()));
         assert_eq!(state(&mut vcx).0, "t");
         // Signing out takes the filter with it.
         session.update(&mut vcx, |s, cx| {

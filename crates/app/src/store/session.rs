@@ -109,6 +109,8 @@ pub struct Session {
     connect_error: Option<String>,
     busy: Busy,
     active_chat: Option<String>,
+    /// A chat and the message it is to be shown at.
+    focus_message: Option<(String, String)>,
     live_status: EventStatus,
     /// What the live stream last said about itself: why it dropped, or
     /// when it will try again.
@@ -229,6 +231,7 @@ impl Session {
             connect_error: None,
             busy: Busy::No,
             active_chat: None,
+            focus_message: None,
             live_status: EventStatus::Idle,
             live_detail: String::new(),
             window_active: true,
@@ -1321,7 +1324,35 @@ impl Session {
         .detach();
     }
 
+    /// Opens a chat on one of its messages, as a click on a search result
+    /// does. The thread goes to the message once it has it.
+    pub fn open_chat_at(&mut self, chat_id: &str, message_id: &str, cx: &mut Context<Self>) {
+        self.focus_message = Some((chat_id.to_owned(), message_id.to_owned()));
+        if self.active_chat.as_deref() == Some(chat_id) {
+            cx.notify();
+        } else {
+            self.active_chat = Some(chat_id.to_owned());
+            self.subscribe_visible(cx);
+            cx.notify();
+        }
+    }
+
+    /// The message the open chat is to be shown at.
+    pub fn focus_message(&self, chat_id: &str) -> Option<&str> {
+        self.focus_message
+            .as_ref()
+            .filter(|(chat, _)| chat == chat_id)
+            .map(|(_, message)| message.as_str())
+    }
+
+    /// The thread has gone to the message, or cannot.
+    pub fn clear_focus_message(&mut self) {
+        self.focus_message = None;
+    }
+
     pub fn set_active_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
+        // A message asked for belongs to the opening that asked for it.
+        self.focus_message = None;
         if self.active_chat == chat_id {
             return;
         }

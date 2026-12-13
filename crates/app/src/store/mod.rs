@@ -3,6 +3,7 @@
 pub mod avatars;
 pub mod backend;
 pub mod live;
+pub mod search;
 pub mod session;
 pub mod share;
 pub mod thread;

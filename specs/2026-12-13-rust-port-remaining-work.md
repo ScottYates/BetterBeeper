@@ -50,6 +50,7 @@ item that is not marked done.
 | rc.12 | Buttons beside a message: react, hide, delete on this device, more |
 | rc.13 | Select text in a bubble and copy it |
 | rc.14 | Quick filter over the chat list |
+| rc.15 | Search over chats and messages in the sidebar |
 
 ## Stage 3: composer
 
@@ -148,7 +149,10 @@ Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
 - [x] 4.1 Quick filter: typing with no chat open narrows the chat list by
   name. The box shows what was typed and a count, and goes away with
   Escape or when it is emptied (`startChatFilter`, `chat-filter.js`).
-- [ ] 4.2 Sidebar search over chats and messages, with results list.
+- [x] 4.2 Sidebar search over chats and messages: the magnifier and
+  Ctrl+K (Ctrl+F with no chat open), the box with count, arrows and scope,
+  results from Beeper and the local store, Enter steps, a click opens the
+  chat, at the message for a message that is loaded.
 - [ ] 4.3 Results window, if the Electron app has one (`resultsWindow` in
   `main.js`).
 - [ ] 4.4 Search in the open conversation: Ctrl+F, next and previous,
@@ -362,6 +366,15 @@ From the rc.14 review (quick filter):
 - `Sidebar::set_filter` called from code leaves the box's text as it was.
   Only a test calls it that way.
 - No test has a filter and an open chat together.
+
+From rc.15 (sidebar search), before review:
+- A message result that is further back than the chat has loaded opens the
+  chat and says it is too far back. The Electron app pages back to it
+  (`focusMessageOnOpen`). Comes with 4.4.
+- The scope is one button that goes round All, Chats, Messages. The
+  Electron app has a drop-down.
+- The marker (Enter, the arrows) only marks a result. Opening is by click,
+  as in the Electron app.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

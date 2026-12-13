@@ -240,6 +240,7 @@ fn main() {
             edit: std::env::var("BB_DEMO_EDIT").is_ok(),
             fold: std::env::var("BB_DEMO_FOLD").ok(),
             filter: std::env::var("BB_DEMO_FILTER").ok(),
+            search: std::env::var("BB_DEMO_SEARCH").ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );

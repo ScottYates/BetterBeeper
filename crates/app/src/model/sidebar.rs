@@ -109,6 +109,19 @@ pub fn empty_note(state: &State) -> &'static str {
     }
 }
 
+/// The row of one chat, for the search results. Nothing when the chat is
+/// not known.
+pub fn row_for(
+    state: &State,
+    chat_id: &str,
+    active: Option<&str>,
+    now: DateTime<FixedOffset>,
+) -> Option<ChatRow> {
+    state
+        .chat(chat_id)
+        .map(|chat| row(state, chat, active, now))
+}
+
 /// The chats of a view, in the order they are listed: pinned first, then
 /// newest activity first.
 pub fn rows(

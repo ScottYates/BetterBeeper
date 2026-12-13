@@ -2,23 +2,27 @@
 
 use chrono::Local;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
-    div, px, uniform_list,
+    AnyElement, AppContext, Context, Entity, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, StyledText,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use gpui_component::input::{Input, InputEvent, InputState, Position};
+use gpui_component::input::{Input, InputEvent, InputState, Position, SelectAll};
 use gpui_component::tooltip::Tooltip;
 
 use crate::model::chat_actions::archive_button;
+use crate::model::format::{hue_for, initials};
+use crate::model::search::{self, Hit};
 use crate::model::sidebar::{
     ChatRow, FILTER_PLACEHOLDER, View, empty_note, filter_count, live_label, narrowed,
-    no_match_note, rows,
+    no_match_note, row_for, rows,
 };
 use crate::store::avatars::Avatars;
+use crate::store::search::{ResultRow, SearchStore};
 use crate::store::session::{Phase, Session};
 use crate::ui::avatar::avatar;
 use crate::ui::theme::{color, tokens};
+use bb_core::state::chat_title;
 
 /// The height of one row: a 38 px avatar with 8 px above and below, and
 /// 2 px between rows.
@@ -37,6 +41,13 @@ pub struct Sidebar {
     filter_input: Option<Entity<InputState>>,
     filter_events: Option<gpui::Subscription>,
     scroll: UniformListScrollHandle,
+    search: Entity<SearchStore>,
+    /// The search's box. It is there while the search row is.
+    search_input: Option<Entity<InputState>>,
+    search_events: Option<gpui::Subscription>,
+    /// Counts changes to the box, so only the last one is searched for.
+    typed: u64,
+    results_scroll: gpui::ScrollHandle,
 }
 
 impl Sidebar {
@@ -44,7 +55,14 @@ impl Sidebar {
         cx.observe(&session, |this, _, cx| this.refresh(cx))
             .detach();
         cx.observe(&avatars, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| SearchStore::new(session.clone(), cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let mut sidebar = Sidebar {
+            search,
+            search_input: None,
+            search_events: None,
+            typed: 0,
+            results_scroll: gpui::ScrollHandle::new(),
             session,
             avatars,
             view: View::Inbox,
@@ -99,6 +117,247 @@ impl Sidebar {
         self.session
             .update(cx, |session, cx| session.set_active_chat(None, cx));
         self.refresh(cx);
+    }
+
+    pub fn search(&self) -> &Entity<SearchStore> {
+        &self.search
+    }
+
+    /// Shows the search row and puts the keyboard in its box, with what
+    /// is in it selected.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.open(cx));
+        let input = match self.search_input.clone() {
+            Some(input) => input,
+            None => {
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).placeholder(search::PLACEHOLDER));
+                self.search_events = Some(cx.subscribe(
+                    &input,
+                    |this, input, event: &InputEvent, cx| match event {
+                        InputEvent::Change => {
+                            let text = input.read(cx).value().to_string();
+                            this.search_typed(&text, cx);
+                        }
+                        InputEvent::PressEnter { shift, .. } => {
+                            let text = input.read(cx).value().to_string();
+                            // Enter does not wait for the pause in typing.
+                            this.typed += 1;
+                            this.search
+                                .update(cx, |search, cx| search.enter(&text, *shift, cx));
+                            this.reveal_current(cx);
+                        }
+                        _ => {}
+                    },
+                ));
+                self.search_input = Some(input.clone());
+                input
+            }
+        };
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            window.dispatch_action(Box::new(SelectAll), cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens the search with `text` in the box and asks for it at once.
+    pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        if let Some(input) = self.search_input.clone() {
+            input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        }
+        self.typed += 1;
+        self.search.update(cx, |search, cx| search.ask(text, cx));
+    }
+
+    /// Takes the search off: the list comes back and the row goes.
+    pub fn cancel_search(&mut self, cx: &mut Context<Self>) {
+        self.typed += 1;
+        self.search_events = None;
+        self.search_input = None;
+        self.search.update(cx, |search, cx| search.cancel(cx));
+        cx.notify();
+    }
+
+    /// The text in the search box changed. It is searched for when no key
+    /// has followed for a moment.
+    pub fn search_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.typed += 1;
+        let (typed, text) = (self.typed, text.to_owned());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(search::DEBOUNCE_MS))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.typed == typed {
+                    this.search.update(cx, |search, cx| search.ask(&text, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Moves the marker and brings the result it is on into view.
+    pub fn step_search(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.step(back, cx));
+        self.reveal_current(cx);
+    }
+
+    fn reveal_current(&mut self, cx: &mut Context<Self>) {
+        let search = self.search.read(cx);
+        if let Some(current) = search.current() {
+            self.results_scroll
+                .scroll_to_item(result_child(search.rows(), current));
+        }
+    }
+
+    /// A result was clicked: its chat opens, at the message for a message.
+    pub fn open_result(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.search.read(cx).rows().get(index).cloned() else {
+            return;
+        };
+        self.session.update(cx, |session, cx| match row {
+            ResultRow::Chat(chat_id) => session.set_active_chat(Some(chat_id), cx),
+            ResultRow::Message(hit) => session.open_chat_at(&hit.chat_id, &hit.id, cx),
+        });
+    }
+
+    fn render_hit(
+        &self,
+        index: usize,
+        hit: &Hit,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let session = self.session.read(cx);
+        let chat = session.state().chat(&hit.chat_id);
+        let chat_name = chat.map(chat_title);
+        let (sub, title) = search::hit_lines(hit, chat_name.as_deref());
+        let name = search::hit_avatar_name(hit, chat_name.as_deref());
+        let marks = search::marks(&title, self.search.read(cx).query())
+            .into_iter()
+            .map(|range| {
+                (
+                    range,
+                    HighlightStyle {
+                        color: Some(color(t.accent)),
+                        background_color: Some(color(t.accent_soft)),
+                        ..HighlightStyle::default()
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id(("hit", index))
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .mx(px(8.))
+            .px(px(11.))
+            .py(px(9.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if current {
+                color(t.accent)
+            } else {
+                gpui::transparent_black()
+            })
+            .when_active(current, color(t.accent_soft))
+            .hover(|style| style.bg(color(t.bg_hover)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_result(index, cx)))
+            .child(avatar(&initials(&name), hue_for(&hit.chat_id), None, 30.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(t.scaled(12.)))
+                            .text_color(color(t.text_dim))
+                            .child(sub),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(t.scaled(13.5)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(StyledText::new(title).with_highlights(marks)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The results, in place of the chat list.
+    fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let search = self.search.read(cx);
+        let line = |text: String| {
+            div()
+                .px(px(15.))
+                .py(px(9.))
+                .text_size(px(t.scaled(12.5)))
+                .text_color(color(t.text_dim))
+                .child(text)
+        };
+        let mut list = div()
+            .id("search-results")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.results_scroll);
+        if search.searching() {
+            return list
+                .child(line(search::SEARCHING.to_owned()))
+                .into_any_element();
+        }
+        let rows = search.rows().to_vec();
+        let current = search.current();
+        list = list.child(line(search.summary()));
+        let now = Local::now().fixed_offset();
+        let mut heading = None;
+        for (index, row) in rows.iter().enumerate() {
+            let wanted = match row {
+                ResultRow::Chat(_) => search::CHATS_HEADING,
+                ResultRow::Message(_) => search::MESSAGES_HEADING,
+            };
+            if heading != Some(wanted) {
+                heading = Some(wanted);
+                list = list.child(line(wanted.to_owned()));
+            }
+            let is_current = current == Some(index);
+            list = list.child(match row {
+                ResultRow::Chat(chat_id) => {
+                    let chat_row = {
+                        let session = self.session.read(cx);
+                        row_for(session.state(), chat_id, session.active_chat(), now)
+                    };
+                    match chat_row {
+                        Some(chat_row) => div()
+                            .rounded(px(10.))
+                            .when_active(is_current, color(t.accent_soft))
+                            .child(self.render_row(&chat_row, cx))
+                            .into_any_element(),
+                        None => div().into_any_element(),
+                    }
+                }
+                ResultRow::Message(hit) => self.render_hit(index, hit, is_current, cx),
+            });
+        }
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .p_4()
+                    .text_size(px(t.scaled(13.)))
+                    .text_color(color(t.text_dim))
+                    .child(search::NO_MATCHES_NOTE),
+            );
+        }
+        list.into_any_element()
     }
 
     /// The text the list is narrowed by. Empty when it is not.
@@ -387,6 +646,21 @@ impl Render for Sidebar {
                     .gap(px(2.))
                     .child(
                         div()
+                            .id("open-search")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .tooltip(|window, cx| Tooltip::new(search::OPEN_TIP).build(window, cx))
+                            .child("\u{2315}")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_search(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
                             .id("refresh-chats")
                             .px_2()
                             .py_1()
@@ -441,24 +715,84 @@ impl Render for Sidebar {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_view(view, cx)))
                 }));
 
-        let filter_row = self.filter_input.as_ref().map(|input| {
+        let searching_for = !self.search.read(cx).query().is_empty();
+        let search_row = self.search_input.clone().map(|input| {
+            let search = self.search.read(cx);
+            let scope = search.scope();
+            let small = |id: &'static str, glyph: &'static str, tip: &'static str| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .px(px(5.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(t.scaled(11.)))
+                    .text_color(color(t.text_dim))
+                    .hover(|style| style.bg(color(t.bg_hover)))
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .child(glyph)
+            };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_2()
+                .gap(px(4.))
                 .px(px(12.))
-                .pb(px(8.))
-                .child(div().flex_1().min_w_0().child(Input::new(input)))
+                .pb(px(10.))
+                .child(div().flex_1().min_w_0().child(Input::new(&input)))
                 .child(
                     div()
                         .flex_none()
                         .text_size(px(t.scaled(12.5)))
                         .text_color(color(t.text_dim))
-                        .child(self.filter_count()),
+                        .child(search.count_text()),
+                )
+                .child(
+                    small("search-prev", "\u{25B2}", search::PREVIOUS_TIP)
+                        .on_click(cx.listener(|this, _, _, cx| this.step_search(true, cx))),
+                )
+                .child(
+                    small("search-next", "\u{25BC}", search::NEXT_TIP)
+                        .on_click(cx.listener(|this, _, _, cx| this.step_search(false, cx))),
+                )
+                // One button in place of the Electron app's drop-down: a
+                // click goes to the next scope.
+                .child(
+                    small("search-scope", scope.label(), search::SCOPE_TIP)
+                        .border_1()
+                        .border_color(color(t.border))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.search
+                                .update(cx, |search, cx| search.set_scope(scope.next(), cx));
+                        })),
                 )
         });
-        let list: AnyElement = if self.rows.is_empty() {
+        // The search takes the pane over, and one box is shown at a time.
+        let filter_row = self
+            .filter_input
+            .as_ref()
+            .filter(|_| !searching_for)
+            .map(|input| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px(px(12.))
+                    .pb(px(8.))
+                    .child(div().flex_1().min_w_0().child(Input::new(input)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.scaled(12.5)))
+                            .text_color(color(t.text_dim))
+                            .child(self.filter_count()),
+                    )
+            });
+        let list: AnyElement = if searching_for {
+            self.render_results(cx)
+        } else if self.rows.is_empty() {
             div()
                 .flex_1()
                 .p_4()
@@ -525,11 +859,27 @@ impl Render for Sidebar {
             .flex_col()
             .bg(color(t.bg_elev))
             .child(header)
+            .children(search_row)
             .child(chips)
             .children(filter_row)
             .child(list)
             .child(footer)
     }
+}
+
+/// The place of result `index` among the children of the results list,
+/// which also holds the summary line and a heading over each kind.
+fn result_child(rows: &[ResultRow], index: usize) -> usize {
+    let chats = rows
+        .iter()
+        .filter(|row| matches!(row, ResultRow::Chat(_)))
+        .count();
+    let headings = if index < chats {
+        1
+    } else {
+        1 + usize::from(chats > 0)
+    };
+    1 + headings + index
 }
 
 #[cfg(test)]
@@ -693,5 +1043,65 @@ mod tests {
                 .unwrap(),
             ""
         );
+    }
+
+    #[gpui::test]
+    fn the_search_waits_for_typing_to_stop_and_a_result_opens_its_chat(cx: &mut TestAppContext) {
+        let (f, session, window) = opened(cx);
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                serde_json::json!({"id": "w1", "chatID": "c2", "text": "the team meets at 5",
+                "senderName": "Ana", "timestamp": "2026-12-11T09:00:00Z"}),
+            ],
+        );
+        let search = window
+            .read_with(cx, |sidebar, _| sidebar.search().clone())
+            .unwrap();
+        window
+            .update(cx, |sidebar, window, cx| {
+                sidebar.open_search(window, cx);
+                sidebar.search_typed("te", cx);
+                sidebar.search_typed("team", cx);
+            })
+            .unwrap();
+        assert!(search.read_with(cx, |s, _| s.is_open() && s.query().is_empty()));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(search.read_with(cx, |s, _| s.query().to_owned()), "");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(search.read_with(cx, |s, _| s.query().to_owned()), "team");
+        until(cx, &search, |s| !s.searching());
+        // Only "team" was asked for, not "te".
+        assert_eq!(f.fake.requests_to("/v1/chats/search").len(), 1);
+        let rows = search.read_with(cx, |s, _| s.rows().to_vec());
+        assert_eq!(rows[0], ResultRow::Chat("c2".into()));
+        let hit = rows
+            .iter()
+            .position(|row| matches!(row, ResultRow::Message(hit) if hit.id == "w1"))
+            .expect("the message is found");
+        window
+            .update(cx, |sidebar, _, cx| sidebar.open_result(hit, cx))
+            .unwrap();
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.active_chat(), Some("c2"));
+            assert_eq!(s.focus_message("c2"), Some("w1"));
+        });
+        window
+            .update(cx, |sidebar, _, cx| sidebar.open_result(0, cx))
+            .unwrap();
+        assert_eq!(
+            session.read_with(cx, |s, _| s.focus_message("c2").map(str::to_owned)),
+            None
+        );
+        // Cancelling brings the chat list back.
+        window
+            .update(cx, |sidebar, _, cx| sidebar.cancel_search(cx))
+            .unwrap();
+        assert!(!search.read_with(cx, |s, _| s.active()));
+        assert_eq!(ids(&window, cx), ["c1", "c2"]);
     }
 }

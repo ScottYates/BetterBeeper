@@ -7,6 +7,7 @@ pub mod format;
 pub mod layout;
 pub mod menu;
 pub mod message_menu;
+pub mod search;
 pub mod settings;
 pub mod share;
 pub mod sidebar;
