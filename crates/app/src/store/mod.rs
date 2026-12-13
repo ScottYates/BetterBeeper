@@ -7,6 +7,7 @@ pub mod search;
 pub mod session;
 pub mod share;
 pub mod thread;
+pub mod thread_search;
 
 #[cfg(test)]
 pub mod testing;

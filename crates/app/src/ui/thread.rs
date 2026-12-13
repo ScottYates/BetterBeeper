@@ -12,7 +12,10 @@ use gpui::{
 
 use std::collections::HashMap;
 
+use crate::model::thread_search;
+use crate::store::thread_search::ThreadSearch;
 use gpui_base::TextSelection;
+use gpui_component::input::{Enter as InputEnter, Input, InputState, SelectAll};
 use gpui_component::input::{
     InputEvent, MoveDown, MoveUp, Paste, Position, Textarea, TextareaState,
 };
@@ -74,6 +77,13 @@ pub struct ThreadView {
     removal_rest: bool,
     removals: u64,
     asked: u64,
+    /// The search inside the conversation, and its box while it is open.
+    search: Entity<ThreadSearch>,
+    search_input: Option<Entity<InputState>>,
+    search_events: Option<gpui::Subscription>,
+    /// Counts changes to the search box, so only the last is searched for.
+    typed: u64,
+    last_typed: String,
     /// Whether the box held an edit when the store was last followed.
     was_editing: bool,
 }
@@ -134,6 +144,9 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let search = cx.new(|cx| ThreadSearch::new(session.clone(), cx));
+        // The marks in the bubbles and the row follow the search.
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         let weak = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
@@ -190,6 +203,11 @@ impl ThreadView {
             removal_rest: false,
             removals: 0,
             asked: 0,
+            search,
+            search_input: None,
+            search_events: None,
+            typed: 0,
+            last_typed: String::new(),
             was_editing: false,
         };
         view.follow_store(None, cx);
@@ -356,6 +374,10 @@ impl ThreadView {
         }
         if self.asking_delete.is_some() {
             self.answer_delete(false, cx);
+            return true;
+        }
+        if self.search.read(cx).is_open() {
+            self.close_search(window, cx);
             return true;
         }
         if TextSelection::has_selection(window, cx) {
@@ -558,6 +580,109 @@ impl ThreadView {
         });
     }
 
+    pub fn search(&self) -> &Entity<ThreadSearch> {
+        &self.search
+    }
+
+    /// Shows the search row of the conversation and puts the keyboard in
+    /// its box, with what is in it selected.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.open(cx));
+        if !self.search.read(cx).is_open() {
+            return;
+        }
+        let input = match self.search_input.clone() {
+            Some(input) => input,
+            None => {
+                let input = cx
+                    .new(|cx| InputState::new(window, cx).placeholder(thread_search::PLACEHOLDER));
+                self.search_events =
+                    Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = input.read(cx).value().to_string();
+                            // A change that changes nothing is not typing.
+                            if text != this.last_typed {
+                                this.search_typed(&text, cx);
+                            }
+                        }
+                    }));
+                self.search_input = Some(input.clone());
+                input
+            }
+        };
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            window.dispatch_action(Box::new(SelectAll), cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens the conversation's search with `text` and asks for it at once.
+    pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        if let Some(input) = self.search_input.clone() {
+            input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+            self.typed += 1;
+            self.last_typed = text.to_owned();
+            self.search.update(cx, |search, cx| search.ask(text, cx));
+        }
+    }
+
+    /// Takes the conversation's search off and gives the keyboard back to
+    /// the message box.
+    pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_search_box();
+        self.search.update(cx, |search, cx| search.close(cx));
+        self.focus_box(window, cx);
+        cx.notify();
+    }
+
+    fn drop_search_box(&mut self) {
+        self.typed += 1;
+        self.last_typed.clear();
+        self.search_events = None;
+        self.search_input = None;
+    }
+
+    /// The text in the search box changed. It is searched for when no key
+    /// has followed for a moment.
+    pub fn search_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.last_typed = text.to_owned();
+        self.typed += 1;
+        let (typed, text) = (self.typed, text.to_owned());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(thread_search::DEBOUNCE_MS))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.typed == typed {
+                    this.search.update(cx, |search, cx| search.ask(&text, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Enter in the search box: a text that was not searched for yet is
+    /// searched for at once; otherwise the next match, or the previous
+    /// one with Shift.
+    pub fn search_enter(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(input) = self.search_input.clone() else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        self.typed += 1;
+        self.last_typed = text.clone();
+        self.search.update(cx, |search, cx| {
+            if text.trim() != search.query() {
+                search.ask(&text, cx);
+            } else {
+                search.step(back, cx);
+            }
+        });
+    }
+
     /// A click on a reply quote: go to the message it answers.
     pub fn open_quote(&mut self, message_id: &str, cx: &mut Context<Self>) {
         self.store
@@ -672,6 +797,7 @@ impl ThreadView {
         if chat != self.listed_chat {
             self.popup = None;
             self.asking_delete = None;
+            self.drop_search_box();
         }
         // A menu or a question about a message that is gone closes.
         let gone = |id: &str| self.store.read(cx).message(id, cx).is_none();
@@ -825,6 +951,7 @@ impl ThreadView {
         } else {
             color(t.accent).opacity(0.5)
         };
+        let terms = self.search.read(cx).terms();
         let session = self.session.clone();
         let open = move |url: &str, cx: &mut gpui::App| {
             session.update(cx, |session, cx| session.open_external(url, cx));
@@ -836,8 +963,11 @@ impl ThreadView {
                 ix as u64,
                 text,
                 &t,
-                link_color,
-                selection_color,
+                rich_text::Look {
+                    link: link_color,
+                    selection: selection_color,
+                    terms: &terms,
+                },
                 open.clone(),
             )),
             Body::TextWithMissing(text) => Some(
@@ -852,8 +982,11 @@ impl ThreadView {
                         ix as u64,
                         text,
                         &t,
-                        link_color,
-                        selection_color,
+                        rich_text::Look {
+                            link: link_color,
+                            selection: selection_color,
+                            terms: &terms,
+                        },
                         open.clone(),
                     ))
                     .into_any_element(),
@@ -1330,6 +1463,14 @@ impl Render for ThreadView {
                                 on: false,
                             },
                         ),
+                        (
+                            "search",
+                            HeaderButton {
+                                glyph: "\u{2315}",
+                                tip: thread_search::OPEN_TIP,
+                                on: self.search.read(cx).is_open(),
+                            },
+                        ),
                     ];
                     let archived = state.is_archived(chat);
                     let buttons: Vec<_> = buttons
@@ -1351,7 +1492,11 @@ impl Render for ThreadView {
                                     Tooltip::new(button.tip).build(window, cx)
                                 })
                                 .child(button.glyph)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if what == "search" {
+                                        this.open_search(window, cx);
+                                        return;
+                                    }
                                     this.session.update(cx, |session, cx| match what {
                                         "mute" => session.toggle_mute(&id, cx),
                                         "pin" => session.toggle_pin(&id, cx),
@@ -1376,6 +1521,73 @@ impl Render for ThreadView {
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )
         });
+
+        let search_row = self
+            .search_input
+            .clone()
+            .filter(|_| chat.is_some())
+            .map(|input| {
+                let small = |id: &'static str, glyph: &'static str, tip: &'static str| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(t.scaled(11.)))
+                        .text_color(color(t.text_dim))
+                        .hover(|style| style.bg(color(t.bg_hover)))
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        .child(glyph)
+                };
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .py(px(7.))
+                    .bg(color(t.bg_elev))
+                    .border_b_1()
+                    .border_color(color(t.border_soft))
+                    // Enter is taken here, once for each press.
+                    .capture_action(cx.listener(|this, enter: &InputEnter, _, cx| {
+                        this.search_enter(enter.shift, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(div().flex_1().min_w_0().child(Input::new(&input)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.scaled(12.5)))
+                            .text_color(color(t.text_dim))
+                            .child(self.search.read(cx).count_text()),
+                    )
+                    .child(
+                        small(
+                            "thread-search-prev",
+                            "\u{25B2}",
+                            thread_search::PREVIOUS_TIP,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.search.update(cx, |search, cx| search.step(true, cx));
+                        })),
+                    )
+                    .child(
+                        small("thread-search-next", "\u{25BC}", thread_search::NEXT_TIP).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.search.update(cx, |search, cx| search.step(false, cx));
+                            }),
+                        ),
+                    )
+                    .child(
+                        small("thread-search-close", "\u{2715}", thread_search::CLOSE_TIP)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_search(window, cx)),
+                            ),
+                    )
+            });
 
         let note = |text: &'static str| {
             div()
@@ -1730,6 +1942,7 @@ impl Render for ThreadView {
                 }
             }))
             .children(header)
+            .children(search_row)
             .children((has_more && !empty).then(|| {
                 div()
                     .flex_none()
@@ -3026,5 +3239,56 @@ mod tests {
         assert!(used);
         assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
         assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
+    }
+
+    #[gpui::test]
+    fn the_conversation_search_opens_waits_for_typing_and_closes_with_escape(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        let search = window
+            .read_with(cx, |view, _| view.search().clone())
+            .unwrap();
+        window
+            .update(cx, |view, window, cx| {
+                view.open_search(window, cx);
+                assert!(!view.composer_focused(window, cx));
+                view.search_typed("la", cx);
+                view.search_typed("late", cx);
+            })
+            .unwrap();
+        assert!(search.read_with(cx, |s, _| s.is_open() && s.query().is_empty()));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        assert_eq!(search.read_with(cx, |s, _| s.query().to_owned()), "late");
+        until(cx, &search, |s| !s.searching());
+        // Escape closes the search and nothing else, and the message box
+        // has the keyboard again.
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.escape(window, cx));
+                assert!(view.composer_focused(window, cx));
+            })
+            .unwrap();
+        assert!(!search.read_with(cx, |s, _| s.is_open()));
+        assert_eq!(
+            thread
+                .read_with(cx, |t, _| t.chat_id().map(str::to_owned))
+                .as_deref(),
+            Some("c2")
+        );
+        // A change that comes after closing is not searched for.
+        window
+            .update(cx, |view, window, cx| {
+                view.open_search(window, cx);
+                view.search_typed("late", cx);
+                view.close_search(window, cx);
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        assert_eq!(search.read_with(cx, |s, _| s.query().to_owned()), "");
     }
 }

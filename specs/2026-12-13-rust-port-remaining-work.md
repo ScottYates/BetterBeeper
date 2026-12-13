@@ -51,6 +51,7 @@ item that is not marked done.
 | rc.13 | Select text in a bubble and copy it |
 | rc.14 | Quick filter over the chat list |
 | rc.15 | Search over chats and messages in the sidebar |
+| rc.16 | Search in the open conversation; paging back to a match |
 
 ## Stage 3: composer
 
@@ -153,10 +154,14 @@ Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
   Ctrl+K (Ctrl+F with no chat open), the box with count, arrows and scope,
   results from Beeper and the local store, Enter steps, a click opens the
   chat, at the message for a message that is loaded.
-- [ ] 4.3 Results window, if the Electron app has one (`resultsWindow` in
-  `main.js`).
-- [ ] 4.4 Search in the open conversation: Ctrl+F, next and previous,
-  highlight, jump to a message outside the loaded window (`thread_window`).
+- [ ] 4.3 The results window: the matches of the conversation search in a
+  window of their own, a click goes to the match (`resultsWindow` in
+  `main.js`, `search-results.js`, `showResults` in `thread-search.js`).
+- [x] 4.4 Search in the open conversation: Ctrl+F and the header button,
+  the box with count, arrows and close, matches from the local store and
+  (for one word) from Beeper, oldest first, the words marked in the
+  bubbles. Going to a match pages back to it when it is not loaded, with
+  nothing skipped; so does a message result of the sidebar search.
 
 ## Stage 5: rest of media
 
@@ -368,11 +373,6 @@ From the rc.14 review (quick filter):
 - No test has a filter and an open chat together.
 
 From the rc.15 review (sidebar search):
-- A message result that is further back than the chat has loaded opens the
-  chat and says it is too far back. The Electron app pages back to it
-  (`focusMessageOnOpen`). Comes with 4.4.
-- Ctrl+F with a chat open does nothing until 4.4 (search in the open
-  conversation).
 - The scope is one button that goes round All, Chats, Messages. The
   Electron app has a drop-down.
 - The marker (Enter, the arrows) only marks a result. Opening is by click,
@@ -388,6 +388,17 @@ From the rc.15 review (sidebar search):
   fake cannot hold a request and release it later.
 - After Escape takes a search off with a chat open, the keyboard is on the
   window, not in the message box. The Electron app does the same.
+
+From rc.16 (conversation search), before review:
+- Going to a match reads older pages one after the other (50 messages
+  each, at most 100 pages). The Electron app moves a window onto the match
+  without reading what is between. A match more than 5000 messages back is
+  said to be too far back.
+- The match the arrows are on is lit across its row for 1.2 seconds. The
+  Electron app keeps a mark on it.
+- A match that cannot be reached is said in a toast, not in the search row.
+- The tests of the search store were not run against stubs first.
+- A line with a link in it shows marks but is still not selectable.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

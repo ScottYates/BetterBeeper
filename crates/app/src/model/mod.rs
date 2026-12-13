@@ -13,4 +13,5 @@ pub mod share;
 pub mod sidebar;
 pub mod theme;
 pub mod thread;
+pub mod thread_search;
 pub mod viewer;

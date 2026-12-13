@@ -196,8 +196,9 @@ impl Shell {
         }
     }
 
-    /// Ctrl+K opens the search over chats and messages. So does Ctrl+F
-    /// when no chat is open.
+    /// Ctrl+K opens the search over chats and messages. Ctrl+F opens the
+    /// search of the open conversation, or the same search when no chat is
+    /// open.
     pub fn find_key(
         &mut self,
         key: &str,
@@ -211,11 +212,8 @@ impl Shell {
             mods.control && !mods.platform
         };
         let session = self.session.read(cx);
-        let wanted = match key {
-            "k" => true,
-            "f" => session.active_chat().is_none(),
-            _ => false,
-        };
+        let in_chat = session.active_chat().is_some();
+        let wanted = matches!(key, "k" | "f");
         if !wanted
             || !primary
             || mods.alt
@@ -224,6 +222,12 @@ impl Shell {
             || session.covered()
         {
             return false;
+        }
+        if key == "f" && in_chat {
+            // With a chat open, Ctrl+F searches that conversation.
+            self.thread_view
+                .update(cx, |view, cx| view.open_search(window, cx));
+            return true;
         }
         let sidebar = self.main.read(cx).sidebar().clone();
         sidebar.update(cx, |sidebar, cx| sidebar.open_search(window, cx));
@@ -915,5 +919,68 @@ mod tests {
         vcx.run_until_parked();
         assert!(!search.read_with(&vcx, |s, _| s.active()));
         assert_eq!(state(&mut vcx).0, "");
+    }
+
+    #[gpui::test]
+    fn ctrl_f_searches_the_open_conversation_and_enter_steps_once(cx: &mut TestAppContext) {
+        let mut f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let events = f.events.take().unwrap();
+        cx.update(|cx| crate::store::live::pump(events, session.clone(), thread.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == crate::store::thread::ThreadStatus::Ready
+        });
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(400));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let search = shell.read_with(&vcx, |shell, cx| {
+            shell.thread_view().read(cx).search().clone()
+        });
+        let find = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+        vcx.simulate_keystrokes(find);
+        vcx.run_until_parked();
+        assert!(search.read_with(&vcx, |s, _| s.is_open()));
+        // The sidebar's search did not open with it.
+        let sidebar = shell.read_with(&vcx, |shell, cx| shell.main().read(cx).sidebar().clone());
+        assert!(!sidebar.read_with(&vcx, |s, cx| s.search().read(cx).active()));
+        vcx.simulate_input("message 23");
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        vcx.run_until_parked();
+        until(&mut vcx, &search, |s| {
+            !s.searching() && !s.matches().is_empty()
+        });
+        assert_eq!(search.read_with(&vcx, |s, _| s.current()), Some(0));
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(search.read_with(&vcx, |s, _| s.current()), Some(1));
+        vcx.simulate_keystrokes("shift-enter");
+        vcx.run_until_parked();
+        assert_eq!(search.read_with(&vcx, |s, _| s.current()), Some(0));
+        // Escape closes the search; the chat stays open.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!search.read_with(&vcx, |s, _| s.is_open()));
+        assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
     }
 }

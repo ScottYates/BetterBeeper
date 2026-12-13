@@ -23,6 +23,8 @@ use crate::model::thread::{ThreadItem, items, renderable};
 
 /// How many older messages one scroll to the top asks for.
 pub const OLDER_PAGE: usize = 50;
+/// The most older pages read to reach a message that was asked for.
+pub const SEEK_PAGES: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadStatus {
@@ -59,6 +61,8 @@ pub struct ThreadStore {
     /// The newest page was read again after the open chat's catch-up, or
     /// the catch-up failed.
     reread: bool,
+    /// The message that is being paged back to, and the pages read for it.
+    seeking: Option<(String, u32)>,
     /// The reactions (message, key) a call to Beeper is on its way for.
     reacting: HashSet<(String, String)>,
     reply: Option<ReplyTo>,
@@ -143,6 +147,7 @@ impl ThreadStore {
             settled: false,
             caught_up: false,
             reread: false,
+            seeking: None,
             reacting: HashSet::new(),
             reply: None,
             editing: None,
@@ -1122,11 +1127,31 @@ impl ThreadStore {
         }
         let key = format!("msg:{want}");
         let present = self.items.iter().any(|item| item.key() == key);
-        if present || self.caught_up || self.reread {
-            self.session
-                .update(cx, |session, _| session.clear_focus_message());
-            self.jump_to(&want, cx);
+        if !(present || self.caught_up || self.reread) {
+            // The newest page is still on its way.
+            return;
         }
+        if !present {
+            // Further back than what is loaded: older pages are read, one
+            // after the other, until it is there. Nothing in between is
+            // skipped, so the thread has no gap.
+            if self.loading_older {
+                return;
+            }
+            let pages = match &self.seeking {
+                Some((id, pages)) if *id == want => *pages,
+                _ => 0,
+            };
+            if self.has_more && pages < SEEK_PAGES {
+                self.seeking = Some((want, pages + 1));
+                self.load_older(cx);
+                return;
+            }
+        }
+        self.seeking = None;
+        self.session
+            .update(cx, |session, _| session.clear_focus_message());
+        self.jump_to(&want, cx);
     }
 
     fn begin_open(&mut self, chat_id: String, cx: &mut Context<Self>) {
@@ -1136,6 +1161,7 @@ impl ThreadStore {
         self.settled = false;
         self.caught_up = false;
         self.reread = false;
+        self.seeking = None;
         self.has_more = false;
         self.loading_older = false;
         self.drawn_from = None;
@@ -1299,8 +1325,16 @@ impl ThreadStore {
                 this.loading_older = false;
                 match page {
                     Some(Ok(page)) => this.take_page(&chat_id, &page, false, cx),
-                    _ => cx.notify(),
+                    _ => {
+                        // No page came: a message that is looked for is
+                        // not looked for any further.
+                        if let Some((_, pages)) = this.seeking.as_mut() {
+                            *pages = SEEK_PAGES;
+                        }
+                        cx.notify();
+                    }
                 }
+                this.seek(cx);
             })
             .ok();
         })
@@ -2992,5 +3026,31 @@ pub(crate) mod tests {
             s.sign_out(cx);
             assert_eq!(s.focus_message("c1"), None);
         });
+    }
+
+    #[gpui::test]
+    fn a_message_further_back_is_paged_to(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        // c1 has 240 messages and opens on the newest page.
+        session.update(cx, |s, cx| s.open_chat_at("c1", "m0003", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        assert!(!message_ids(&thread, cx).contains(&"m0003".to_owned()));
+        until(cx, &thread, |t| t.lit() == Some("m0003"));
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_jump()).as_deref(),
+            Some("m0003")
+        );
+        // Nothing between it and the newest message was skipped.
+        let ids = message_ids(&thread, cx);
+        let at = ids.iter().position(|id| id == "m0003").unwrap();
+        assert_eq!(ids.len() - at, 240 - 3);
+        assert!(session.read_with(cx, |s, _| s.toast().is_none_or(|t| t.text != TOO_FAR_BACK)));
+        // A message the chat does not have at all: every page is read, then
+        // it is said.
+        session.update(cx, |s, cx| s.open_chat_at("c1", "nowhere", cx));
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == TOO_FAR_BACK)
+        });
+        assert_eq!(message_ids(&thread, cx).len(), 240);
     }
 }

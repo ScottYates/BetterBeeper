@@ -241,6 +241,7 @@ fn main() {
             fold: std::env::var("BB_DEMO_FOLD").ok(),
             filter: std::env::var("BB_DEMO_FILTER").ok(),
             search: std::env::var("BB_DEMO_SEARCH").ok(),
+            find: std::env::var("BB_DEMO_FIND").ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );

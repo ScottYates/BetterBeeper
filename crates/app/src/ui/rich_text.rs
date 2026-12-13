@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use crate::model::thread_search::mark_ranges;
 use bb_core::rich_text::{Block, RichText, Span};
 use gpui::{
     AnyElement, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
@@ -160,16 +161,33 @@ const LINES_PER_TEXT: u64 = 4096;
 /// `order` is this text's place among the texts on screen (a selection over
 /// several of them is copied in that order), `link` is the colour of a
 /// link, `selection` the colour behind selected text, and `open` is called
-/// with a link's address when it is clicked.
+/// with a link's address when it is clicked. `terms` are the words of a
+/// search in the conversation: they are marked where they are found.
+/// How a text is drawn in its bubble.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    /// The colour of a link.
+    pub link: gpui::Hsla,
+    /// The colour behind selected text.
+    pub selection: gpui::Hsla,
+    /// The words of a search in the conversation. They are marked where
+    /// they are found.
+    pub terms: &'a [String],
+}
+
 pub fn element(
     id: &str,
     order: u64,
     text: &RichText,
     tokens: &Tokens,
-    link: gpui::Hsla,
-    selection: gpui::Hsla,
+    look: Look<'_>,
     open: impl Fn(&str, &mut gpui::App) + Clone + 'static,
 ) -> AnyElement {
+    let Look {
+        link,
+        selection,
+        terms,
+    } = look;
     let rows = lines(text).into_iter().enumerate().map(|(ix, line)| {
         let content: SharedString = if line.runs.is_empty() {
             // An empty line still takes a line's height.
@@ -217,6 +235,18 @@ pub fn element(
                 highlights.push((range, style));
             }
         }
+        // The words that are searched for, over whatever style the text
+        // has there.
+        let marks = mark_ranges(&content, terms).into_iter().map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    background_color: Some(color(tokens.warn).opacity(0.45)),
+                    ..HighlightStyle::default()
+                },
+            )
+        });
+        let highlights: Vec<_> = gpui::combine_highlights(highlights, marks).collect();
         let words: AnyElement = if link_ranges.is_empty() {
             // Text that can be selected with the pointer and copied. A line
             // with a link in it is not: its link takes the click.

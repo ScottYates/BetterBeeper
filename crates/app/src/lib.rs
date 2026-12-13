@@ -39,6 +39,8 @@ pub struct Launch {
     pub filter: Option<String>,
     /// Text to search chats and messages for.
     pub search: Option<String>,
+    /// Text to search the open conversation for.
+    pub find: Option<String>,
 }
 
 pub fn run() {
@@ -67,6 +69,7 @@ pub fn run_with(
         fold,
         filter,
         search,
+        find,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -176,6 +179,31 @@ pub fn run_with(
                             done = true;
                             session.update(cx, |session, cx| {
                                 session.set_message_hidden(&message_id, true, cx)
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                if let Some(text) = find {
+                    let view = shell.read(cx).thread_view().clone();
+                    let handle = window.window_handle();
+                    let mut done = false;
+                    cx.observe(&thread_for_menu, move |thread, cx| {
+                        let thread_now = thread.read(cx);
+                        if !done
+                            && thread_now.status() == store::thread::ThreadStatus::Ready
+                            && !thread_now.items().is_empty()
+                        {
+                            done = true;
+                            let (view, text) = (view.clone(), text.clone());
+                            cx.defer(move |cx| {
+                                handle
+                                    .update(cx, |_, window, cx| {
+                                        view.update(cx, |view, cx| {
+                                            view.search_for(&text, window, cx);
+                                        });
+                                    })
+                                    .ok();
                             });
                         }
                     })
