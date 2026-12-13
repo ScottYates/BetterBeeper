@@ -368,3 +368,16 @@ async fn a_fake_that_is_shut_drops_its_connections() {
     until_status(&mut rx, EventStatus::Disconnected).await;
     events.disconnect();
 }
+
+#[tokio::test]
+async fn an_address_given_with_the_http_scheme_still_connects() {
+    // Beeper's /v1/info can name the event stream as http://.../v1/ws.
+    let fake = FakeBeeper::start().await;
+    let address = format!("{}/v1/ws", fake.base_url());
+    assert!(address.starts_with("http://"));
+    let (events, mut rx) = stream(address, Some("test-token"));
+    events.connect();
+    until_status(&mut rx, EventStatus::Ready).await;
+    assert_eq!(fake.ws_connections().len(), 1);
+    events.disconnect();
+}

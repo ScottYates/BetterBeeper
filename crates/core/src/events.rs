@@ -332,6 +332,9 @@ async fn session(inner: &Arc<Inner>, stopped: &mut watch::Receiver<bool>) -> End
         return lost("No event stream address".into());
     };
     inner.set_status(EventStatus::Connecting, "");
+    // Beeper may name the stream with the http scheme. The Node client
+    // the Electron app uses accepts that; this one needs ws.
+    let url = crate::auth::to_websocket_url(&url);
 
     let request = url.as_str().into_client_request().and_then(|mut request| {
         let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|err| {
