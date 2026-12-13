@@ -35,6 +35,13 @@ fn an_http_address_becomes_a_websocket_address() {
         "wss://beeper.example/v1/ws"
     );
     assert_eq!(to_websocket_url("ws://already/v1/ws"), "ws://already/v1/ws");
+    // The scheme is read whatever its case, and stray spaces are dropped.
+    assert_eq!(
+        to_websocket_url(" HTTP://localhost:23373/v1/ws "),
+        "ws://localhost:23373/v1/ws"
+    );
+    assert_eq!(to_websocket_url("Https://h/v1/ws"), "wss://h/v1/ws");
+    assert_eq!(to_websocket_url("WS://h/v1/ws"), "ws://h/v1/ws");
 }
 
 /// Plays the user: opens the consent page, which the fake approves by

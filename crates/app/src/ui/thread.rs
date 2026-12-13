@@ -266,7 +266,7 @@ impl ThreadView {
                         let (path, name, pixels) =
                             (path.clone(), attachment.name.clone(), attachment.pixels);
                         cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                            let display = window.display(cx).map(|display| display.bounds());
+                            let display = window.display(cx);
                             crate::ui::viewer::open(
                                 path.clone(),
                                 name.clone(),

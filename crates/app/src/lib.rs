@@ -78,13 +78,18 @@ pub fn run_with(
         let opening = cx.open_window(options, {
             let session = session.clone();
             move |window, cx| {
+                // The viewer does not outlive the main window.
+                window.on_window_should_close(cx, |_, cx| {
+                    ui::viewer::close(cx);
+                    true
+                });
                 let shell = cx.new(|cx| ui::shell::Shell::new(session, thread, window, cx));
                 if let Some(path) = open_viewer {
                     let name = path
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let display = window.display(cx).map(|display| display.bounds());
+                    let display = window.display(cx);
                     ui::viewer::open(path, name, None, display, cx);
                 }
                 if let Some(menu) = open_menu {

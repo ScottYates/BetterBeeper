@@ -3,13 +3,14 @@
 //! not by the main window.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Context, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px,
+    App, AppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    PlatformDisplay, Render, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage, Task,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px,
 };
 
 use crate::model::viewer::{
@@ -20,6 +21,38 @@ use crate::ui::theme::tokens;
 /// How many pixels one line of wheel movement counts for. Three lines,
 /// the usual notch, then zoom as one notch does in the Electron viewer.
 const WHEEL_LINE: f32 = 33.0;
+
+/// How long after opening a press is ignored. The click that opened the
+/// viewer may be the first half of a double click, and its second half
+/// would land here and close it.
+pub const GRACE_MS: u64 = 500;
+
+/// The size a picture is drawn with, read from the file. The kind of
+/// picture is taken from the file's content, not its name, and a photo
+/// stored on its side is measured the way it is shown.
+pub fn picture_size(path: &std::path::Path) -> Option<(u32, u32)> {
+    use image::ImageDecoder;
+    use image::metadata::Orientation;
+    let mut decoder = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    let turned = matches!(
+        decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    (w > 0 && h > 0).then_some(if turned { (h, w) } else { (w, h) })
+}
+
+/// The most one wheel event may ask for, in pixels. A system set to
+/// scroll a screen at a time reports a huge distance for one notch.
+const WHEEL_MOST: f32 = 300.0;
 
 pub struct Viewer {
     path: PathBuf,
@@ -34,6 +67,8 @@ pub struct Viewer {
     /// A click waiting to see whether a second one follows.
     closing: Option<Task<()>>,
     hint_faded: bool,
+    /// Whether presses count yet. See `GRACE_MS`.
+    ready: bool,
     focus: FocusHandle,
 }
 
@@ -51,7 +86,7 @@ impl Viewer {
         // used until the file has been read.
         let read = cx.background_spawn({
             let path = path.clone();
-            async move { image::image_dimensions(&path).ok() }
+            async move { picture_size(&path) }
         });
         cx.spawn(async move |this, cx| {
             let size = read.await;
@@ -63,6 +98,13 @@ impl Viewer {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(GRACE_MS))
+                .await;
+            this.update(cx, |this, _| this.ready = true).ok();
         })
         .detach();
         let size = window.viewport_size();
@@ -78,6 +120,7 @@ impl Viewer {
             press: None,
             closing: None,
             hint_faded: false,
+            ready: false,
             focus,
         }
     }
@@ -120,11 +163,18 @@ impl Viewer {
     /// The wheel turned at a point of the stage. `down` is in pixels.
     pub fn wheel(&mut self, down: f32, at: (f32, f32), cx: &mut Context<Self>) {
         self.hint_faded = true;
+        let down = down.clamp(-WHEEL_MOST, WHEEL_MOST);
         self.set(self.view.wheeled(down, at, self.stage), cx);
         cx.notify();
     }
 
     pub fn press(&mut self, at: (f32, f32)) {
+        if !self.ready {
+            return;
+        }
+        // A press calls off a close that was waiting: this may be the
+        // second click of a slow double click. Its release decides anew.
+        self.closing = None;
         self.press = Some((at, 0.0));
     }
 
@@ -190,14 +240,30 @@ impl Render for Viewer {
         let picture = match (self.failed, self.natural) {
             (false, Some(natural)) => {
                 let (left, top, w, h) = self.view.frame(natural, self.stage);
+                let faint = gpui::white().opacity(0.8);
+                let text_size = px(t.scaled(15.));
                 Some(
+                    // The id lets an animated picture play. Contain means a
+                    // wrong size can leave bars but never stretch.
                     gpui::img(self.path.clone())
+                        .id("viewer-picture")
                         .absolute()
                         .left(px(left))
                         .top(px(top))
                         .w(px(w))
                         .h(px(h))
-                        .object_fit(gpui::ObjectFit::Fill),
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .with_fallback(move || {
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(faint)
+                                .text_size(text_size)
+                                .child(ERROR_TEXT)
+                                .into_any_element()
+                        }),
                 )
             }
             _ => None,
@@ -338,20 +404,33 @@ struct Open(Option<WindowHandle<Viewer>>);
 
 impl Global for Open {}
 
-/// Opens the viewer on a picture, over the display with these bounds.
-/// A viewer that is already open is closed first.
+/// Closes the viewer if one is open.
+pub fn close(cx: &mut App) {
+    if let Some(old) = cx.default_global::<Open>().0.take() {
+        old.update(cx, |_, window, _| window.remove_window()).ok();
+    }
+}
+
+/// Opens the viewer on a picture, over the work area of a display (the
+/// one the app is on). A viewer that is already open is closed first.
+/// Only pictures the viewer can draw are opened.
 pub fn open(
     path: PathBuf,
     name: String,
     pixels: Option<(u32, u32)>,
-    display: Option<Bounds<Pixels>>,
+    display: Option<Rc<dyn PlatformDisplay>>,
     cx: &mut App,
 ) {
-    if let Some(old) = cx.default_global::<Open>().0.take() {
-        old.update(cx, |_, window, _| window.remove_window()).ok();
+    if !crate::model::thread::shown_in_viewer(&path) {
+        return;
     }
+    close(cx);
     let options = WindowOptions {
-        window_bounds: display.map(WindowBounds::Windowed),
+        // Without the display's id the bounds are checked against the
+        // primary display, and a viewer for an app on another monitor
+        // opens small on the wrong one.
+        display_id: display.as_ref().map(|display| display.id()),
+        window_bounds: display.map(|display| WindowBounds::Windowed(display.visible_bounds())),
         titlebar: None,
         focus: true,
         show: true,
@@ -396,6 +475,18 @@ mod tests {
         path: PathBuf,
         pixels: Option<(u32, u32)>,
     ) -> WindowHandle<Viewer> {
+        let window = just_opened(cx, path, pixels);
+        // Past the moment in which presses are ignored.
+        cx.executor()
+            .advance_clock(Duration::from_millis(GRACE_MS + 50));
+        window
+    }
+
+    fn just_opened(
+        cx: &mut TestAppContext,
+        path: PathBuf,
+        pixels: Option<(u32, u32)>,
+    ) -> WindowHandle<Viewer> {
         cx.update(gpui_component::init);
         cx.executor().allow_parking();
         cx.add_window(move |window, cx| Viewer::new(path, "p.png".into(), pixels, window, cx))
@@ -417,7 +508,7 @@ mod tests {
     fn the_file_says_how_big_the_picture_is(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         // The message was wrong about the size.
-        let window = opened(cx, picture(dir.path(), 64, 40), Some((999, 999)));
+        let window = just_opened(cx, picture(dir.path(), 64, 40), Some((999, 999)));
         assert_eq!(
             window.read_with(cx, |v, _| v.natural()).unwrap(),
             Some((999.0, 999.0))
@@ -513,5 +604,110 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(window.read_with(cx, |_, _| ()).is_err());
+    }
+
+    #[test]
+    fn the_size_is_read_from_what_the_file_is_not_what_it_is_called() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = picture(dir.path(), 64, 40);
+        let misnamed = dir.path().join("really-a-png.jpg");
+        std::fs::copy(&png, &misnamed).unwrap();
+        assert_eq!(picture_size(&misnamed), Some((64, 40)));
+        assert_eq!(picture_size(&png), Some((64, 40)));
+        let text = dir.path().join("text.png");
+        std::fs::write(&text, b"hello").unwrap();
+        assert_eq!(picture_size(&text), None);
+        assert_eq!(picture_size(&dir.path().join("missing.png")), None);
+    }
+
+    #[test]
+    fn a_photo_stored_on_its_side_is_measured_the_way_it_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(80, 60, image::Rgb([200, 120, 10]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        // An EXIF block that says: turn a quarter to show (orientation 6).
+        let tiff: [u8; 26] = [
+            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let mut app1 = vec![0xFF, 0xE1];
+        app1.extend(((2 + 6 + tiff.len()) as u16).to_be_bytes());
+        app1.extend(b"Exif\0\0");
+        app1.extend(tiff);
+        let mut turned = jpeg[..2].to_vec();
+        turned.extend(app1);
+        turned.extend(&jpeg[2..]);
+        let upright = dir.path().join("upright.jpg");
+        let sideways = dir.path().join("sideways.jpg");
+        std::fs::write(&upright, &jpeg).unwrap();
+        std::fs::write(&sideways, &turned).unwrap();
+        assert_eq!(picture_size(&upright), Some((80, 60)));
+        assert_eq!(picture_size(&sideways), Some((60, 80)));
+    }
+
+    #[gpui::test]
+    fn a_press_right_after_opening_is_ignored(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = just_opened(cx, picture(dir.path(), 64, 40), None);
+        window
+            .update(cx, |v, window, cx| {
+                v.press((50.0, 50.0));
+                v.release(1, window, cx);
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(Duration::from_millis(DOUBLE_CLICK_MS * 3));
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_ok());
+    }
+
+    #[gpui::test]
+    fn a_slow_double_click_does_not_lose_its_window(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = opened(cx, picture(dir.path(), 64, 40), None);
+        window
+            .update(cx, |v, window, cx| {
+                v.press((50.0, 50.0));
+                v.release(1, window, cx);
+            })
+            .unwrap();
+        // The second press comes before the close, its release after.
+        cx.executor()
+            .advance_clock(Duration::from_millis(DOUBLE_CLICK_MS - 50));
+        cx.run_until_parked();
+        window.update(cx, |v, _, _| v.press((50.0, 50.0))).unwrap();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_ok());
+        window
+            .update(cx, |v, window, cx| {
+                v.release(2, window, cx);
+                assert_eq!(v.view().scale, DOUBLE_CLICK_SCALE);
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(Duration::from_millis(DOUBLE_CLICK_MS * 3));
+        cx.run_until_parked();
+        assert!(window.read_with(cx, |_, _| ()).is_ok());
+    }
+
+    #[gpui::test]
+    fn one_wheel_event_cannot_jump_to_a_limit(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = opened(cx, picture(dir.path(), 64, 40), None);
+        window
+            .update(cx, |v, _, cx| {
+                v.wheel(-1.0e9, (10.0, 10.0), cx);
+                assert!(v.view().scale < 2.0, "{}", v.view().scale);
+                v.fit(cx);
+                v.wheel(1.0e9, (10.0, 10.0), cx);
+                assert!(v.view().scale > 0.5, "{}", v.view().scale);
+            })
+            .unwrap();
     }
 }

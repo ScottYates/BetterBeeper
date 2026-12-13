@@ -51,12 +51,14 @@ fn random_state() -> String {
 
 /// Turns an http(s) address into its ws(s) equivalent.
 pub fn to_websocket_url(http_url: &str) -> String {
-    if let Some(rest) = http_url.strip_prefix("https:") {
-        format!("wss:{rest}")
-    } else if let Some(rest) = http_url.strip_prefix("http:") {
-        format!("ws:{rest}")
-    } else {
-        http_url.to_owned()
+    let url = http_url.trim();
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return url.to_owned();
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" | "wss" => format!("wss:{rest}"),
+        "http" | "ws" => format!("ws:{rest}"),
+        _ => url.to_owned(),
     }
 }
 
