@@ -65,6 +65,7 @@ struct Data {
     contacts: Vec<Value>,
     requests: Vec<RecordedRequest>,
     next: Vec<Next>,
+    fail_sends: Vec<(u16, Value)>,
     refuse_mark_read: bool,
     sent: u64,
     oauth_codes: HashMap<String, String>,
@@ -220,6 +221,12 @@ impl FakeBeeper {
     /// Answers the next request with this status and body.
     pub fn fail_next(&self, status: u16, body: Value) {
         self.shared.data().next.push(Next::Fail(status, body));
+    }
+
+    /// Fails the next message send, and only that: other requests are
+    /// answered as usual.
+    pub fn fail_next_send(&self, status: u16, body: Value) {
+        self.shared.data().fail_sends.push((status, body));
     }
 
     /// Never answers the next request.
@@ -620,6 +627,10 @@ fn rest(
             ok(page_of(items, has_more))
         }
         ("POST", ["v1", "chats", chat_id, "messages"]) => {
+            if !data.fail_sends.is_empty() {
+                let (status, body) = data.fail_sends.remove(0);
+                return reply(status, body);
+            }
             data.sent += 1;
             let id = format!("sent-{}", data.sent);
             let message = json!({

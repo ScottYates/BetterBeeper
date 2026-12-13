@@ -11,7 +11,7 @@ use gpui::{
 
 use std::collections::HashMap;
 
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, Position, Textarea, TextareaState};
 
 use crate::model::composer::{PLACEHOLDER, SEND_LABEL, enter_sends};
 use crate::model::format::{hue_for, initials};
@@ -43,6 +43,8 @@ pub struct ThreadView {
     composer: Entity<TextareaState>,
     /// What was typed in each chat and not sent, while the app runs.
     drafts: HashMap<String, String>,
+    /// The sendOnEnter setting as the box was last told.
+    by_setting: bool,
 }
 
 /// The stretch of a list that changed between two drawings: the old range
@@ -115,8 +117,11 @@ impl ThreadView {
         composer.update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
         cx.observe(&session, |this, session, cx| {
             let by_setting = session.read(cx).settings().send_on_enter;
-            this.composer
-                .update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
+            if this.by_setting != by_setting {
+                this.by_setting = by_setting;
+                this.composer
+                    .update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
+            }
         })
         .detach();
         cx.subscribe_in(
@@ -139,6 +144,7 @@ impl ThreadView {
             focus: cx.focus_handle(),
             composer,
             drafts: HashMap::new(),
+            by_setting,
         };
         view.follow_store(None, cx);
         view
@@ -150,12 +156,33 @@ impl ThreadView {
     }
 
     pub fn set_composer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        self.composer.update(cx, |input, cx| {
+            input.set_value(text.to_owned(), window, cx);
+            // The end, not the start: typing goes on after a draft.
+            if !text.is_empty() {
+                let lines: Vec<&str> = text.split('\n').collect();
+                let end = Position::new(
+                    (lines.len() - 1) as u32,
+                    lines[lines.len() - 1].encode_utf16().count() as u32,
+                );
+                // Placing the cursor focuses the box, which is not always
+                // wanted here, so the focus is put back.
+                let focused = window.focused(cx);
+                input.set_cursor_position(end, window, cx);
+                if let Some(focused) = focused {
+                    focused.focus(window, cx);
+                }
+            }
+        });
     }
 
     /// Sends what is in the message box.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An Enter or a click meant for the settings dialog or a menu
+        // does not send what is in the box behind it.
+        if self.session.read(cx).covered() {
+            return;
+        }
         let text = self.composer_text(cx);
         if self
             .store
@@ -163,6 +190,9 @@ impl ThreadView {
         {
             self.set_composer_text("", window, cx);
         }
+        // A click on Send took the focus; typing goes on in the box.
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Enter was pressed in the message box.
@@ -196,13 +226,24 @@ impl ThreadView {
             .collect();
         let restored = self.store.update(cx, |store, _| store.take_restored());
         let mut window = window;
+        // A send that surely failed gets its text back, in the chat it
+        // was written in. The box shows the listed chat's text: if that is
+        // the chat and nothing else was typed, the text goes there.
+        // Otherwise it waits as that chat's unsent text.
+        if let Some((for_chat, text)) = restored {
+            if self.listed_chat.as_ref() != Some(&for_chat) {
+                self.drafts.entry(for_chat).or_insert(text);
+            } else if self.composer_text(cx).trim().is_empty() {
+                match window.as_mut() {
+                    Some(window) => self.set_composer_text(&text, window, cx),
+                    None => {
+                        self.drafts.entry(for_chat).or_insert(text);
+                    }
+                }
+            }
+        }
         // A send that surely failed gets its text back, unless something
         // else has been typed since.
-        if let (Some(text), Some(window)) = (restored, window.as_mut())
-            && self.composer_text(cx).trim().is_empty()
-        {
-            self.set_composer_text(&text, window, cx);
-        }
         if chat != self.listed_chat {
             // Another chat: start again from its newest message.
             self.list.reset(fresh.len());
@@ -726,10 +767,10 @@ impl Render for ThreadView {
         };
         let body: AnyElement = match (status, empty) {
             (ThreadStatus::Loading, _) => note(LOADING_TEXT),
-            (ThreadStatus::Failed, _) => note(FAILED_TEXT),
+            (ThreadStatus::Failed, true) => note(FAILED_TEXT),
             (ThreadStatus::Empty, _) => div().flex_1().into_any_element(),
             (ThreadStatus::Ready, true) => note(EMPTY_TEXT),
-            (ThreadStatus::Ready, false) => list(
+            (ThreadStatus::Ready | ThreadStatus::Failed, false) => list(
                 self.list.clone(),
                 cx.processor(|this, ix: usize, _, cx| this.render_item(ix, cx)),
             )
@@ -800,7 +841,7 @@ impl Render for ThreadView {
                     .text_size(px(t.scaled(12.5)))
                     .text_color(color(if notice.error { t.danger } else { t.text_dim }))
                     .cursor_pointer()
-                    .child(div().flex_1().min_w_0().child(notice.text))
+                    .child(div().flex_1().min_w_0().truncate().child(notice.text))
                     .child("\u{2715}")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |store, cx| store.clear_notice(cx));
@@ -1079,7 +1120,7 @@ mod tests {
     #[gpui::test]
     fn a_refused_send_puts_the_text_back_unless_something_new_was_typed(cx: &mut TestAppContext) {
         let (f, _session, thread, window) = view_on("c1", cx);
-        f.fake.fail_next(500, json!({"message": "no"}));
+        f.fake.fail_next_send(500, json!({"message": "no"}));
         window
             .update(cx, |view, window, cx| {
                 view.set_composer_text("first", window, cx);
@@ -1095,7 +1136,7 @@ mod tests {
             "first"
         );
         // Again, but this time something else is typed before the answer.
-        f.fake.fail_next(500, json!({"message": "no"}));
+        f.fake.fail_next_send(500, json!({"message": "no"}));
         window
             .update(cx, |view, window, cx| {
                 view.send(window, cx);
@@ -1142,6 +1183,77 @@ mod tests {
                 .read_with(cx, |view, cx| view.composer_text(cx))
                 .unwrap(),
             "for the first chat"
+        );
+    }
+
+    #[gpui::test]
+    fn enter_does_not_send_while_settings_or_a_menu_is_open(cx: &mut TestAppContext) {
+        let (_f, session, _thread, window) = view_on("c1", cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("half written", window, cx)
+            })
+            .unwrap();
+        session.update(cx, |s, cx| s.open_settings(cx));
+        window
+            .update(cx, |view, window, cx| {
+                view.enter(false, false, window, cx);
+                view.send(window, cx);
+                assert_eq!(view.composer_text(cx), "half written");
+            })
+            .unwrap();
+        session.update(cx, |s, cx| {
+            s.close_settings(cx);
+            s.set_menu_open(true, cx);
+        });
+        window
+            .update(cx, |view, window, cx| {
+                view.enter(false, true, window, cx);
+                assert_eq!(view.composer_text(cx), "half written");
+            })
+            .unwrap();
+        assert!(pending_texts(&session, "c1", cx).is_empty());
+        session.update(cx, |s, cx| s.set_menu_open(false, cx));
+        window
+            .update(cx, |view, window, cx| view.enter(false, false, window, cx))
+            .unwrap();
+        assert_eq!(pending_texts(&session, "c1", cx), ["half written"]);
+    }
+
+    #[gpui::test]
+    fn failed_text_goes_back_to_the_chat_it_was_written_in(cx: &mut TestAppContext) {
+        let (f, session, thread, window) = view_on("c1", cx);
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("meant for c1", window, cx);
+                view.send(window, cx);
+            })
+            .unwrap();
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .any(|m| bb_core::send_status::send_state(m) == SendState::Failed)
+        });
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        // Not in the other chat's box.
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(cx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "meant for c1"
         );
     }
 }

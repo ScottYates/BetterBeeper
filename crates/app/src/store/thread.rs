@@ -44,7 +44,8 @@ pub struct ThreadStore {
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
     notice: Option<Notice>,
-    restored: Option<String>,
+    /// The chat and text of a send that surely failed.
+    restored: Option<(String, String)>,
     /// Counts sends, so two in the same millisecond get different ids.
     sends: u64,
 }
@@ -149,7 +150,7 @@ impl ThreadStore {
 
     /// The text of a send that surely failed, handed back once so the
     /// message box can offer it again.
-    pub fn take_restored(&mut self) -> Option<String> {
+    pub fn take_restored(&mut self) -> Option<(String, String)> {
         self.restored.take()
     }
 
@@ -213,14 +214,23 @@ impl ThreadStore {
                     let still_ours = this.session.update(cx, |session, cx| {
                         session.state_mut(cx).mark_send_failed(&chat_id, &txn)
                     });
+                    // What is said goes under the chat it is about. If
+                    // that chat is no longer the open one, the failed
+                    // bubble in it says enough.
+                    let here = this.chat_id.as_deref() == Some(chat_id.as_str());
                     if !still_ours {
-                        this.say(composer::ARRIVED_TEXT, false, cx);
+                        if here {
+                            this.say(composer::ARRIVED_TEXT, false, cx);
+                        }
                         return;
                     }
                     if composer::should_restore(&code) {
-                        this.restored = Some(text.clone());
+                        this.restored = Some((chat_id.clone(), text.clone()));
+                        cx.notify();
                     }
-                    this.say(composer::failure_text(&code, &message), true, cx);
+                    if here {
+                        this.say(composer::failure_text(&code, &message), true, cx);
+                    }
                 }
             })
             .ok();
@@ -248,6 +258,8 @@ impl ThreadStore {
     fn follow_session(&mut self, cx: &mut Context<Self>) {
         let active = self.session.read(cx).active_chat().map(str::to_owned);
         if active != self.chat_id {
+            // A notice is about the chat that was open.
+            self.notice = None;
             match active {
                 Some(chat_id) => self.begin_open(chat_id, cx),
                 None => {
@@ -1037,7 +1049,7 @@ pub(crate) mod tests {
     fn a_refused_send_fails_the_bubble_and_hands_the_text_back(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_chat(cx);
         f.fake
-            .fail_next(500, json!({"message": "The bridge is down"}));
+            .fail_next_send(500, json!({"message": "The bridge is down"}));
         assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
         until(cx, &thread, |t| t.notice().is_some());
         let notice = thread.read_with(cx, |t, _| t.notice().cloned()).unwrap();
@@ -1052,7 +1064,7 @@ pub(crate) mod tests {
         assert_eq!(now[0].2, SendState::Failed);
         assert_eq!(
             thread.update(cx, |t, _| t.take_restored()),
-            Some("hello".into())
+            Some(("c1".into(), "hello".into()))
         );
         // Handed back once.
         assert_eq!(thread.update(cx, |t, _| t.take_restored()), None);
@@ -1078,7 +1090,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn an_error_after_the_message_arrived_fails_nothing(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_chat(cx);
-        f.fake.fail_next(500, json!({"message": "late"}));
+        f.fake.fail_next_send(500, json!({"message": "late"}));
         assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
         // The real message lands first, as the Signal bridge does it, and
         // takes the bubble's place.
@@ -1113,5 +1125,51 @@ pub(crate) mod tests {
                 .count()
         });
         assert_eq!(failed, 0);
+    }
+
+    #[gpui::test]
+    fn a_notice_belongs_to_the_chat_it_is_about(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_chat(cx);
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        until(cx, &thread, |t| t.notice().is_some());
+        // Opening another chat takes the line away.
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        // And so does closing.
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        thread.update(cx, |t, cx| t.clear_notice(cx));
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("again", cx)));
+        until(cx, &thread, |t| t.notice().is_some());
+        thread.update(cx, |t, cx| t.close(cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn a_failure_that_comes_after_the_chat_was_left_is_not_shown_under_another(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, thread) = opened_chat(cx);
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        thread.update(cx, |t, cx| {
+            assert!(t.send_text("meant for c1", cx));
+            t.open("c2", cx);
+        });
+        // The bubble in c1 fails; nothing is said under c2.
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .any(|m| send_state(m) == SendState::Failed)
+        });
+        assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+        // The text is handed back for the chat it was written in.
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_restored()),
+            Some(("c1".into(), "meant for c1".into()))
+        );
     }
 }

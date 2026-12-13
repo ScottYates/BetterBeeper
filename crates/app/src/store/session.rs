@@ -120,6 +120,7 @@ pub struct Session {
     width_change: u64,
     /// The settings dialog is showing.
     settings_open: bool,
+    menu_open: bool,
     /// The last check for updates was asked for by the user, so its answer
     /// is shown even when there is nothing new.
     update_asked: bool,
@@ -194,6 +195,7 @@ impl Session {
             sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
             width_change: 0,
             settings_open: false,
+            menu_open: false,
             update_asked: false,
             update_running: false,
             saving: false,
@@ -306,6 +308,24 @@ impl Session {
     pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
         self.update = UpdateState::Idle;
         cx.notify();
+    }
+
+    /// Whether a menu of the menu bar is open.
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    pub fn set_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.menu_open != open {
+            self.menu_open = open;
+            cx.notify();
+        }
+    }
+
+    /// Whether something is open on top of the window that takes the
+    /// keys: the settings dialog or a menu.
+    pub fn covered(&self) -> bool {
+        self.settings_open || self.menu_open
     }
 
     pub fn settings_open(&self) -> bool {

@@ -44,11 +44,21 @@ impl MenuBar {
         } else {
             Some(menu)
         };
+        self.tell_session(cx);
         cx.notify();
+    }
+
+    /// The session knows whether a menu is open, so the message box
+    /// does not send on an Enter meant for the menu.
+    fn tell_session(&mut self, cx: &mut Context<Self>) {
+        let open = self.open.is_some();
+        self.session
+            .update(cx, |session, cx| session.set_menu_open(open, cx));
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.open.take().is_some() {
+            self.tell_session(cx);
             cx.notify();
         }
     }

@@ -174,6 +174,19 @@ From the viewer review:
 - Whether focus returns to the main window when the viewer closes is
   unverified.
 
+From the message box review (slice 3a):
+- Typing still goes into the box while the settings dialog or a menu is open
+  (sending is refused). The dialog should take the focus and give it back.
+- After a sign-out during a send, or a removed chat, a failed send is
+  reported as "the message arrived".
+- Tab types a tab character into the message.
+- Typing does not mark the chat read (stage 7.5).
+- Unsent text and the box survive a sign-out into the next account.
+- With sendOnEnter off, Enter then Ctrl+Enter on an empty box leaves a line
+  break in it.
+- No test presses real keys in the box; `enter` and `send` are called
+  directly. IME confirmation with Enter is unverified on a real system.
+
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day
   label width, two weak tests, token hint by platform, the screenshot

@@ -21,9 +21,9 @@ pub fn sendable(text: &str) -> Option<String> {
 }
 
 /// Whether Enter sends. Ctrl+Enter (Cmd on a Mac) always does. Plain
-/// Enter does when the setting says so; Shift+Enter is a new line.
+/// Enter does when the setting says so. With Shift it is a new line.
 pub fn enter_sends(send_on_enter: bool, shift: bool, secondary: bool) -> bool {
-    secondary || (send_on_enter && !shift)
+    !shift && (send_on_enter || secondary)
 }
 
 /// Whether a failed send hands its text back to the box. After a
@@ -100,7 +100,9 @@ mod tests {
         assert!(!enter_sends(false, false, false));
         assert!(!enter_sends(false, true, false));
         assert!(enter_sends(false, false, true));
-        assert!(enter_sends(true, true, true));
+        // Shift makes a line, whatever else is held.
+        assert!(!enter_sends(true, true, true));
+        assert!(!enter_sends(false, true, true));
     }
 
     #[test]
