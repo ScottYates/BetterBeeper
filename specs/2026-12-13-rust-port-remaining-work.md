@@ -316,15 +316,23 @@ From the rc.10 review (arrow keys):
   view or the marks in the draw.
 - The Up key under an IME and on macOS is unverified.
 
-From rc.12 (hover buttons), before review:
-- A folded message's line shows the stored text, so `&amp;` is not decoded.
-  The Electron app reads the same field; whether it shows the same is not
-  checked.
-- The small "Hide this message" button beside a folded line in the Electron
-  app is not ported.
-- A fold or a local delete that could not be saved is not reported
-  (Electron: "Hidden for now, but this could not be saved").
-- The buttons are not in a screenshot: they need the pointer on a row.
+From the rc.12 review (hover buttons, quote click):
+- A quote of a message deleted here still shows its text, and a click on it
+  says the message is too far back.
+- A menu that is open on a message stays open if the message is deleted
+  here by another path. The buttons close the menu first.
+- The toasts for hide, show and delete show at once for 2.6 seconds;
+  Electron shows them after the save, for 1.4 and 1.8 seconds. A fold or a
+  local delete that could not be saved is not reported.
+- A folded line has no hover colour. The small "Hide this message" button
+  beside a folded line in the Electron app is not ported.
+- A folded line shows the stored text (`&amp;`), as the Electron app does.
+- The demo switches after BB_DEMO_SHARE are missing from the comment at the
+  top of `examples/demo.rs`.
+- Untested: the colours of the grey edit bubble, the click wiring of the
+  quote and of the folded line.
+- Unverified: how the four glyphs draw on Windows, and touch input (the
+  buttons need a pointer on the row).
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day

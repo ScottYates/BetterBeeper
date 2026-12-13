@@ -521,15 +521,15 @@ impl Session {
             return;
         }
         self.state_mut(cx).set_message_deleted(message_id, true);
-        let list: Vec<Value> = self
-            .state
-            .deleted_list()
-            .iter()
-            .cloned()
-            .map(Value::from)
-            .collect();
+        // Deleting takes the message off the folded list too, so both
+        // lists are saved.
+        let list = |ids: &[String]| Value::Array(ids.iter().cloned().map(Value::from).collect());
         let mut patch = serde_json::Map::new();
-        patch.insert("deletedMessages".to_owned(), Value::Array(list));
+        patch.insert(
+            "deletedMessages".to_owned(),
+            list(self.state.deleted_list()),
+        );
+        patch.insert("hiddenMessages".to_owned(), list(self.state.hidden_list()));
         self.save_settings(patch, cx);
         self.say(DELETED_HERE_NOTE, false, cx);
     }
@@ -2121,5 +2121,24 @@ mod tests {
             let saved = service.settings_get();
             saved.hidden_messages == ["m2"] && saved.deleted_messages == ["m3"]
         });
+    }
+
+    #[gpui::test]
+    fn a_folded_message_that_is_deleted_here_does_not_come_back_folded(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.set_message_hidden("m1", true, cx);
+            s.delete_message_here("m1", cx);
+        });
+        let service = f.backend.service().clone();
+        until_true(cx, "both lists saved", || {
+            let saved = service.settings_get();
+            saved.hidden_messages.is_empty() && saved.deleted_messages == ["m1"]
+        });
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.state().hidden_list().is_empty()));
     }
 }

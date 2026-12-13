@@ -67,6 +67,11 @@ pub struct ThreadView {
     /// Whether the question's Delete button counts yet, and which asking
     /// the wait belongs to.
     delete_armed: bool,
+    /// A message was just folded or deleted here. The rows moved, so the
+    /// next press of those buttons waits a moment: it may be the second
+    /// click of a double click, on another message.
+    removal_rest: bool,
+    removals: u64,
     asked: u64,
     /// Whether the box held an edit when the store was last followed.
     was_editing: bool,
@@ -181,6 +186,8 @@ impl ThreadView {
             popup: None,
             asking_delete: None,
             delete_armed: false,
+            removal_rest: false,
+            removals: 0,
             asked: 0,
             was_editing: false,
         };
@@ -497,13 +504,16 @@ impl ThreadView {
                 cx.notify();
             }
             Hover::More => self.open_menu(message_id, at, cx),
+            Hover::Hide | Hover::DeleteHere if self.removal_rest => {}
             Hover::Hide => {
+                self.rest_removals(cx);
                 self.close_popup(cx);
                 self.session.update(cx, |session, cx| {
                     session.set_message_hidden(message_id, true, cx)
                 });
             }
             Hover::DeleteHere => {
+                self.rest_removals(cx);
                 self.close_popup(cx);
                 self.session.update(cx, |session, cx| {
                     session.delete_message_here(message_id, cx)
@@ -512,8 +522,29 @@ impl ThreadView {
         }
     }
 
+    fn rest_removals(&mut self, cx: &mut Context<Self>) {
+        self.removal_rest = true;
+        self.removals += 1;
+        let mine = self.removals;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            this.update(cx, |this, _| {
+                if this.removals == mine {
+                    this.removal_rest = false;
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// A folded message was clicked: it opens again.
     pub fn show_message(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if self.session.read(cx).covered() || self.asking_delete.is_some() {
+            return;
+        }
         self.session.update(cx, |session, cx| {
             session.set_message_hidden(message_id, false, cx)
         });
@@ -1161,6 +1192,7 @@ impl ThreadView {
                     .text_color(color(t.text_dim))
                     .hover(|style| style.bg(color(t.bg_hover)))
                     .tooltip(move |window, cx| Tooltip::new(button.tip).build(window, cx))
+                    .debug_selector(|| format!("hover-{:?}-{}", button.action, row.id))
                     .child(button.glyph)
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                         let at = event.position();
@@ -1175,6 +1207,7 @@ impl ThreadView {
             line.child(column).child(buttons)
         };
         line.group("msg-row")
+            .debug_selector(|| format!("row-{}", row.id))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -2743,7 +2776,80 @@ mod tests {
         cx.run_until_parked();
         assert!(matches!(body(cx), Some(Body::Text(_))), "{:?}", body(cx));
         // Deleted here: the row is gone.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
         press(Hover::DeleteHere, cx);
         assert_eq!(body(cx), None);
+    }
+
+    #[gpui::test]
+    fn the_second_click_of_a_double_click_does_not_remove_another_message(cx: &mut TestAppContext) {
+        let (_f, session, _thread, window) = view_with_own(cx);
+        let deleted = |cx: &mut TestAppContext| {
+            session.read_with(cx, |s, _| s.state().deleted_list().to_vec())
+        };
+        window
+            .update(cx, |view, _, cx| {
+                view.hover(Hover::DeleteHere, "mine", (5.0, 6.0), cx);
+                // The row is gone and the next one is under the pointer.
+                view.hover(Hover::DeleteHere, "t0001", (5.0, 6.0), cx);
+                view.hover(Hover::Hide, "t0001", (5.0, 6.0), cx);
+            })
+            .unwrap();
+        assert_eq!(deleted(cx), ["mine"]);
+        assert!(!session.read_with(cx, |s, _| s.state().is_message_hidden("t0001")));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.hover(Hover::DeleteHere, "t0001", (5.0, 6.0), cx)
+            })
+            .unwrap();
+        assert_eq!(deleted(cx), ["mine", "t0001"]);
+    }
+
+    #[gpui::test]
+    fn deleting_here_the_message_that_is_edited_ends_the_edit(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.focus_box(window, cx);
+                assert!(view.arrow_key(true, window, cx));
+                view.hover(Hover::DeleteHere, "mine", (5.0, 6.0), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(thread.read_with(cx, |t, _| t.editing().is_none()));
+        let text = window
+            .update(cx, |view, _, cx| view.composer_text(cx))
+            .unwrap();
+        assert_eq!(text, "");
+    }
+
+    #[gpui::test]
+    fn a_button_beside_a_message_takes_no_click_until_the_pointer_is_on_the_row(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, session, _thread, window) = view_with_own(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        let deleted = |vcx: &mut gpui::VisualTestContext| {
+            session.read_with(vcx, |s, _| s.state().deleted_list().to_vec())
+        };
+        // Not drawn yet, so it has no place to click.
+        assert_eq!(vcx.debug_bounds("hover-DeleteHere-mine"), None);
+        // The pointer comes onto the row: the button is there and works.
+        let row = vcx.debug_bounds("row-mine").expect("the row is drawn");
+        vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let button = vcx
+            .debug_bounds("hover-DeleteHere-mine")
+            .expect("the button shows under the pointer");
+        assert!(deleted(&mut vcx).is_empty());
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(deleted(&mut vcx), ["mine"]);
     }
 }

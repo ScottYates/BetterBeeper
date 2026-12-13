@@ -1046,6 +1046,25 @@ impl ThreadStore {
     /// messages changed.
     fn follow_session(&mut self, cx: &mut Context<Self>) {
         let active = self.session.read(cx).active_chat().map(str::to_owned);
+        // A message deleted on this device is not shown, so nothing is left
+        // open on it: an edit would change it for everyone unseen.
+        {
+            let state = self.session.read(cx).state();
+            if self
+                .editing
+                .as_ref()
+                .is_some_and(|e| state.is_message_deleted(&e.message_id))
+            {
+                self.editing = None;
+            }
+            if self
+                .reply
+                .as_ref()
+                .is_some_and(|r| state.is_message_deleted(&r.message_id))
+            {
+                self.reply = None;
+            }
+        }
         if active != self.chat_id {
             // A notice, a reply and an edit are about the chat that was open.
             self.notice = None;
@@ -2839,5 +2858,14 @@ pub(crate) mod tests {
             assert_eq!(t.arrow_edit(true, "Tom & I are late", cx), None);
             assert_eq!(t.editing().map(|e| e.message_id.as_str()), Some("mine"));
         });
+    }
+
+    #[gpui::test]
+    fn a_reply_to_a_message_deleted_here_is_dropped(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_two_own(cx);
+        thread.update(cx, |t, cx| t.start_reply("older", cx));
+        session.update(cx, |s, cx| s.delete_message_here("older", cx));
+        cx.run_until_parked();
+        assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
     }
 }
