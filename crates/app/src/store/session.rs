@@ -14,8 +14,8 @@ use bb_core::chat_preview::merge_chat_summary;
 use bb_core::client::Paging;
 use bb_core::events::EventStatus;
 use bb_core::focus_read::{FocusRead, should_mark_on_return};
-use bb_core::model::Account;
 use bb_core::model::Message;
+use bb_core::model::{Account, Chat};
 use bb_core::service::{Bootstrap, Discovery};
 use bb_core::settings::Settings;
 use bb_core::state::State;
@@ -126,6 +126,7 @@ pub struct Session {
     settings_open: bool,
     menu_open: bool,
     toast: Option<Toast>,
+    share: Option<(Message, Option<Chat>)>,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -206,6 +207,7 @@ impl Session {
             settings_open: false,
             menu_open: false,
             toast: None,
+            share: None,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -337,7 +339,24 @@ impl Session {
     /// Whether something is open on top of the window that takes the
     /// keys: the settings dialog or a menu.
     pub fn covered(&self) -> bool {
-        self.settings_open || self.menu_open
+        self.settings_open || self.menu_open || self.share.is_some()
+    }
+
+    /// The message that is being shared, and the chat it is from.
+    pub fn share(&self) -> Option<&(Message, Option<Chat>)> {
+        self.share.as_ref()
+    }
+
+    /// Opens the share dialog on a message.
+    pub fn open_share(&mut self, message: Message, source: Option<Chat>, cx: &mut Context<Self>) {
+        self.share = Some((message, source));
+        cx.notify();
+    }
+
+    pub fn close_share(&mut self, cx: &mut Context<Self>) {
+        if self.share.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn settings_open(&self) -> bool {

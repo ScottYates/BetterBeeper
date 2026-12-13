@@ -4,6 +4,7 @@ pub mod avatars;
 pub mod backend;
 pub mod live;
 pub mod session;
+pub mod share;
 pub mod thread;
 
 #[cfg(test)]
