@@ -13,6 +13,9 @@ use std::collections::HashMap;
 
 use gpui_component::input::{InputEvent, Paste, Position, Textarea, TextareaState};
 
+use crate::model::chat_actions::{
+    HeaderButton, UNREAD_TIP, archive_button, mute_button, pin_button,
+};
 use crate::model::composer::{
     ATTACH_TIP, DROP_LIMIT, PASTE_LIMIT, PLACEHOLDER, SEND_LABEL, UPLOADING_CHIP, enter_sends,
     pasted_name, web_picture,
@@ -1078,6 +1081,51 @@ impl Render for ThreadView {
                                 .child(subtitle(chat)),
                         ),
                 )
+                .children({
+                    let session = self.session.read(cx);
+                    let state = session.state();
+                    let buttons = [
+                        ("mute", mute_button(chat.is_muted)),
+                        ("pin", pin_button(state.is_pinned(chat))),
+                        ("archive", archive_button(state.is_archived(chat))),
+                        (
+                            "unread",
+                            HeaderButton {
+                                glyph: "\u{25CF}",
+                                tip: UNREAD_TIP,
+                                on: false,
+                            },
+                        ),
+                    ];
+                    let archived = state.is_archived(chat);
+                    let buttons: Vec<_> = buttons
+                        .into_iter()
+                        .map(|(what, button)| {
+                            let id = chat.id.clone();
+                            div()
+                                .id(what)
+                                .flex_none()
+                                .px(px(7.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(t.scaled(14.)))
+                                .text_color(color(if button.on { t.accent } else { t.text_dim }))
+                                .when_on(button.on, color(t.accent_soft))
+                                .hover(|style| style.bg(color(t.bg_hover)))
+                                .child(button.glyph)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.session.update(cx, |session, cx| match what {
+                                        "mute" => session.toggle_mute(&id, cx),
+                                        "pin" => session.toggle_pin(&id, cx),
+                                        "archive" => session.set_archived(&id, !archived, cx),
+                                        _ => session.mark_unread(&id, cx),
+                                    });
+                                }))
+                        })
+                        .collect();
+                    buttons
+                })
                 .child(
                     div()
                         .id("close-thread")
@@ -1494,6 +1542,15 @@ impl Render for ThreadView {
             .children(asking)
     }
 }
+
+/// Lights a header button that is on.
+trait Lit: Styled + Sized {
+    fn when_on(self, on: bool, tint: gpui::Hsla) -> Self {
+        if on { self.bg(tint) } else { self }
+    }
+}
+
+impl<T: Styled> Lit for T {}
 
 #[cfg(test)]
 mod tests {

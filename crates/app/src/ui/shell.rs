@@ -248,6 +248,41 @@ impl Render for Shell {
                 .children(self.update_bar(cx))
                 .child(content.child(self.main.clone())),
         };
+        // A toast sits over the bottom of the window until its time is up
+        // or it is clicked.
+        let toast = self.session.read(cx).toast().cloned();
+        let root = root.children(toast.map(|toast| {
+            deferred(
+                div()
+                    .absolute()
+                    .bottom(px(26.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("toast")
+                            .max_w(gpui::relative(0.8))
+                            .px(px(14.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .bg(color(t.bg_elev_2))
+                            .border_1()
+                            .border_color(color(if toast.error { t.danger } else { t.border }))
+                            .text_color(color(t.text))
+                            .text_size(px(t.scaled(13.)))
+                            .cursor_pointer()
+                            .occlude()
+                            .child(toast.text)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session
+                                    .update(cx, |session, cx| session.dismiss_toast(cx));
+                            })),
+                    ),
+            )
+            .with_priority(3)
+        }));
         // The dialog is drawn over everything, on a dimmed window that
         // takes the clicks meant for what is behind it.
         root.children(self.settings.clone().map(|dialog| {

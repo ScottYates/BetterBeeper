@@ -7,6 +7,7 @@ use gpui::{
     uniform_list,
 };
 
+use crate::model::chat_actions::archive_button;
 use crate::model::sidebar::{ChatRow, View, empty_note, live_label, rows};
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
@@ -143,6 +144,14 @@ impl Sidebar {
                     .child(row.time.clone()),
             );
 
+        let archived = {
+            let state = self.session.read(cx).state();
+            state
+                .chat(&row.id)
+                .is_some_and(|chat| state.is_archived(chat))
+        };
+        let archive = archive_button(archived);
+        let archive_id = row.id.clone();
         let bottom = div()
             .flex()
             .items_center()
@@ -195,8 +204,30 @@ impl Sidebar {
                     .cursor_pointer()
                     .when_active(row.is_active, color(t.bg_hover))
                     .hover(|style| style.bg(color(t.bg_hover)))
+                    .group("chat-row")
                     .child(avatar_wrap)
-                    .child(div().flex_1().min_w_0().child(top).child(bottom)),
+                    .child(div().flex_1().min_w_0().child(top).child(bottom))
+                    // Shown while the pointer is on the row.
+                    .child(
+                        div()
+                            .id(gpui::SharedString::from(format!("archive-{archive_id}")))
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_size(px(t.scaled(13.)))
+                            .invisible()
+                            .group_hover("chat-row", |style| style.visible())
+                            .hover(|style| style.bg(color(t.bg_elev_2)))
+                            .child(archive.glyph)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // The click is for the button, not the row.
+                                cx.stop_propagation();
+                                this.session.update(cx, |session, cx| {
+                                    session.set_archived(&archive_id, !archived, cx)
+                                });
+                            })),
+                    ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)))
             .into_any_element()

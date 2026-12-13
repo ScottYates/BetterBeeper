@@ -43,6 +43,7 @@ item that is not marked done.
 | rc.5 | Message box and sending |
 | rc.6 | Message menu, reply, reactions, edit, delete for everyone |
 | rc.7 | Attach files: button, paste, drop |
+| rc.8 | Mute, pin, archive, mark unread; toasts |
 
 ## Stage 3: composer
 
@@ -102,11 +103,22 @@ Slice 3c (rc.7): attachments.
 - [x] 3c.2 Paste a picture or files from the clipboard (25 MB limit); drop
   files on the thread (100 MB limit).
 
-Slice 3d (rc.8): sharing and chat actions.
-- [ ] 3d.1 Share and forward (`share.js`, `share-queue.js`, the "Share
+Slice 3d (rc.8): chat actions.
+- [x] 3d.1 Thread header buttons: mute, pin, archive, mark unread
+  (`renderHeader`, `togglePin`, `patchChat`, `archiveActive`,
+  `markActiveUnread`, `chat-actions.js`). Archive is confirmed with Beeper
+  and kept here when Beeper ignores it.
+- [x] 3d.2 Archive button on a chat list row, shown on hover.
+- [x] 3d.3 Toasts: a short line over the bottom of the window that goes
+  away by itself.
+
+Slice 3e (rc.9): sharing.
+- [ ] 3e.1 Share and forward (`share.js`, `share-queue.js`, the "Share
   with..." menu entry; core has `share` and `share_queue`).
-- [ ] 3d.2 Chat actions from `chat-actions.js` and the chat list's context
-  menu: archive, pin, mute, mark read and unread, as far as the API allows.
+
+Also still to port from the header and sidebar (stage 6 unless noted):
+members button, re-sync button, thread search button (stage 4), filters,
+mark all read, new chat, emoji button in the message box.
 
 Then slice 3b2 above, then stage 4.
 
