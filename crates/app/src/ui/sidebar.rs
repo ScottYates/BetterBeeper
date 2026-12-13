@@ -16,7 +16,7 @@ use crate::model::sidebar::{
     no_match_note, rows,
 };
 use crate::store::avatars::Avatars;
-use crate::store::session::Session;
+use crate::store::session::{Phase, Session};
 use crate::ui::avatar::avatar;
 use crate::ui::theme::{color, tokens};
 
@@ -70,6 +70,12 @@ impl Sidebar {
     /// Works the rows out again. Nothing is drawn again when they are the
     /// same as before.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        // The filter is about the account that is signed in.
+        if self.filter_input.is_some() && self.session.read(cx).phase() != Phase::Main {
+            self.filter.clear();
+            self.filter_events = None;
+            self.filter_input = None;
+        }
         let session = self.session.read(cx);
         let rows = rows(
             session.state(),
@@ -98,6 +104,19 @@ impl Sidebar {
     /// The text the list is narrowed by. Empty when it is not.
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    /// Whether the filter's box is on screen.
+    pub fn filter_box_open(&self) -> bool {
+        self.filter_input.is_some()
+    }
+
+    /// Whether the keyboard is in the filter's box.
+    pub fn filter_box_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        use gpui::Focusable as _;
+        self.filter_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// "2 of 3" beside the filter box.

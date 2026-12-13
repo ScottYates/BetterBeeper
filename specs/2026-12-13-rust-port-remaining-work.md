@@ -352,6 +352,17 @@ From the rc.13 review (select text):
 - Unverified: the look of a selection, the pointer shape over text,
   scrolling by dragging to the edge of the list, and Cmd+C on macOS.
 
+From the rc.14 review (quick filter):
+- AltGr characters (reported by Windows as Ctrl+Alt) do not start the
+  filter. Dead keys and input methods are unverified on a real keyboard.
+- The filter matches the chat's title, not the drawn label: a note chat
+  drawn as "Note" does not match "note". The Electron app does the same.
+- The filter box does not follow the text size setting. The other text
+  boxes do not either.
+- `Sidebar::set_filter` called from code leaves the box's text as it was.
+  Only a test calls it that way.
+- No test has a filter and an open chat together.
+
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day
   label width, two weak tests, token hint by platform, the screenshot

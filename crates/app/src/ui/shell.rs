@@ -30,6 +30,7 @@ pub struct Shell {
     session: Entity<Session>,
     connect: Entity<ConnectScreen>,
     main: Entity<MainLayout>,
+    was_covered: bool,
     menu: Entity<MenuBar>,
     /// The settings dialog, while it is open.
     settings: Option<Entity<SettingsDialog>>,
@@ -74,6 +75,16 @@ impl Shell {
                 }
                 _ => {}
             }
+            // A dialog or a menu opened over the filter box: the keyboard
+            // leaves the box, or typing would change the list behind it.
+            let covered = session.read(cx).covered();
+            if covered && !this.was_covered {
+                let sidebar = this.main.read(cx).sidebar().clone();
+                if sidebar.read(cx).filter_box_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }
+            this.was_covered = covered;
             let settings = session.read(cx).settings().clone();
             crate::ui::theme::sync(&settings, false, cx);
             // The dialog is built when it opens, so it starts from the
@@ -117,6 +128,7 @@ impl Shell {
             session,
             connect,
             main,
+            was_covered: false,
             menu,
             settings: None,
             share: None,
@@ -161,7 +173,7 @@ impl Shell {
             }
             // A filter is taken back before a chat is closed.
             let sidebar = self.main.read(cx).sidebar().clone();
-            if !sidebar.read(cx).filter().is_empty() {
+            if sidebar.read(cx).filter_box_open() {
                 sidebar.update(cx, |sidebar, cx| sidebar.clear_filter(cx));
                 return true;
             }
@@ -200,7 +212,9 @@ impl Shell {
             in_text_field: !self.focus.is_focused(window),
         };
         let session = self.session.read(cx);
-        if !is_filterable_key(&press)
+        // Space and Enter are not the start of a name.
+        if typed.trim().is_empty()
+            || !is_filterable_key(&press)
             || self.showing(cx) != Showing::Main
             || session.covered()
             || session.active_chat().is_some()
@@ -294,9 +308,12 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
-                // What the key types, so that Shift+a starts with "A".
-                let typed = keys.key_char.clone().unwrap_or_else(|| keys.key.clone());
-                if this.type_key(&typed, mods, window, cx) {
+                // What the key types, so that Shift+a starts with "A". A
+                // key that types nothing by itself (a dead key, a key of
+                // an input method) is left alone.
+                if let Some(typed) = keys.key_char.clone()
+                    && this.type_key(&typed, mods, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }));
@@ -767,9 +784,36 @@ mod tests {
             state(&mut vcx),
             (String::new(), vec!["c1".to_owned(), "c2".to_owned()])
         );
+        // Space and Enter are not the start of a name: no box opens.
+        vcx.simulate_keystrokes("space");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(!sidebar.read_with(&vcx, |sidebar, _| sidebar.filter_box_open()));
         // And typing starts it again.
         vcx.simulate_keystrokes("s");
         vcx.run_until_parked();
         assert_eq!(state(&mut vcx).0, "s");
+        // A box emptied down to a space is still closed by Escape.
+        vcx.simulate_keystrokes("backspace");
+        vcx.simulate_input(" ");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!sidebar.read_with(&vcx, |sidebar, _| sidebar.filter_box_open()));
+        // Settings open over a filter: typing does not reach the box behind.
+        vcx.simulate_keystrokes("t");
+        vcx.run_until_parked();
+        session.update(&mut vcx, |s, cx| s.open_settings(cx));
+        vcx.run_until_parked();
+        vcx.simulate_input("x");
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx).0, "t");
+        // Signing out takes the filter with it.
+        session.update(&mut vcx, |s, cx| {
+            s.close_settings(cx);
+            s.sign_out(cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx).0, "");
     }
 }
