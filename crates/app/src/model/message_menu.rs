@@ -287,18 +287,12 @@ mod tests {
                 "Copy message ID"
             ]
         );
-        // Already deleted: neither.
+        // Already deleted: neither, and nothing to share.
         let mut gone = own;
         gone["isDeleted"] = json!(true);
         assert_eq!(
             labels(&menu_items(&editable, &message(gone), NOW)),
-            [
-                "Reply",
-                "React",
-                "Copy text",
-                "Share with...",
-                "Copy message ID"
-            ]
+            ["Reply", "React", "Copy text", "Copy message ID"]
         );
     }
 
