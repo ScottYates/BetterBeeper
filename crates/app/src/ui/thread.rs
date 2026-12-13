@@ -4,16 +4,18 @@ use bb_core::media_kind::MediaKind;
 use bb_core::send_status::SendState;
 use bb_core::state::chat_title;
 use gpui::{
-    AnyElement, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, list, px,
+    AnyElement, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Window, div, list, px,
 };
 
 use std::collections::HashMap;
 
-use gpui_component::input::{InputEvent, Position, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, Paste, Position, Textarea, TextareaState};
 
-use crate::model::composer::{PLACEHOLDER, SEND_LABEL, enter_sends};
+use crate::model::composer::{
+    ATTACH_TIP, DROP_LIMIT, PASTE_LIMIT, PLACEHOLDER, SEND_LABEL, enter_sends, pasted_name,
+};
 use crate::model::format::{hue_for, initials};
 use crate::model::message_menu::{
     Action, CANCEL_EDIT_TIP, CANCEL_REPLY_TIP, DELETE_CONFIRM, DELETE_TEXT, DELETE_TITLE, EMOJI,
@@ -330,6 +332,78 @@ impl ThreadView {
             return true;
         }
         false
+    }
+
+    /// Ctrl+V: a picture or files on the clipboard are attached. False
+    /// when the clipboard holds neither, so the text is pasted as usual.
+    pub fn paste(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let mut paths = Vec::new();
+        let mut pictures = Vec::new();
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(files) => paths.extend(files.paths().iter().cloned()),
+                ClipboardEntry::Image(image) => pictures.push(image),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if paths.is_empty() && pictures.is_empty() {
+            return false;
+        }
+        // An edit changes text only. The paste is taken so the picture's
+        // bytes are not typed into the box, and nothing is attached.
+        if self.store.read(cx).editing().is_some() {
+            return true;
+        }
+        self.store.update(cx, |store, cx| {
+            if !paths.is_empty() {
+                store.attach_paths(paths, Some(PASTE_LIMIT), true, cx);
+            }
+            for picture in pictures {
+                let name = pasted_name(picture.format.extension());
+                store.attach_bytes(
+                    picture.bytes,
+                    &name,
+                    picture.format.mime_type(),
+                    PASTE_LIMIT,
+                    cx,
+                );
+            }
+        });
+        true
+    }
+
+    /// Files were dropped on the thread.
+    pub fn drop_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.store.read(cx).editing().is_some() {
+            return;
+        }
+        self.store.update(cx, |store, cx| {
+            store.attach_paths(paths, Some(DROP_LIMIT), true, cx)
+        });
+    }
+
+    /// Asks which files to attach, then uploads them.
+    pub fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(ATTACH_TIP.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.store
+                    .update(cx, |store, cx| store.attach_paths(paths, None, false, cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// What is in the message box.
@@ -1018,6 +1092,7 @@ impl Render for ThreadView {
             .into_any_element(),
         };
 
+        let drop_tint = color(t.accent_soft);
         // What went wrong with the last attachment that was clicked.
         let problem = self.avatars.read(cx).problem().map(str::to_owned);
         let notice = self.store.read(cx).notice().cloned();
@@ -1189,6 +1264,50 @@ impl Render for ThreadView {
                         ),
                 )
         });
+        let waiting = self.store.read(cx).attachments().to_vec();
+        let chips = (open && !waiting.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .px(px(14.))
+                .pt(px(8.))
+                .bg(color(t.bg_elev))
+                .border_t_1()
+                .border_color(color(t.border_soft))
+                .children(waiting.iter().enumerate().map(|(n, attachment)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .max_w_full()
+                        .pl(px(10.))
+                        .pr(px(4.))
+                        .py(px(3.))
+                        .rounded(px(999.))
+                        .bg(color(t.bg_hover))
+                        .border_1()
+                        .border_color(color(t.border))
+                        .text_size(px(t.scaled(12.5)))
+                        .child(div().min_w_0().truncate().child(attachment.chip()))
+                        .child(
+                            div()
+                                .id(("remove-attachment", n))
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(999.))
+                                .cursor_pointer()
+                                .text_color(color(t.text_dim))
+                                .hover(|style| style.bg(color(t.bg_elev_2)))
+                                .child("\u{2715}")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store
+                                        .update(cx, |store, cx| store.remove_attachment(n, cx));
+                                })),
+                        )
+                }))
+        });
         let composer = open.then(|| {
             div()
                 .flex_none()
@@ -1200,6 +1319,20 @@ impl Render for ThreadView {
                 .bg(color(t.bg_elev))
                 .border_t_1()
                 .border_color(color(t.border_soft))
+                .child(
+                    div()
+                        .id("attach")
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .text_size(px(t.scaled(16.)))
+                        .text_color(color(t.text_dim))
+                        .hover(|style| style.bg(color(t.bg_hover)))
+                        .child("\u{1F4CE}")
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1231,6 +1364,17 @@ impl Render for ThreadView {
             .text_color(color(t.text))
             .track_focus(&self.focus)
             .relative()
+            // A picture or files on the clipboard are attached. Text is
+            // left for the box to paste.
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                if this.paste(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_tint))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+                this.drop_paths(files.paths().to_vec(), cx);
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 // Escape closes what this view has open before it reaches
                 // the window, which would close the chat.
@@ -1294,6 +1438,7 @@ impl Render for ThreadView {
                     }))
             }))
             .children(pending_bar)
+            .children(chips)
             .children(composer)
             .children(popup)
             .children(asking)
@@ -2008,5 +2153,75 @@ mod tests {
                 assert_eq!(view.asking_delete(), None);
             })
             .unwrap();
+    }
+
+    fn waiting(thread: &Entity<ThreadStore>, cx: &mut TestAppContext) -> Vec<(String, String)> {
+        thread.read_with(cx, |t, _| {
+            t.attachments()
+                .iter()
+                .map(|a| (a.file_name.clone(), a.mime_type.clone()))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_pasted_picture_is_attached_and_pasted_text_is_left_to_the_box(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_on("c1", cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("just words".into()));
+        assert!(!window.update(cx, |view, _, cx| view.paste(cx)).unwrap());
+        let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3, 4]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&png));
+        assert!(window.update(cx, |view, _, cx| view.paste(cx)).unwrap());
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        assert_eq!(
+            waiting(&thread, cx),
+            [("pasted-image.png".to_owned(), "image/png".to_owned())]
+        );
+    }
+
+    #[gpui::test]
+    fn pasted_and_dropped_files_are_attached(cx: &mut TestAppContext) {
+        let (_f, _session, thread, window) = view_on("c1", cx);
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.pdf"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![a.clone()].into(),
+            ))],
+        });
+        assert!(window.update(cx, |view, _, cx| view.paste(cx)).unwrap());
+        until(cx, &thread, |t| t.attachments().len() == 1);
+        window
+            .update(cx, |view, _, cx| view.drop_paths(vec![b], cx))
+            .unwrap();
+        until(cx, &thread, |t| t.attachments().len() == 2);
+        let names: Vec<String> = waiting(&thread, cx)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["a.txt", "b.pdf"]);
+        until(cx, &thread, |t| {
+            t.notice().is_some_and(|n| n.text == "Attached 1 file")
+        });
+    }
+
+    #[gpui::test]
+    fn nothing_is_attached_while_an_edit_is_open(cx: &mut TestAppContext) {
+        let (f, _session, thread, window) = view_with_own(cx);
+        let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3, 4]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&png));
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::Edit, window, cx);
+                // An edit changes text only: the paste is taken, and dropped.
+                assert!(view.paste(cx));
+            })
+            .unwrap();
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(200));
+        assert!(thread.read_with(cx, |t, _| t.attachments().is_empty()));
+        assert!(f.fake.requests_to("/v1/assets/upload").is_empty());
     }
 }

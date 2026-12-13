@@ -26,6 +26,8 @@ pub struct Launch {
     pub open_viewer: Option<std::path::PathBuf>,
     /// A message to open the menu on, and to start a reply to.
     pub message_menu: Option<String>,
+    /// Put two made-up attachments in the message box.
+    pub attach: bool,
 }
 
 pub fn run() {
@@ -48,6 +50,7 @@ pub fn run_with(
         open_menu,
         open_viewer,
         message_menu,
+        attach,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -95,6 +98,25 @@ pub fn run_with(
                         .unwrap_or_default();
                     let display = window.display(cx);
                     ui::viewer::open(path, name, None, display, cx);
+                }
+                if attach {
+                    let mut done = false;
+                    cx.observe(&thread_for_menu, move |thread, cx| {
+                        if !done && thread.read(cx).status() == store::thread::ThreadStatus::Ready {
+                            done = true;
+                            thread.update(cx, |thread, cx| {
+                                thread.attach_bytes(vec![1], "garden.png", "image/png", 10, cx);
+                                thread.attach_bytes(
+                                    vec![1],
+                                    "minutes-of-the-meeting.pdf",
+                                    "application/pdf",
+                                    10,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .detach();
                 }
                 if let Some(message_id) = message_menu {
                     let view = shell.read(cx).thread_view().clone();

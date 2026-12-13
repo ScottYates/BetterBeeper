@@ -95,14 +95,19 @@ Slice 3b2 (after 3c): the rest of acting on a message.
 - [ ] 3b2.4 The reply quote in a bubble jumps to the message it answers, if
   the Electron app does that.
 
-Slice 3c (rc.7): attachments and sharing.
-- [ ] 3c.1 Attach button and file picker, pending attachment chips, one
-  attachment per send in sequence as in `sendCurrent`.
-- [ ] 3c.2 Paste a picture or files from the clipboard; drop files on the
-  thread.
-- [ ] 3c.3 Share and forward (`share.js`, `share_queue`).
-- [ ] 3c.4 Chat actions from `chat-actions.js`: archive, pin, mute, mark
-  read and unread, as far as the API allows.
+Slice 3c (rc.7): attachments.
+- [x] 3c.1 Attach button and file picker, chips for the files that wait,
+  one attachment per message in sequence as in `sendCurrent`.
+- [x] 3c.2 Paste a picture or files from the clipboard (25 MB limit); drop
+  files on the thread (100 MB limit).
+
+Slice 3d (rc.8): sharing and chat actions.
+- [ ] 3d.1 Share and forward (`share.js`, `share-queue.js`, the "Share
+  with..." menu entry; core has `share` and `share_queue`).
+- [ ] 3d.2 Chat actions from `chat-actions.js` and the chat list's context
+  menu: archive, pin, mute, mark read and unread, as far as the API allows.
+
+Then slice 3b2 above, then stage 4.
 
 ## Stage 4: search
 
