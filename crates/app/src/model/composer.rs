@@ -81,6 +81,111 @@ pub fn pending_message(
     message
 }
 
+/// The most a pasted file may weigh, and a dropped one.
+pub const PASTE_LIMIT: u64 = 25 * 1024 * 1024;
+pub const DROP_LIMIT: u64 = 100 * 1024 * 1024;
+pub const ATTACH_TIP: &str = "Attach files";
+pub const REMOVE_TIP: &str = "Remove";
+pub const DROP_HINT: &str = "Drop files to attach them";
+
+/// A file that is uploaded and waits in the message box to be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAttachment {
+    pub upload_id: String,
+    pub mime_type: String,
+    pub file_name: String,
+}
+
+impl PendingAttachment {
+    /// What Beeper answered to an upload, or nothing when it gave no id.
+    /// `name` and `mime` are what is known here, used where the answer
+    /// says nothing.
+    pub fn from_upload(answer: &Value, name: &str, mime: &str) -> Option<Self> {
+        let text = |key: &str| {
+            answer
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+        };
+        Some(PendingAttachment {
+            upload_id: text("uploadID")?.to_owned(),
+            mime_type: text("mimeType").unwrap_or(mime).to_owned(),
+            file_name: text("fileName").unwrap_or(name).to_owned(),
+        })
+    }
+
+    /// The attachment as a send carries it.
+    pub fn payload(&self) -> Value {
+        json!({"uploadID": self.upload_id, "mimeType": self.mime_type, "fileName": self.file_name})
+    }
+
+    /// The chip in the message box: an icon for the kind, and the name.
+    pub fn chip(&self) -> String {
+        let mime = self.mime_type.to_ascii_lowercase();
+        let icon = if mime.starts_with("image/") {
+            "\u{1F5BC}"
+        } else if mime.starts_with("video/") {
+            "\u{1F3AC}"
+        } else {
+            "\u{1F4CE}"
+        };
+        format!("{icon} {}", self.file_name)
+    }
+}
+
+/// One message of a send: text, an attachment, or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outgoing {
+    pub text: Option<String>,
+    pub attachment: Option<PendingAttachment>,
+}
+
+/// What a send goes out as. Beeper takes one attachment per message: the
+/// text goes with the first, and each further attachment is a message of
+/// its own. Nothing when there is neither text nor a file.
+pub fn send_queue(text: &str, attachments: &[PendingAttachment]) -> Vec<Outgoing> {
+    let text = sendable(text);
+    match attachments.split_first() {
+        None => text
+            .map(|text| Outgoing {
+                text: Some(text),
+                attachment: None,
+            })
+            .into_iter()
+            .collect(),
+        Some((first, rest)) => std::iter::once(Outgoing {
+            text,
+            attachment: Some(first.clone()),
+        })
+        .chain(rest.iter().map(|attachment| Outgoing {
+            text: None,
+            attachment: Some(attachment.clone()),
+        }))
+        .collect(),
+    }
+}
+
+pub fn too_big_text(file_name: &str, bytes: u64, limit: u64) -> String {
+    format!(
+        "{file_name} is {:.1} MB, over the {:.0} MB limit",
+        bytes as f64 / 1_048_576.0,
+        limit as f64 / 1_048_576.0
+    )
+}
+
+pub fn attached_text(count: usize) -> String {
+    format!("Attached {count} file{}", if count > 1 { "s" } else { "" })
+}
+
+pub fn upload_failed_text(message: &str) -> String {
+    format!("Upload failed: {message}")
+}
+
+/// The name a pasted picture is uploaded under.
+pub fn pasted_name(extension: &str) -> String {
+    format!("pasted-image.{extension}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +260,104 @@ mod tests {
             bb_core::send_status::send_state(&read),
             bb_core::send_status::SendState::Pending
         );
+    }
+
+    fn pending(id: &str, mime: &str, name: &str) -> PendingAttachment {
+        PendingAttachment {
+            upload_id: id.into(),
+            mime_type: mime.into(),
+            file_name: name.into(),
+        }
+    }
+
+    #[test]
+    fn an_upload_answer_becomes_a_waiting_attachment() {
+        let full = json!({"uploadID": "u1", "mimeType": "image/png", "fileName": "cat.png"});
+        assert_eq!(
+            PendingAttachment::from_upload(&full, "local.bin", ""),
+            Some(pending("u1", "image/png", "cat.png"))
+        );
+        // The answer names only the id: what is known here fills in.
+        let bare = json!({"uploadID": "u2", "fileName": ""});
+        assert_eq!(
+            PendingAttachment::from_upload(&bare, "notes.txt", "text/plain"),
+            Some(pending("u2", "text/plain", "notes.txt"))
+        );
+        assert_eq!(PendingAttachment::from_upload(&json!({}), "a", "b"), None);
+        assert_eq!(
+            PendingAttachment::from_upload(&json!({"uploadID": ""}), "a", "b"),
+            None
+        );
+        assert_eq!(
+            pending("u1", "image/png", "cat.png").payload(),
+            json!({"uploadID": "u1", "mimeType": "image/png", "fileName": "cat.png"})
+        );
+    }
+
+    #[test]
+    fn the_chip_shows_the_kind_and_the_name() {
+        assert_eq!(
+            pending("u", "image/PNG", "cat.png").chip(),
+            "\u{1F5BC} cat.png"
+        );
+        assert_eq!(
+            pending("u", "video/mp4", "clip.mp4").chip(),
+            "\u{1F3AC} clip.mp4"
+        );
+        assert_eq!(
+            pending("u", "application/pdf", "a.pdf").chip(),
+            "\u{1F4CE} a.pdf"
+        );
+        assert_eq!(pending("u", "", "thing").chip(), "\u{1F4CE} thing");
+    }
+
+    #[test]
+    fn text_goes_with_the_first_attachment_and_the_rest_go_alone() {
+        let (a, b) = (pending("a", "", "a"), pending("b", "", "b"));
+        assert_eq!(send_queue("  ", &[]), []);
+        assert_eq!(
+            send_queue(" hi ", &[]),
+            [Outgoing {
+                text: Some("hi".into()),
+                attachment: None
+            }]
+        );
+        assert_eq!(
+            send_queue(" hi ", &[a.clone(), b.clone()]),
+            [
+                Outgoing {
+                    text: Some("hi".into()),
+                    attachment: Some(a.clone())
+                },
+                Outgoing {
+                    text: None,
+                    attachment: Some(b.clone())
+                },
+            ]
+        );
+        // A file with no text is a send too.
+        assert_eq!(
+            send_queue("", &[a.clone()]),
+            [Outgoing {
+                text: None,
+                attachment: Some(a)
+            }]
+        );
+    }
+
+    #[test]
+    fn the_wording_for_uploads() {
+        assert_eq!(
+            too_big_text("film.mkv", 131_072_000, DROP_LIMIT),
+            "film.mkv is 125.0 MB, over the 100 MB limit"
+        );
+        assert_eq!(
+            too_big_text("shot.png", 27_262_976, PASTE_LIMIT),
+            "shot.png is 26.0 MB, over the 25 MB limit"
+        );
+        assert_eq!(attached_text(1), "Attached 1 file");
+        assert_eq!(attached_text(3), "Attached 3 files");
+        assert_eq!(upload_failed_text("no room"), "Upload failed: no room");
+        assert_eq!(pasted_name("png"), "pasted-image.png");
     }
 }
