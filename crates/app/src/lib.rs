@@ -35,6 +35,8 @@ pub struct Launch {
     pub edit: bool,
     /// A message to fold away.
     pub fold: Option<String>,
+    /// Text to narrow the chat list by.
+    pub filter: Option<String>,
 }
 
 pub fn run() {
@@ -61,6 +63,7 @@ pub fn run_with(
         share,
         edit,
         fold,
+        filter,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -213,6 +216,10 @@ pub fn run_with(
                         }
                     })
                     .detach();
+                }
+                if let Some(text) = filter {
+                    let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
+                    sidebar.update(cx, |sidebar, cx| sidebar.start_filter(&text, window, cx));
                 }
                 if let Some(menu) = open_menu {
                     let bar = shell.read(cx).menu().clone();

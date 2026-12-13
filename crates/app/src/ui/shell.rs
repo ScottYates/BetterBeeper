@@ -6,6 +6,7 @@ use crate::ui::button::{Kind, button};
 use crate::ui::menu_bar::MenuBar;
 use crate::ui::settings::SettingsDialog;
 use crate::ui::share::ShareDialog;
+use bb_core::chat_filter::{KeyPress, is_filterable_key};
 use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
 use gpui::{InteractiveElement, StatefulInteractiveElement, deferred, px};
 
@@ -158,6 +159,12 @@ impl Shell {
                     .update(cx, |session, cx| session.close_settings(cx));
                 return true;
             }
+            // A filter is taken back before a chat is closed.
+            let sidebar = self.main.read(cx).sidebar().clone();
+            if !sidebar.read(cx).filter().is_empty() {
+                sidebar.update(cx, |sidebar, cx| sidebar.clear_filter(cx));
+                return true;
+            }
             if self.thread.read(cx).chat_id().is_some() {
                 self.thread.update(cx, |thread, cx| thread.close(cx));
                 return true;
@@ -171,6 +178,38 @@ impl Shell {
             }
             None => false,
         }
+    }
+
+    /// A character typed with no chat open and the keyboard in no text
+    /// box: it starts the quick filter over the chat list. True when the
+    /// key was used.
+    pub fn type_key(
+        &mut self,
+        typed: &str,
+        mods: Mods,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let press = KeyPress {
+            key: typed,
+            ctrl: mods.control,
+            meta: mods.platform,
+            alt: mods.alt,
+            // A text box keeps its own keys: only keys that reach the
+            // window itself start the filter.
+            in_text_field: !self.focus.is_focused(window),
+        };
+        let session = self.session.read(cx);
+        if !is_filterable_key(&press)
+            || self.showing(cx) != Showing::Main
+            || session.covered()
+            || session.active_chat().is_some()
+        {
+            return false;
+        }
+        let sidebar = self.main.read(cx).sidebar().clone();
+        sidebar.update(cx, |sidebar, cx| sidebar.start_filter(typed, window, cx));
+        true
     }
 
     /// The bar that tells of a newer build, or of what a check found.
@@ -243,7 +282,7 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 let mods = Mods {
                     control: keys.modifiers.control,
@@ -252,6 +291,12 @@ impl Render for Shell {
                     platform: keys.modifiers.platform,
                 };
                 if this.key(&keys.key, mods, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                // What the key types, so that Shift+a starts with "A".
+                let typed = keys.key_char.clone().unwrap_or_else(|| keys.key.clone());
+                if this.type_key(&typed, mods, window, cx) {
                     cx.stop_propagation();
                 }
             }));
@@ -624,5 +669,107 @@ mod tests {
             vcx.run_until_parked();
             assert_eq!(inside(&mut vcx), (true, false), "after {key}");
         }
+    }
+
+    #[gpui::test]
+    fn typing_with_no_chat_open_filters_the_list_and_escape_takes_it_back(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window = cx.add_window({
+            let (session, thread) = (session.clone(), thread.clone());
+            move |window, cx| Shell::new(session, thread, window, cx)
+        });
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        cx.run_until_parked();
+        let filter = |cx: &mut TestAppContext| {
+            window
+                .read_with(cx, |shell, cx| {
+                    shell.main().read(cx).sidebar().read(cx).filter().to_owned()
+                })
+                .unwrap()
+        };
+        let none = Mods::default();
+        let ctrl = Mods {
+            control: true,
+            ..Mods::default()
+        };
+        window
+            .update(cx, |shell, window, cx| {
+                // A shortcut and a named key are not text.
+                assert!(!shell.type_key("k", ctrl, window, cx));
+                assert!(!shell.type_key("enter", none, window, cx));
+                assert!(shell.type_key("t", none, window, cx));
+            })
+            .unwrap();
+        assert_eq!(filter(cx), "t");
+        // Escape takes the filter back and nothing else.
+        window
+            .update(cx, |shell, _, cx| assert!(shell.key("escape", none, cx)))
+            .unwrap();
+        assert_eq!(filter(cx), "");
+        // With a chat open the keys belong to the message box.
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| {
+                assert!(!shell.type_key("t", none, window, cx))
+            })
+            .unwrap();
+        assert_eq!(filter(cx), "");
+    }
+
+    #[gpui::test]
+    fn the_keys_themselves_start_extend_and_clear_the_filter(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let sidebar = shell.read_with(&vcx, |shell, cx| shell.main().read(cx).sidebar().clone());
+        let state = |vcx: &mut gpui::VisualTestContext| {
+            sidebar.read_with(vcx, |sidebar, _| {
+                (
+                    sidebar.filter().to_owned(),
+                    sidebar
+                        .rows()
+                        .iter()
+                        .map(|r| r.id.clone())
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
+        vcx.simulate_keystrokes("t");
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx), ("t".to_owned(), vec!["c2".to_owned()]));
+        // The box has the keyboard now: more letters go into it.
+        vcx.simulate_input("ea");
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx).0, "tea");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(
+            state(&mut vcx),
+            (String::new(), vec!["c1".to_owned(), "c2".to_owned()])
+        );
+        // And typing starts it again.
+        vcx.simulate_keystrokes("s");
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx).0, "s");
     }
 }

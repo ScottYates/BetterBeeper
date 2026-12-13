@@ -2,15 +2,19 @@
 
 use chrono::Local;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px,
-    uniform_list,
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
+    div, px, uniform_list,
 };
 
+use gpui_component::input::{Input, InputEvent, InputState, Position};
 use gpui_component::tooltip::Tooltip;
 
 use crate::model::chat_actions::archive_button;
-use crate::model::sidebar::{ChatRow, View, empty_note, live_label, rows};
+use crate::model::sidebar::{
+    ChatRow, FILTER_PLACEHOLDER, View, empty_note, filter_count, live_label, narrowed,
+    no_match_note, rows,
+};
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
 use crate::ui::avatar::avatar;
@@ -25,6 +29,13 @@ pub struct Sidebar {
     avatars: Entity<Avatars>,
     view: View,
     rows: Vec<ChatRow>,
+    /// The text the list is narrowed by, and how many rows there were
+    /// before it was.
+    filter: String,
+    total: usize,
+    /// The filter's box. It is there exactly while there is a filter.
+    filter_input: Option<Entity<InputState>>,
+    filter_events: Option<gpui::Subscription>,
     scroll: UniformListScrollHandle,
 }
 
@@ -38,6 +49,10 @@ impl Sidebar {
             avatars,
             view: View::Inbox,
             rows: Vec::new(),
+            filter: String::new(),
+            total: 0,
+            filter_input: None,
+            filter_events: None,
             scroll: UniformListScrollHandle::new(),
         };
         sidebar.refresh(cx);
@@ -62,6 +77,8 @@ impl Sidebar {
             session.active_chat(),
             Local::now().fixed_offset(),
         );
+        self.total = rows.len();
+        let rows = narrowed(rows, session.state(), &self.filter);
         if rows != self.rows {
             self.rows = rows;
         }
@@ -75,6 +92,56 @@ impl Sidebar {
         self.view = view;
         self.session
             .update(cx, |session, cx| session.set_active_chat(None, cx));
+        self.refresh(cx);
+    }
+
+    /// The text the list is narrowed by. Empty when it is not.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// "2 of 3" beside the filter box.
+    pub fn filter_count(&self) -> String {
+        filter_count(self.rows.len(), self.total)
+    }
+
+    /// Starts narrowing the list with the character that was typed. The
+    /// box shows it and takes the keyboard.
+    pub fn start_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(FILTER_PLACEHOLDER));
+        input.update(cx, |input, cx| {
+            input.set_value(text.to_owned(), window, cx);
+            let end = Position::new(0, text.encode_utf16().count() as u32);
+            input.set_cursor_position(end, window, cx);
+            input.focus(window, cx);
+        });
+        self.filter_events = Some(cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                this.set_filter(&text, cx);
+            }
+        }));
+        self.filter_input = Some(input);
+        self.filter = text.trim().to_owned();
+        self.refresh(cx);
+    }
+
+    /// Narrows the list by `text`, or takes the filter off when it is blank.
+    pub fn set_filter(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim();
+        if text.is_empty() {
+            self.clear_filter(cx);
+        } else if text != self.filter {
+            self.filter = text.to_owned();
+            self.refresh(cx);
+        }
+    }
+
+    /// Takes the filter off: the list comes back whole and the box goes.
+    pub fn clear_filter(&mut self, cx: &mut Context<Self>) {
+        self.filter.clear();
+        self.filter_events = None;
+        self.filter_input = None;
         self.refresh(cx);
     }
 
@@ -269,7 +336,11 @@ impl Render for Sidebar {
         let session = self.session.read(cx);
         let live = session.live_status();
         let detail = session.live_detail().to_owned();
-        let note = empty_note(session.state());
+        let note = if self.filter.is_empty() {
+            empty_note(session.state()).to_owned()
+        } else {
+            no_match_note(&self.filter)
+        };
         let live_color = match live_label(live) {
             "live" => t.success,
             "offline" | "signed out" | "connection error" => t.danger,
@@ -351,6 +422,23 @@ impl Render for Sidebar {
                         .on_click(cx.listener(move |this, _, _, cx| this.set_view(view, cx)))
                 }));
 
+        let filter_row = self.filter_input.as_ref().map(|input| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px(px(12.))
+                .pb(px(8.))
+                .child(div().flex_1().min_w_0().child(Input::new(input)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(t.scaled(12.5)))
+                        .text_color(color(t.text_dim))
+                        .child(self.filter_count()),
+                )
+        });
         let list: AnyElement = if self.rows.is_empty() {
             div()
                 .flex_1()
@@ -419,6 +507,7 @@ impl Render for Sidebar {
             .bg(color(t.bg_elev))
             .child(header)
             .child(chips)
+            .children(filter_row)
             .child(list)
             .child(footer)
     }
@@ -528,5 +617,62 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(ids(&window, cx).len(), 150);
         assert_eq!(ids(&window, cx)[0], "chat-000");
+    }
+
+    #[gpui::test]
+    fn typing_narrows_the_list_and_clearing_brings_it_back(cx: &mut TestAppContext) {
+        let (_f, session, window) = opened(cx);
+        let titles: Vec<String> = session.read_with(cx, |s, _| {
+            s.state()
+                .chat_list()
+                .iter()
+                .map(|c| c.title.clone().unwrap_or_default())
+                .collect()
+        });
+        // The first letter of one chat's name that the other does not have.
+        let c1 = session.read_with(cx, |s, _| {
+            s.state().chat("c1").unwrap().title.clone().unwrap()
+        });
+        assert_eq!(titles.len(), 2);
+        window
+            .update(cx, |sidebar, window, cx| {
+                sidebar.start_filter(&c1[..1], window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |sidebar, _, cx| {
+                assert_eq!(sidebar.filter(), &c1[..1]);
+                sidebar.set_filter(&format!(" {c1} "), cx);
+            })
+            .unwrap();
+        assert_eq!(ids(&window, cx), ["c1"]);
+        window
+            .read_with(cx, |sidebar, _| {
+                assert_eq!(sidebar.filter(), c1);
+                assert_eq!(sidebar.filter_count(), "1 of 2");
+            })
+            .unwrap();
+        window
+            .update(cx, |sidebar, _, cx| sidebar.set_filter("no such chat", cx))
+            .unwrap();
+        assert!(ids(&window, cx).is_empty());
+        assert_eq!(
+            window
+                .read_with(cx, |sidebar, _| sidebar.filter_count())
+                .unwrap(),
+            "No matches"
+        );
+        // A blank box takes the filter off.
+        window
+            .update(cx, |sidebar, _, cx| sidebar.set_filter("  ", cx))
+            .unwrap();
+        assert_eq!(ids(&window, cx), ["c1", "c2"]);
+        assert_eq!(
+            window
+                .read_with(cx, |sidebar, _| sidebar.filter().to_owned())
+                .unwrap(),
+            ""
+        );
     }
 }

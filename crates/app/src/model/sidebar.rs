@@ -2,6 +2,7 @@
 //! `sidebar.js` (`renderChats`, `chatItem`, `noteItem`, `rowFlags`,
 //! `unreadBadge`, `setLiveStatus`, `renderAccountBadges`).
 
+use bb_core::chat_filter::matches_filter;
 use bb_core::entities::decode_entities;
 use bb_core::events::EventStatus;
 use bb_core::inbox_chats::inbox_order;
@@ -65,6 +66,38 @@ fn draft_text(chat: &Chat) -> Option<&str> {
         .and_then(|draft| draft.get("text"))
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
+}
+
+/// The words in the empty filter box.
+pub const FILTER_PLACEHOLDER: &str = "Filter chats";
+
+/// The rows the quick filter leaves: those whose chat name contains the
+/// text. The order is kept, so pinned chats stay on top.
+pub fn narrowed(rows: Vec<ChatRow>, state: &State, needle: &str) -> Vec<ChatRow> {
+    if needle.trim().is_empty() {
+        return rows;
+    }
+    rows.into_iter()
+        .filter(|row| {
+            state
+                .chat(&row.id)
+                .is_some_and(|chat| matches_filter(chat, needle))
+        })
+        .collect()
+}
+
+/// How many rows the filter left, beside its box.
+pub fn filter_count(shown: usize, total: usize) -> String {
+    if shown == 0 {
+        "No matches".to_owned()
+    } else {
+        format!("{shown} of {total}")
+    }
+}
+
+/// What the list says when the filter left nothing.
+pub fn no_match_note(filter: &str) -> String {
+    format!("No chat matches \"{filter}\".")
 }
 
 /// What the list says when a view has no rows.
@@ -366,5 +399,23 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_quick_filter_narrows_the_rows_by_chat_name() {
+        let state = state_with(json!([
+            {"id": "a", "title": "Tom &amp; Ana", "lastActivity": "2026-12-11T10:00:00Z"},
+            {"id": "b", "title": "Platform team", "lastActivity": "2026-12-11T09:00:00Z"},
+            {"id": "c", "title": "anagram club", "lastActivity": "2026-12-11T08:00:00Z"},
+        ]));
+        let all = rows(&state, View::Inbox, None, now());
+        let ids = |rows: Vec<ChatRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(narrowed(all.clone(), &state, " ANA ")), ["a", "c"]);
+        assert_eq!(ids(narrowed(all.clone(), &state, "& a")), ["a"]);
+        assert_eq!(ids(narrowed(all.clone(), &state, "")), ["a", "b", "c"]);
+        assert!(narrowed(all, &state, "zzz").is_empty());
+        assert_eq!(filter_count(2, 3), "2 of 3");
+        assert_eq!(filter_count(0, 3), "No matches");
+        assert_eq!(no_match_note("zzz"), "No chat matches \"zzz\".");
     }
 }

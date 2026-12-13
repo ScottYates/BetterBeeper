@@ -49,6 +49,7 @@ item that is not marked done.
 | rc.11 | A reply quote jumps to its message; the edited message is a grey bubble with a blue line |
 | rc.12 | Buttons beside a message: react, hide, delete on this device, more |
 | rc.13 | Select text in a bubble and copy it |
+| rc.14 | Quick filter over the chat list |
 
 ## Stage 3: composer
 
@@ -144,7 +145,9 @@ Then slice 3b2 above, then stage 4.
 Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
 `search-nav.js`, `search-highlight.js`, `thread-search.js`, `find-shortcut.js`.
 
-- [ ] 4.1 Chat filter box in the sidebar.
+- [x] 4.1 Quick filter: typing with no chat open narrows the chat list by
+  name. The box shows what was typed and a count, and goes away with
+  Escape or when it is emptied (`startChatFilter`, `chat-filter.js`).
 - [ ] 4.2 Sidebar search over chats and messages, with results list.
 - [ ] 4.3 Results window, if the Electron app has one (`resultsWindow` in
   `main.js`).
