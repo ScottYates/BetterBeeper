@@ -66,6 +66,7 @@ struct Data {
     requests: Vec<RecordedRequest>,
     next: Vec<Next>,
     fail_sends: Vec<(u16, Value)>,
+    fail_on: Vec<(String, String, u16, Value)>,
     refuse_mark_read: bool,
     sent: u64,
     oauth_codes: HashMap<String, String>,
@@ -229,6 +230,15 @@ impl FakeBeeper {
         self.shared.data().fail_sends.push((status, body));
     }
 
+    /// Fails the next request with this method whose path contains
+    /// `path_part`, and only that one.
+    pub fn fail_next_on(&self, method: &str, path_part: &str, status: u16, body: Value) {
+        self.shared
+            .data()
+            .fail_on
+            .push((method.to_owned(), path_part.to_owned(), status, body));
+    }
+
     /// Never answers the next request.
     pub fn hang_next(&self) {
         self.shared.data().next.push(Next::Hang);
@@ -389,6 +399,18 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     if let Some(fixed) = fixed {
         shared.data().requests.push(recorded);
         return reply(200, fixed);
+    }
+    let aimed = {
+        let mut data = shared.data();
+        let found = data
+            .fail_on
+            .iter()
+            .position(|(m, part, _, _)| *m == recorded.method && path.contains(part.as_str()));
+        found.map(|ix| data.fail_on.remove(ix))
+    };
+    if let Some((_, _, status, body)) = aimed {
+        shared.data().requests.push(recorded);
+        return reply(status, body);
     }
     let next = {
         let mut data = shared.data();

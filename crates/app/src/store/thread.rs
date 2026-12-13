@@ -3,8 +3,10 @@
 //! `onHistoryProgress`, `applyMessageEvent`, `closeThread`).
 
 use bb_core::client::SendMessage;
+use bb_core::composer_edit_rules::is_editable_message;
+use bb_core::entities::encode_entities;
 use bb_core::history::sync::{Job, JobState};
-use bb_core::model::Chat;
+use bb_core::model::{Chat, Message};
 use bb_core::service::Opened;
 use chrono::{Local, Utc};
 use gpui::{Context, Entity};
@@ -12,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::session::Session;
 use crate::model::composer;
+use crate::model::message_menu::{self, EditStep};
 use crate::model::thread::{ThreadItem, items, renderable};
 
 /// How many older messages one scroll to the top asks for.
@@ -43,6 +46,8 @@ pub struct ThreadStore {
     rebuilds: u64,
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
+    reply: Option<ReplyTo>,
+    editing: Option<Editing>,
     notice: Option<Notice>,
     /// The chat and text of a send that surely failed.
     restored: Option<(String, String)>,
@@ -56,6 +61,21 @@ pub struct ThreadStore {
 pub struct Notice {
     pub text: String,
     pub error: bool,
+}
+
+/// The message a reply will answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyTo {
+    pub message_id: String,
+    pub preview: String,
+}
+
+/// The message being edited in the message box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Editing {
+    pub message_id: String,
+    pub original: String,
+    pub banner: String,
 }
 
 fn values_of(opened: &Opened) -> Vec<Value> {
@@ -81,6 +101,8 @@ impl ThreadStore {
             opening: 0,
             rebuilds: 0,
             settled: false,
+            reply: None,
+            editing: None,
             notice: None,
             restored: None,
             sends: 0,
@@ -154,6 +176,282 @@ impl ThreadStore {
         self.restored.take()
     }
 
+    /// A message of the open chat.
+    pub fn message(&self, message_id: &str, cx: &gpui::App) -> Option<Message> {
+        let chat_id = self.chat_id.as_deref()?;
+        self.session
+            .read(cx)
+            .state()
+            .messages(chat_id)
+            .iter()
+            .find(|message| message.id == message_id)
+            .cloned()
+    }
+
+    pub fn reply_to(&self) -> Option<&ReplyTo> {
+        self.reply.as_ref()
+    }
+
+    /// The next send answers this message. An edit in progress is dropped:
+    /// a reply and an edit cannot both be pending.
+    pub fn start_reply(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let Some(message) = self.message(message_id, cx) else {
+            return;
+        };
+        self.editing = None;
+        self.reply = Some(ReplyTo {
+            message_id: message.id.clone(),
+            preview: message_menu::reply_preview(&message),
+        });
+        cx.notify();
+    }
+
+    pub fn cancel_reply(&mut self, cx: &mut Context<Self>) {
+        if self.reply.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn editing(&self) -> Option<&Editing> {
+        self.editing.as_ref()
+    }
+
+    /// Starts editing a message of ours. Gives its text, for the message
+    /// box, or nothing when the message cannot be edited.
+    pub fn start_edit(&mut self, message_id: &str, cx: &mut Context<Self>) -> Option<String> {
+        let chat = self.chat(cx)?;
+        let message = self.message(message_id, cx)?;
+        if !is_editable_message(&chat, &message, Utc::now().timestamp_millis()) {
+            return None;
+        }
+        let original = message_menu::plain_text(&message);
+        self.reply = None;
+        self.editing = Some(Editing {
+            message_id: message.id.clone(),
+            banner: message_menu::edit_banner(&original),
+            original: original.clone(),
+        });
+        cx.notify();
+        Some(original)
+    }
+
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Saves the edit with the text from the message box.
+    pub fn save_edit(&mut self, typed: &str, cx: &mut Context<Self>) -> EditStep {
+        let (Some(editing), Some(chat_id)) = (self.editing.clone(), self.chat_id.clone()) else {
+            return EditStep::Unchanged;
+        };
+        let step = message_menu::edit_step(&editing.original, typed);
+        match &step {
+            EditStep::Empty => self.say(message_menu::EMPTY_EDIT_TEXT, true, cx),
+            EditStep::Unchanged => self.cancel_edit(cx),
+            EditStep::Save(text) => {
+                self.notice = None;
+                let work = self.session.read(cx).backend().run({
+                    let (chat_id, message_id, text) =
+                        (chat_id.clone(), editing.message_id.clone(), text.clone());
+                    move |service| async move {
+                        service.messages_edit(&chat_id, &message_id, &text).await
+                    }
+                });
+                let text = text.clone();
+                cx.spawn(async move |this, cx| {
+                    let answer = work.await;
+                    this.update(cx, |this, cx| {
+                        // The answer is about the chat the edit was made in.
+                        let here = this.chat_id.as_deref() == Some(chat_id.as_str());
+                        match answer {
+                            Some(Ok(_)) => {
+                                let stored = this.session.update(cx, |session, cx| {
+                                    let found = session
+                                        .state()
+                                        .messages(&chat_id)
+                                        .iter()
+                                        .find(|m| m.id == editing.message_id)
+                                        .and_then(|m| serde_json::to_value(m).ok());
+                                    let mut stored = found?;
+                                    stored["text"] = Value::from(encode_entities(&text));
+                                    stored["editedTimestamp"] = Value::from(
+                                        Utc::now()
+                                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                                    );
+                                    let now = Utc::now().timestamp_millis();
+                                    session.state_mut(cx).upsert_message(&chat_id, &stored, now);
+                                    Some(stored)
+                                });
+                                // The local history keeps the edit too.
+                                if let Some(stored) = stored {
+                                    let chat_id = chat_id.clone();
+                                    let work = this.session.read(cx).backend().run(
+                                        move |service| async move {
+                                            service.history_upsert(&chat_id, &stored).ok()
+                                        },
+                                    );
+                                    cx.spawn(async move |_, _| {
+                                        work.await;
+                                    })
+                                    .detach();
+                                }
+                                if here
+                                    && this.editing.as_ref().map(|e| &e.message_id)
+                                        == Some(&editing.message_id)
+                                {
+                                    this.editing = None;
+                                    this.say(message_menu::EDITED_NOTE, false, cx);
+                                }
+                            }
+                            failed => {
+                                let message = match failed {
+                                    Some(Err(error)) => error.to_string(),
+                                    _ => "The app is shutting down.".to_owned(),
+                                };
+                                if here {
+                                    this.say(message_menu::edit_failed_text(&message), true, cx);
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        step
+    }
+
+    /// Adds our reaction to a message, or takes it away.
+    pub fn toggle_reaction(&mut self, message_id: &str, key: &str, cx: &mut Context<Self>) {
+        let (Some(chat_id), Some(message)) = (self.chat_id.clone(), self.message(message_id, cx))
+        else {
+            return;
+        };
+        if key.is_empty() {
+            return;
+        }
+        let me = self
+            .session
+            .read(cx)
+            .state()
+            .self_user_id_for(message.account_id.as_deref().unwrap_or_default())
+            .map(str::to_owned);
+        let reactions_of = |message: &Message| -> Vec<Value> {
+            serde_json::to_value(&message.reactions)
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+        };
+        let mine = message_menu::reaction_is_mine(&reactions_of(&message), key, me.as_deref());
+        let work = self.session.read(cx).backend().run({
+            let (chat_id, message_id, key) = (chat_id.clone(), message.id.clone(), key.to_owned());
+            move |service| async move {
+                if mine {
+                    service.messages_unreact(&chat_id, &message_id, &key).await
+                } else {
+                    service.messages_react(&chat_id, &message_id, &key).await
+                }
+            }
+        });
+        let (message_id, key) = (message.id.clone(), key.to_owned());
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| match answer {
+                Some(Ok(_)) => {
+                    // The message as it is now, with our reaction changed.
+                    this.session.update(cx, |session, cx| {
+                        let Some(current) = session
+                            .state()
+                            .messages(&chat_id)
+                            .iter()
+                            .find(|m| m.id == message_id)
+                            .cloned()
+                        else {
+                            return;
+                        };
+                        let Ok(mut stored) = serde_json::to_value(&current) else {
+                            return;
+                        };
+                        stored["reactions"] = Value::Array(message_menu::toggled_reactions(
+                            &reactions_of(&current),
+                            &key,
+                            me.as_deref(),
+                        ));
+                        let now = Utc::now().timestamp_millis();
+                        session.state_mut(cx).upsert_message(&chat_id, &stored, now);
+                    });
+                }
+                failed => {
+                    if this.chat_id.as_deref() == Some(chat_id.as_str()) {
+                        let message = match failed {
+                            Some(Err(error)) => error.to_string(),
+                            _ => "The app is shutting down.".to_owned(),
+                        };
+                        this.say(
+                            format!("Could not change the reaction: {message}"),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Deletes a message of ours on Beeper, for everyone.
+    pub fn delete_message(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let (Some(chat_id), Some(message)) = (self.chat_id.clone(), self.message(message_id, cx))
+        else {
+            return;
+        };
+        if !message.is_sender || message.is_deleted {
+            return;
+        }
+        let work = self.session.read(cx).backend().run({
+            let (chat_id, message_id) = (chat_id.clone(), message.id.clone());
+            move |service| async move { service.messages_delete(&chat_id, &message_id).await }
+        });
+        let message_id = message.id.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                let here = this.chat_id.as_deref() == Some(chat_id.as_str());
+                match answer {
+                    Some(Ok(_)) => {
+                        this.session.update(cx, |session, cx| {
+                            session.state_mut(cx).remove_message(&chat_id, &message_id);
+                        });
+                        if this.editing.as_ref().map(|e| &e.message_id) == Some(&message_id) {
+                            this.editing = None;
+                        }
+                        if this.reply.as_ref().map(|r| &r.message_id) == Some(&message_id) {
+                            this.reply = None;
+                        }
+                        if here {
+                            this.say(message_menu::DELETED_NOTE, false, cx);
+                        }
+                    }
+                    failed => {
+                        if here {
+                            let message = match failed {
+                                Some(Err(error)) => error.to_string(),
+                                _ => "The app is shutting down.".to_owned(),
+                            };
+                            this.say(format!("Could not delete the message: {message}"), true, cx);
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Sends text to the open chat. True when the text was taken, so the
     /// message box can be emptied.
     pub fn send_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -168,6 +466,7 @@ impl ThreadStore {
             return false;
         }
         self.notice = None;
+        let reply_to = self.reply.take().map(|reply| reply.message_id);
         self.sends += 1;
         let now = Utc::now().timestamp_millis();
         let txn = composer::txn_id(now, self.sends);
@@ -179,14 +478,21 @@ impl ThreadStore {
                 .state()
                 .self_user_id_for(chat.account_id.as_deref().unwrap_or_default())
                 .map(str::to_owned);
-            let bubble = composer::pending_message(&chat, me.as_deref(), &text, None, &txn, now);
+            let bubble = composer::pending_message(
+                &chat,
+                me.as_deref(),
+                &text,
+                reply_to.as_deref(),
+                &txn,
+                now,
+            );
             session.state_mut(cx).upsert_message(&chat_id, &bubble, now);
         });
         let work = self.session.read(cx).backend().run({
             let chat_id = chat_id.clone();
             let message = SendMessage {
                 text: Some(text.clone()),
-                reply_to_message_id: None,
+                reply_to_message_id: reply_to.clone(),
                 attachment: None,
             };
             move |service| async move { service.messages_send(&chat_id, &message).await }
@@ -258,8 +564,10 @@ impl ThreadStore {
     fn follow_session(&mut self, cx: &mut Context<Self>) {
         let active = self.session.read(cx).active_chat().map(str::to_owned);
         if active != self.chat_id {
-            // A notice is about the chat that was open.
+            // A notice, a reply and an edit are about the chat that was open.
             self.notice = None;
+            self.reply = None;
+            self.editing = None;
             match active {
                 Some(chat_id) => self.begin_open(chat_id, cx),
                 None => {
@@ -1171,5 +1479,282 @@ pub(crate) mod tests {
             thread.update(cx, |t, _| t.take_restored()),
             Some(("c1".into(), "meant for c1".into()))
         );
+    }
+
+    use crate::model::message_menu::{DELETED_NOTE, EDITED_NOTE, EMPTY_EDIT_TEXT};
+
+    /// The group chat open, with one message of ours in it, sent a minute ago.
+    fn opened_with_own(cx: &mut TestAppContext) -> (Fixture, Entity<Session>, Entity<ThreadStore>) {
+        let (f, session, thread) = opened_app(cx);
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                json!({"id": "mine", "chatID": "c2", "isSender": true, "senderID": "me",
+                "text": "Tom &amp; I are late", "sortKey": "9",
+                "timestamp": (chrono::Utc::now() - chrono::Duration::seconds(60)).to_rfc3339()}),
+            ],
+        );
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:mine")
+        });
+        (f, session, thread)
+    }
+
+    fn text_of(session: &Entity<Session>, id: &str, cx: &mut TestAppContext) -> Option<String> {
+        session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.text.clone())
+        })
+    }
+
+    #[gpui::test]
+    fn a_reply_goes_out_with_the_message_it_answers(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| t.start_reply("t0001", cx));
+        let reply = thread.read_with(cx, |t, _| t.reply_to().cloned()).unwrap();
+        assert_eq!(reply.message_id, "t0001");
+        assert!(
+            reply.preview.starts_with("Replying to: "),
+            "{}",
+            reply.preview
+        );
+        assert!(thread.update(cx, |t, cx| t.send_text("yes", cx)));
+        // The reply is used up, and the bubble points at the message.
+        assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
+        let linked = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .find(|m| m.id.starts_with("~txn:"))
+                .and_then(|m| m.linked_message_id.clone())
+        });
+        assert_eq!(linked.as_deref(), Some("t0001"));
+        until_true(cx, "the send reached Beeper", || {
+            f.fake
+                .requests_to("/v1/chats/c2/messages")
+                .iter()
+                .any(|r| r.method == "POST")
+        });
+        let posted = f
+            .fake
+            .requests_to("/v1/chats/c2/messages")
+            .into_iter()
+            .find(|r| r.method == "POST")
+            .unwrap();
+        assert_eq!(posted.body["replyToMessageID"], "t0001");
+        // Cancelling, and a message that is not there.
+        thread.update(cx, |t, cx| {
+            t.start_reply("t0000", cx);
+            t.cancel_reply(cx);
+            assert_eq!(t.reply_to(), None);
+            t.start_reply("nope", cx);
+            assert_eq!(t.reply_to(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn leaving_the_chat_drops_the_reply_and_the_edit(cx: &mut TestAppContext) {
+        let (_f, _session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| t.start_reply("t0001", cx));
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        assert!(
+            thread
+                .update(cx, |t, cx| t.start_edit("mine", cx))
+                .is_some()
+        );
+        thread.update(cx, |t, cx| t.close(cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.editing().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn an_edit_is_saved_to_beeper_and_shown(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        // Someone else's message cannot be edited.
+        assert_eq!(thread.update(cx, |t, cx| t.start_edit("t0001", cx)), None);
+        assert_eq!(thread.read_with(cx, |t, _| t.editing().cloned()), None);
+        // Starting an edit gives the text as it reads, and drops a reply.
+        thread.update(cx, |t, cx| t.start_reply("t0001", cx));
+        let original = thread.update(cx, |t, cx| t.start_edit("mine", cx));
+        assert_eq!(original.as_deref(), Some("Tom & I are late"));
+        assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
+        let editing = thread.read_with(cx, |t, _| t.editing().cloned()).unwrap();
+        assert_eq!(editing.message_id, "mine");
+        assert_eq!(editing.banner, "Editing message: Tom & I are late");
+        // Nothing typed: refused, still editing.
+        assert_eq!(
+            thread.update(cx, |t, cx| t.save_edit("  ", cx)),
+            EditStep::Empty
+        );
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: EMPTY_EDIT_TEXT.into(),
+                error: true
+            })
+        );
+        assert!(thread.read_with(cx, |t, _| t.editing().is_some()));
+        // New text: saved.
+        assert_eq!(
+            thread.update(cx, |t, cx| t.save_edit(" Tom & I are here ", cx)),
+            EditStep::Save("Tom & I are here".into())
+        );
+        until(cx, &thread, |t| t.editing().is_none());
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().cloned()),
+            Some(Notice {
+                text: EDITED_NOTE.into(),
+                error: false
+            })
+        );
+        let put = f
+            .fake
+            .requests_to("/v1/chats/c2/messages/mine")
+            .into_iter()
+            .find(|r| r.method == "PUT")
+            .unwrap();
+        assert_eq!(put.body["text"], "Tom & I are here");
+        assert_eq!(
+            text_of(&session, "mine", cx).as_deref(),
+            Some("Tom &amp; I are here")
+        );
+        let edited = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .find(|m| m.id == "mine")
+                .map(|m| m.edited_timestamp.is_some())
+        });
+        assert_eq!(edited, Some(true));
+    }
+
+    #[gpui::test]
+    fn an_edit_with_the_same_text_or_a_refusal_changes_nothing(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| t.start_edit("mine", cx));
+        assert_eq!(
+            thread.update(cx, |t, cx| t.save_edit("Tom & I are late", cx)),
+            EditStep::Unchanged
+        );
+        assert_eq!(thread.read_with(cx, |t, _| t.editing().cloned()), None);
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages/mine")
+                .iter()
+                .all(|r| r.method != "PUT")
+        );
+        // Beeper refuses: the edit stays open and the reason is shown.
+        thread.update(cx, |t, cx| t.start_edit("mine", cx));
+        f.fake.fail_next_on(
+            "PUT",
+            "/messages/mine",
+            403,
+            json!({"message": "Too old to edit"}),
+        );
+        thread.update(cx, |t, cx| t.save_edit("changed", cx));
+        until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
+        let notice = thread.read_with(cx, |t, _| t.notice().cloned()).unwrap();
+        assert!(
+            notice.text.starts_with("Could not edit the message: "),
+            "{}",
+            notice.text
+        );
+        assert!(thread.read_with(cx, |t, _| t.editing().is_some()));
+        assert_eq!(
+            text_of(&session, "mine", cx).as_deref(),
+            Some("Tom &amp; I are late")
+        );
+        thread.update(cx, |t, cx| t.cancel_edit(cx));
+        assert_eq!(thread.read_with(cx, |t, _| t.editing().cloned()), None);
+    }
+
+    fn reaction_keys(s: &Session, id: &str) -> Vec<String> {
+        s.state()
+            .messages("c2")
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.reactions.iter().filter_map(|r| r.key_.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn a_reaction_is_added_and_taken_away_on_beeper_and_here(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| t.toggle_reaction("t0001", "\u{1F44D}", cx));
+        until(cx, &session, |s| reaction_keys(s, "t0001") == ["\u{1F44D}"]);
+        let posted = f.fake.requests_to("/v1/chats/c2/messages/t0001/reactions");
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].method, "POST");
+        assert_eq!(posted[0].body["reactionKey"], "\u{1F44D}");
+        // Again: taken away.
+        thread.update(cx, |t, cx| t.toggle_reaction("t0001", "\u{1F44D}", cx));
+        until(cx, &session, |s| reaction_keys(s, "t0001").is_empty());
+        let removed: Vec<_> = f
+            .fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "DELETE" && r.path.contains("/messages/t0001/reactions/"))
+            .collect();
+        assert_eq!(removed.len(), 1);
+        // Beeper refuses: nothing changes here, and the reason is shown.
+        f.fake.fail_next_on(
+            "POST",
+            "/reactions",
+            500,
+            json!({"message": "no reactions here"}),
+        );
+        thread.update(cx, |t, cx| t.toggle_reaction("t0001", "\u{2705}", cx));
+        until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
+        assert!(session.read_with(cx, |s, _| reaction_keys(s, "t0001").is_empty()));
+    }
+
+    #[gpui::test]
+    fn deleting_removes_the_message_on_beeper_and_here(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        // Not ours: nothing happens.
+        thread.update(cx, |t, cx| t.delete_message("t0001", cx));
+        settle(cx, Duration::from_millis(150));
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages/t0001")
+                .iter()
+                .all(|r| r.method != "DELETE")
+        );
+        // Refused: it stays.
+        f.fake.fail_next_on(
+            "DELETE",
+            "/messages/mine",
+            500,
+            json!({"message": "cannot"}),
+        );
+        thread.update(cx, |t, cx| t.delete_message("mine", cx));
+        until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
+        assert!(text_of(&session, "mine", cx).is_some());
+        thread.update(cx, |t, cx| t.delete_message("mine", cx));
+        until(cx, &session, |s| {
+            s.state().messages("c2").iter().all(|m| m.id != "mine")
+        });
+        until(cx, &thread, |t| {
+            t.notice()
+                == Some(&Notice {
+                    text: DELETED_NOTE.into(),
+                    error: false,
+                })
+        });
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages/mine")
+                .iter()
+                .any(|r| r.method == "DELETE")
+        );
+        until(cx, &thread, |t| {
+            t.items().iter().all(|i| i.key() != "msg:mine")
+        });
     }
 }
