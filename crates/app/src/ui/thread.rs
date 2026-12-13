@@ -53,6 +53,10 @@ pub struct ThreadView {
     popup: Option<Popup>,
     /// The message whose deletion is being asked about.
     asking_delete: Option<String>,
+    /// Whether the question's Delete button counts yet, and which asking
+    /// the wait belongs to.
+    delete_armed: bool,
+    asked: u64,
     /// Whether the box held an edit when the store was last followed.
     was_editing: bool,
 }
@@ -165,6 +169,8 @@ impl ThreadView {
             by_setting,
             popup: None,
             asking_delete: None,
+            delete_armed: false,
+            asked: 0,
             was_editing: false,
         };
         view.follow_store(None, cx);
@@ -242,7 +248,24 @@ impl ThreadView {
                     self.focus_box(window, cx);
                 }
             }
-            Action::DeleteForEveryone => self.asking_delete = Some(id),
+            Action::DeleteForEveryone => {
+                self.asking_delete = Some(id);
+                self.delete_armed = false;
+                self.asked += 1;
+                let asked = self.asked;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(400))
+                        .await;
+                    this.update(cx, |this, _| {
+                        if this.asked == asked {
+                            this.delete_armed = true;
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
         }
     }
 
@@ -255,6 +278,15 @@ impl ThreadView {
         self.store.update(cx, |store, cx| {
             store.toggle_reaction(&popup.message_id, key, cx)
         });
+    }
+
+    /// A click on the question's Delete button. It counts only once the
+    /// question has been on screen a moment: the second click of a double
+    /// click on the menu entry can land on the button.
+    pub fn confirm_delete_click(&mut self, cx: &mut Context<Self>) {
+        if self.delete_armed {
+            self.answer_delete(true, cx);
+        }
     }
 
     /// The answer to "Delete message?".
@@ -328,9 +360,9 @@ impl ThreadView {
 
     /// Sends what is in the message box.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // An Enter or a click meant for the settings dialog or a menu
-        // does not send what is in the box behind it.
-        if self.session.read(cx).covered() {
+        // An Enter or a click meant for the settings dialog, a menu or
+        // the delete question does not send what is in the box behind it.
+        if self.session.read(cx).covered() || self.popup.is_some() || self.asking_delete.is_some() {
             return;
         }
         let text = self.composer_text(cx);
@@ -401,6 +433,18 @@ impl ThreadView {
         self.was_editing = editing;
         if chat != self.listed_chat {
             self.popup = None;
+            self.asking_delete = None;
+        }
+        // A menu or a question about a message that is gone closes.
+        let gone = |id: &str| self.store.read(cx).message(id, cx).is_none();
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| gone(&popup.message_id))
+        {
+            self.popup = None;
+        }
+        if self.asking_delete.as_deref().is_some_and(gone) {
             self.asking_delete = None;
         }
         // A send that surely failed gets its text back, in the chat it
@@ -1139,7 +1183,7 @@ impl Render for ThreadView {
                                         &t,
                                     )
                                     .on_click(
-                                        cx.listener(|this, _, _, cx| this.answer_delete(true, cx)),
+                                        cx.listener(|this, _, _, cx| this.confirm_delete_click(cx)),
                                     ),
                                 ),
                         ),
@@ -1888,5 +1932,81 @@ mod tests {
             })
             .unwrap();
         assert_eq!(thread.read_with(cx, |t, _| t.reply_to().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn nothing_is_sent_from_behind_the_menu_or_the_delete_question(cx: &mut TestAppContext) {
+        let (f, _session, _thread, window) = view_with_own(cx);
+        let posts = || {
+            f.fake
+                .requests_to("/v1/chats/c2/messages")
+                .iter()
+                .filter(|r| r.method == "POST")
+                .count()
+        };
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("half a thought", window, cx);
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.enter(false, false, window, cx);
+                assert_eq!(view.composer_text(cx), "half a thought");
+                view.choose(Action::DeleteForEveryone, window, cx);
+                view.enter(false, false, window, cx);
+                view.send(window, cx);
+                assert_eq!(view.composer_text(cx), "half a thought");
+                assert_eq!(view.asking_delete(), Some("mine"));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(posts(), 0);
+    }
+
+    #[gpui::test]
+    fn the_delete_button_does_not_count_at_once(cx: &mut TestAppContext) {
+        let (f, session, _thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::DeleteForEveryone, window, cx);
+                // The second click of a double click.
+                view.confirm_delete_click(cx);
+                assert_eq!(view.asking_delete(), Some("mine"));
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages/mine")
+                .iter()
+                .all(|r| r.method != "DELETE")
+        );
+        window
+            .update(cx, |view, _, cx| view.confirm_delete_click(cx))
+            .unwrap();
+        until(cx, &session, |s| {
+            s.state().messages("c2").iter().all(|m| m.id != "mine")
+        });
+    }
+
+    #[gpui::test]
+    fn a_menu_or_question_about_a_message_that_is_gone_closes(cx: &mut TestAppContext) {
+        let (_f, session, _thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::DeleteForEveryone, window, cx);
+                view.open_menu("mine", (1.0, 2.0), cx);
+            })
+            .unwrap();
+        session.update(cx, |s, cx| s.state_mut(cx).remove_message("c2", "mine"));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.popup(), None);
+                assert_eq!(view.asking_delete(), None);
+            })
+            .unwrap();
     }
 }

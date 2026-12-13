@@ -2,6 +2,8 @@
 //! `thread.js` (`openChat`, `refreshActiveChat`, `loadOlder`,
 //! `onHistoryProgress`, `applyMessageEvent`, `closeThread`).
 
+use std::collections::HashSet;
+
 use bb_core::client::SendMessage;
 use bb_core::composer_edit_rules::is_editable_message;
 use bb_core::entities::encode_entities;
@@ -46,6 +48,8 @@ pub struct ThreadStore {
     rebuilds: u64,
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
+    /// The reactions (message, key) a call to Beeper is on its way for.
+    reacting: HashSet<(String, String)>,
     reply: Option<ReplyTo>,
     editing: Option<Editing>,
     notice: Option<Notice>,
@@ -76,6 +80,11 @@ pub struct Editing {
     pub message_id: String,
     pub original: String,
     pub banner: String,
+    /// Which edit this is, so the answer to an earlier save of the same
+    /// message does not end a later one.
+    pub serial: u64,
+    /// A save is on its way to Beeper.
+    pub saving: bool,
 }
 
 fn values_of(opened: &Opened) -> Vec<Value> {
@@ -101,6 +110,7 @@ impl ThreadStore {
             opening: 0,
             rebuilds: 0,
             settled: false,
+            reacting: HashSet::new(),
             reply: None,
             editing: None,
             notice: None,
@@ -226,10 +236,13 @@ impl ThreadStore {
         }
         let original = message_menu::plain_text(&message);
         self.reply = None;
+        self.sends += 1;
         self.editing = Some(Editing {
             message_id: message.id.clone(),
             banner: message_menu::edit_banner(&original),
             original: original.clone(),
+            serial: self.sends,
+            saving: false,
         });
         cx.notify();
         Some(original)
@@ -247,11 +260,18 @@ impl ThreadStore {
             return EditStep::Unchanged;
         };
         let step = message_menu::edit_step(&editing.original, typed);
+        if editing.saving {
+            // The first save has not been answered yet.
+            return step;
+        }
         match &step {
             EditStep::Empty => self.say(message_menu::EMPTY_EDIT_TEXT, true, cx),
             EditStep::Unchanged => self.cancel_edit(cx),
             EditStep::Save(text) => {
                 self.notice = None;
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.saving = true;
+                }
                 let work = self.session.read(cx).backend().run({
                     let (chat_id, message_id, text) =
                         (chat_id.clone(), editing.message_id.clone(), text.clone());
@@ -298,8 +318,8 @@ impl ThreadStore {
                                     .detach();
                                 }
                                 if here
-                                    && this.editing.as_ref().map(|e| &e.message_id)
-                                        == Some(&editing.message_id)
+                                    && this.editing.as_ref().map(|e| e.serial)
+                                        == Some(editing.serial)
                                 {
                                     this.editing = None;
                                     this.say(message_menu::EDITED_NOTE, false, cx);
@@ -310,9 +330,20 @@ impl ThreadStore {
                                     Some(Err(error)) => error.to_string(),
                                     _ => "The app is shutting down.".to_owned(),
                                 };
-                                if here {
-                                    this.say(message_menu::edit_failed_text(&message), true, cx);
+                                match this.editing.as_mut() {
+                                    Some(current) if here && current.serial == editing.serial => {
+                                        current.saving = false;
+                                    }
+                                    // The edit was left behind before the
+                                    // answer came. Its text is kept as that
+                                    // chat's unsent text.
+                                    _ => {
+                                        this.restored = Some((chat_id.clone(), text.clone()));
+                                    }
                                 }
+                                // Said wherever the user is now: the edit
+                                // did not happen.
+                                this.say(message_menu::edit_failed_text(&message), true, cx);
                             }
                         }
                     })
@@ -346,6 +377,12 @@ impl ThreadStore {
                 .unwrap_or_default()
         };
         let mine = message_menu::reaction_is_mine(&reactions_of(&message), key, me.as_deref());
+        // A second click while the first is on its way would ask Beeper
+        // for the same thing again.
+        let flight = (message.id.clone(), key.to_owned());
+        if !self.reacting.insert(flight.clone()) {
+            return;
+        }
         let work = self.session.read(cx).backend().run({
             let (chat_id, message_id, key) = (chat_id.clone(), message.id.clone(), key.to_owned());
             move |service| async move {
@@ -359,6 +396,10 @@ impl ThreadStore {
         let (message_id, key) = (message.id.clone(), key.to_owned());
         cx.spawn(async move |this, cx| {
             let answer = work.await;
+            this.update(cx, |this, _| {
+                this.reacting.remove(&flight);
+            })
+            .ok();
             this.update(cx, |this, cx| match answer {
                 Some(Ok(_)) => {
                     // The message as it is now, with our reaction changed.
@@ -375,10 +416,13 @@ impl ThreadStore {
                         let Ok(mut stored) = serde_json::to_value(&current) else {
                             return;
                         };
-                        stored["reactions"] = Value::Array(message_menu::toggled_reactions(
+                        // Set to what was asked for, not toggled: a live
+                        // event may already have made the change.
+                        stored["reactions"] = Value::Array(message_menu::with_reaction(
                             &reactions_of(&current),
                             &key,
                             me.as_deref(),
+                            !mine,
                         ));
                         let now = Utc::now().timestamp_millis();
                         session.state_mut(cx).upsert_message(&chat_id, &stored, now);
@@ -423,9 +467,34 @@ impl ThreadStore {
                 let here = this.chat_id.as_deref() == Some(chat_id.as_str());
                 match answer {
                     Some(Ok(_)) => {
-                        this.session.update(cx, |session, cx| {
+                        let gone = this.session.update(cx, |session, cx| {
+                            let gone = session
+                                .state()
+                                .messages(&chat_id)
+                                .iter()
+                                .find(|m| m.id == message_id)
+                                .and_then(|m| serde_json::to_value(m).ok());
                             session.state_mut(cx).remove_message(&chat_id, &message_id);
+                            gone
                         });
+                        // The local history is told too, or the message
+                        // would be back the next time the chat is opened.
+                        if let Some(mut gone) = gone {
+                            gone["isDeleted"] = Value::Bool(true);
+                            gone["text"] = Value::Null;
+                            let chat_id = chat_id.clone();
+                            let work =
+                                this.session
+                                    .read(cx)
+                                    .backend()
+                                    .run(move |service| async move {
+                                        service.history_upsert(&chat_id, &gone).ok()
+                                    });
+                            cx.spawn(async move |_, _| {
+                                work.await;
+                            })
+                            .detach();
+                        }
                         if this.editing.as_ref().map(|e| &e.message_id) == Some(&message_id) {
                             this.editing = None;
                         }
@@ -1756,5 +1825,131 @@ pub(crate) mod tests {
         until(cx, &thread, |t| {
             t.items().iter().all(|i| i.key() != "msg:mine")
         });
+    }
+
+    #[gpui::test]
+    fn two_quick_clicks_on_a_reaction_ask_beeper_once(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| {
+            t.toggle_reaction("t0001", "\u{1F44D}", cx);
+            t.toggle_reaction("t0001", "\u{1F44D}", cx);
+        });
+        until(cx, &session, |s| reaction_keys(s, "t0001") == ["\u{1F44D}"]);
+        settle(cx, Duration::from_millis(200));
+        assert!(session.read_with(cx, |s, _| reaction_keys(s, "t0001") == ["\u{1F44D}"]));
+        assert_eq!(
+            f.fake
+                .requests_to("/v1/chats/c2/messages/t0001/reactions")
+                .len(),
+            1
+        );
+    }
+
+    #[gpui::test]
+    fn a_reaction_a_live_event_already_showed_is_not_undone_by_the_answer(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| t.toggle_reaction("t0001", "\u{1F44D}", cx));
+        // The event with our reaction lands before the answer.
+        session.update(cx, |s, cx| {
+            let mut m = serde_json::to_value(
+                s.state()
+                    .messages("c2")
+                    .iter()
+                    .find(|m| m.id == "t0001")
+                    .unwrap(),
+            )
+            .unwrap();
+            m["reactions"] = json!([{"key": "\u{1F44D}", "count": 1, "isSelf": true}]);
+            s.state_mut(cx).upsert_message("c2", &m, 0);
+        });
+        settle(cx, Duration::from_millis(400));
+        assert!(session.read_with(cx, |s, _| reaction_keys(s, "t0001") == ["\u{1F44D}"]));
+    }
+
+    #[gpui::test]
+    fn a_second_save_while_one_is_on_its_way_sends_nothing(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| {
+            t.start_edit("mine", cx);
+            t.save_edit("changed", cx);
+            t.save_edit("changed", cx);
+        });
+        until(cx, &thread, |t| t.editing().is_none());
+        settle(cx, Duration::from_millis(150));
+        let puts = f
+            .fake
+            .requests_to("/v1/chats/c2/messages/mine")
+            .iter()
+            .filter(|r| r.method == "PUT")
+            .count();
+        assert_eq!(puts, 1);
+    }
+
+    #[gpui::test]
+    fn the_answer_to_an_old_save_does_not_end_a_newer_edit(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| {
+            t.start_edit("mine", cx);
+            t.save_edit("first", cx);
+            t.cancel_edit(cx);
+            t.start_edit("mine", cx);
+        });
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .any(|m| m.id == "mine" && m.edited_timestamp.is_some())
+        });
+        settle(cx, Duration::from_millis(100));
+        assert!(thread.read_with(cx, |t, _| t.editing().is_some()));
+    }
+
+    #[gpui::test]
+    fn an_edit_refused_after_the_chat_was_left_is_still_reported_and_kept(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_with_own(cx);
+        f.fake
+            .fail_next_on("PUT", "/messages/mine", 403, json!({"message": "Too old"}));
+        thread.update(cx, |t, cx| {
+            t.start_edit("mine", cx);
+            t.save_edit("my careful rewrite", cx);
+            t.open("c1", cx);
+        });
+        until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
+        let notice = thread.read_with(cx, |t, _| t.notice().cloned()).unwrap();
+        assert!(
+            notice.text.starts_with("Could not edit the message: "),
+            "{}",
+            notice.text
+        );
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_restored()),
+            Some(("c2".into(), "my careful rewrite".into()))
+        );
+    }
+
+    #[gpui::test]
+    fn a_deleted_message_does_not_come_back_when_the_chat_is_reopened(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_own(cx);
+        thread.update(cx, |t, cx| t.delete_message("mine", cx));
+        until(cx, &session, |s| {
+            s.state().messages("c2").iter().all(|m| m.id != "mine")
+        });
+        settle(cx, Duration::from_millis(200));
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        settle(cx, Duration::from_millis(300));
+        let back = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .find(|m| m.id == "mine")
+                .map(|m| (m.is_deleted, m.text.clone()))
+        });
+        assert!(
+            matches!(back, None | Some((true, _))),
+            "the deleted message is shown again: {back:?}"
+        );
     }
 }

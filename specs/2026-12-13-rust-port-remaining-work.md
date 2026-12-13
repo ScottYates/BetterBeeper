@@ -40,6 +40,8 @@ item that is not marked done.
 | rc.2 | Settings dialog, menu bar, text size, update check, inline pictures, attachment opening |
 | rc.3 | Live updates connect when Beeper names the stream with `http` |
 | rc.4 | Picture viewer |
+| rc.5 | Message box and sending |
+| rc.6 | Message menu, reply, reactions, edit, delete for everyone |
 
 ## Stage 3: composer
 
@@ -183,6 +185,21 @@ From the viewer review:
 - No test sends a real scroll event or clicks a toolbar button.
 - Whether focus returns to the main window when the viewer closes is
   unverified.
+
+From the message actions review (slice 3b):
+- Escape with the focus outside the thread (in the sidebar) closes the chat
+  before a message menu or the delete question.
+- A pending or failed bubble (`~txn:` id) offers Reply, React and Delete,
+  which Beeper refuses. The Electron app does the same.
+- Starting an edit overwrites unsent text in the box for good, and a failed
+  send loses its reply target. The Electron app does the same.
+- The click that closes a message menu also acts on what is under it.
+- The delete question's button is accent coloured, not red. No "Copied"
+  notice. The cancel tips are not shown. No "Edit your message" placeholder.
+- A deleted message is kept in the local history as "This message was
+  deleted", not removed.
+- No test drives the right click, the overlay or the key route with real
+  input events.
 
 From the message box review (slice 3a):
 - Typing still goes into the box while the settings dialog or a menu is open

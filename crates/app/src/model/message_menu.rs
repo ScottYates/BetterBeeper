@@ -194,6 +194,22 @@ pub fn toggled_reactions(reactions: &[Value], key: &str, self_id: Option<&str>) 
     list
 }
 
+/// The reactions with ours for `key` present or absent, as wanted. A
+/// list that already agrees is returned as it is, so an answer that
+/// comes after a live event has made the change does not undo it.
+pub fn with_reaction(
+    reactions: &[Value],
+    key: &str,
+    self_id: Option<&str>,
+    mine: bool,
+) -> Vec<Value> {
+    if reaction_is_mine(reactions, key, self_id) == mine {
+        reactions.to_vec()
+    } else {
+        toggled_reactions(reactions, key, self_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +341,17 @@ mod tests {
         assert_eq!(EMOJI.len(), 16);
         assert_eq!(EMOJI[0], "\u{1F44D}");
         assert_eq!(EMOJI[15], "\u{1F41B}");
+    }
+
+    #[test]
+    fn a_reaction_is_set_to_what_was_asked_for_once() {
+        let me = Some("@me");
+        let added = with_reaction(&[], "+", me, true);
+        assert!(reaction_is_mine(&added, "+", me));
+        // Already there (a live event got in first): left as it is.
+        assert_eq!(with_reaction(&added, "+", me, true), added);
+        let removed = with_reaction(&added, "+", me, false);
+        assert!(removed.is_empty());
+        assert_eq!(with_reaction(&removed, "+", me, false), removed);
     }
 }
