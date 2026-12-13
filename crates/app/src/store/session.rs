@@ -2,6 +2,10 @@
 //! which chat is open. Ported from `main.js` (`boot`, `enterApp`,
 //! `loadChats`, `subscribeVisibleChats`, `wireConnectScreen`).
 
+use crate::model::chat_actions::{
+    CONFIRM_ATTEMPTS, CONFIRM_DELAY_MS, PINNED_NOTE, UNPINNED_NOTE, UNREAD_NOTE, UPDATED_NOTE,
+    Verdict, archive_note, archive_override,
+};
 use std::collections::HashSet;
 
 use crate::model::menu::{API_DOCS_URL, Command};
@@ -121,6 +125,9 @@ pub struct Session {
     /// The settings dialog is showing.
     settings_open: bool,
     menu_open: bool,
+    toast: Option<Toast>,
+    /// Counts toasts, so each one's time is its own.
+    toasts: u64,
     /// The last check for updates was asked for by the user, so its answer
     /// is shown even when there is nothing new.
     update_asked: bool,
@@ -196,6 +203,8 @@ impl Session {
             width_change: 0,
             settings_open: false,
             menu_open: false,
+            toast: None,
+            toasts: 0,
             update_asked: false,
             update_running: false,
             saving: false,
@@ -1009,6 +1018,222 @@ impl Session {
         }
     }
 
+    /// A short word to the user that goes away by itself.
+    pub fn toast(&self) -> Option<&Toast> {
+        self.toast.as_ref()
+    }
+
+    /// Shows a toast.
+    pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            error,
+        });
+        self.toasts += 1;
+        let mine = self.toasts;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(TOAST_MS))
+                .await;
+            this.update(cx, |this, cx| {
+                // A newer toast has its own time.
+                if this.toasts == mine && this.toast.take().is_some() {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if self.toast.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Pins a chat to the top of the list, or unpins it. The choice is
+    /// this app's own and is kept in its settings.
+    pub fn toggle_pin(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.state.chat(chat_id).cloned() else {
+            return;
+        };
+        let pinning = !self.state.is_pinned(&chat);
+        self.state_mut(cx).set_pinned(chat_id, pinning);
+        let mut patch = serde_json::Map::new();
+        patch.insert(
+            "pinnedChats".to_owned(),
+            Value::Object(self.state.pin_map()),
+        );
+        self.save_settings(patch, cx);
+        self.say(if pinning { PINNED_NOTE } else { UNPINNED_NOTE }, false, cx);
+    }
+
+    /// Mutes a chat at Beeper, or unmutes it.
+    pub fn toggle_mute(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.state.chat(chat_id).cloned() else {
+            return;
+        };
+        let muting = !chat.is_muted;
+        let work = self.backend.run({
+            let chat_id = chat_id.to_owned();
+            move |service| async move {
+                service
+                    .chats_patch(&chat_id, &serde_json::json!({"isMuted": muting}))
+                    .await
+            }
+        });
+        let chat_id = chat_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| match answer {
+                Some(Ok(updated)) => {
+                    // Beeper's answer is merged over the chat as it is now.
+                    if let Some(mut merged) = this
+                        .state
+                        .chat(&chat_id)
+                        .and_then(|chat| serde_json::to_value(chat).ok())
+                    {
+                        if let (Some(into), Some(from)) =
+                            (merged.as_object_mut(), updated.as_object())
+                        {
+                            for (key, value) in from {
+                                into.insert(key.clone(), value.clone());
+                            }
+                            into.insert("isMuted".to_owned(), Value::Bool(muting));
+                        }
+                        this.state_mut(cx).upsert_chat(&merged);
+                    }
+                    this.say(UPDATED_NOTE, false, cx);
+                }
+                Some(Err(error)) => {
+                    this.say(format!("Could not update the chat: {error}"), true, cx)
+                }
+                None => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Archives a chat, or moves it back to the inbox. Beeper accepts the
+    /// request for some chats and changes nothing; those are remembered
+    /// here as archived.
+    pub fn set_archived(&mut self, chat_id: &str, archived: bool, cx: &mut Context<Self>) {
+        if self.state.chat(chat_id).is_none() {
+            return;
+        }
+        let work = self.backend.run({
+            let chat_id = chat_id.to_owned();
+            move |service| async move {
+                service.chats_archive(&chat_id, archived).await?;
+                // Beeper is asked whether it took, a few times: its own
+                // copy can lag behind the answer.
+                for _ in 0..CONFIRM_ATTEMPTS {
+                    let Ok(fresh) = service.chats_get(&chat_id, None).await else {
+                        return Ok((None, Verdict::Unknown));
+                    };
+                    if fresh
+                        .get("isArchived")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        == archived
+                    {
+                        return Ok((Some(fresh), Verdict::Agreed));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(CONFIRM_DELAY_MS)).await;
+                }
+                bb_core::Result::Ok((None, Verdict::Disagreed))
+            }
+        });
+        let chat_id = chat_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                let (fresh, verdict) = match answer {
+                    Some(Ok(answer)) => answer,
+                    Some(Err(error)) => {
+                        let what = if archived { "archive" } else { "restore" };
+                        this.say(format!("Could not {what} the chat: {error}"), true, cx);
+                        return;
+                    }
+                    None => return,
+                };
+                if let Some(keep) = archive_override(archived, verdict) {
+                    this.state_mut(cx).set_archived_override(&chat_id, keep);
+                }
+                if let Some(mut merged) = this
+                    .state
+                    .chat(&chat_id)
+                    .and_then(|chat| serde_json::to_value(chat).ok())
+                {
+                    if let (Some(into), Some(from)) = (
+                        merged.as_object_mut(),
+                        fresh.as_ref().and_then(Value::as_object),
+                    ) {
+                        for (key, value) in from {
+                            into.insert(key.clone(), value.clone());
+                        }
+                    }
+                    merged["isArchived"] = Value::Bool(archived);
+                    this.state_mut(cx).upsert_chat(&merged);
+                }
+                let mut patch = serde_json::Map::new();
+                patch.insert(
+                    "archivedChats".to_owned(),
+                    Value::from(this.state.archived_list().to_vec()),
+                );
+                this.save_settings(patch, cx);
+                this.say(archive_note(archived, verdict), false, cx);
+                // An archived chat leaves the screen with the list it was in.
+                if archived && this.active_chat.as_deref() == Some(chat_id.as_str()) {
+                    this.set_active_chat(None, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Marks a chat unread at Beeper and closes it.
+    pub fn mark_unread(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.state.chat(chat_id).is_none() {
+            return;
+        }
+        let work = self.backend.run({
+            let chat_id = chat_id.to_owned();
+            move |service| async move { service.chats_mark_unread(&chat_id).await }
+        });
+        let chat_id = chat_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| match answer {
+                Some(Ok(_)) => {
+                    if let Some(mut chat) = this
+                        .state
+                        .chat(&chat_id)
+                        .and_then(|chat| serde_json::to_value(chat).ok())
+                    {
+                        let unread = chat.get("unreadCount").and_then(Value::as_u64).unwrap_or(0);
+                        chat["unreadCount"] = Value::from(unread.max(1));
+                        this.state_mut(cx).upsert_chat(&chat);
+                    }
+                    this.say(UNREAD_NOTE, false, cx);
+                    if this.active_chat.as_deref() == Some(chat_id.as_str()) {
+                        this.set_active_chat(None, cx);
+                    }
+                }
+                Some(Err(error)) => {
+                    this.say(format!("Could not mark the chat unread: {error}"), true, cx)
+                }
+                None => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn set_active_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
         if self.active_chat == chat_id {
             return;
@@ -1018,6 +1243,16 @@ impl Session {
         cx.notify();
     }
 }
+
+/// A short word to the user that goes away by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+}
+
+/// How long a toast stays.
+pub const TOAST_MS: u64 = 2600;
 
 #[cfg(test)]
 mod tests {
@@ -1447,5 +1682,194 @@ mod tests {
         until(cx, &session, |s| {
             matches!(s.update(), UpdateState::Failed(_))
         });
+    }
+
+    use crate::model::chat_actions::{
+        ARCHIVED_HERE_NOTE, ARCHIVED_NOTE, PINNED_NOTE, RESTORED_NOTE, UNPINNED_NOTE, UNREAD_NOTE,
+        UPDATED_NOTE,
+    };
+
+    fn with_chats(cx: &mut TestAppContext) -> (Fixture, gpui::Entity<Session>) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| {
+            s.phase() == Phase::Main && s.state().chat_list().len() == 2
+        });
+        (f, session)
+    }
+
+    fn said(session: &gpui::Entity<Session>, cx: &mut TestAppContext) -> Option<(String, bool)> {
+        session.read_with(cx, |s, _| s.toast().map(|t| (t.text.clone(), t.error)))
+    }
+
+    #[gpui::test]
+    fn a_toast_goes_away_by_itself_and_a_newer_one_is_not_cut_short(cx: &mut TestAppContext) {
+        let (_f, session) = with_chats(cx);
+        session.update(cx, |s, cx| s.say("first", false, cx));
+        assert_eq!(said(&session, cx), Some(("first".into(), false)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(TOAST_MS - 500));
+        session.update(cx, |s, cx| s.say("second", true, cx));
+        // The first one's time runs out; the second stays its own time.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1000));
+        cx.run_until_parked();
+        assert_eq!(said(&session, cx), Some(("second".into(), true)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(TOAST_MS));
+        cx.run_until_parked();
+        assert_eq!(said(&session, cx), None);
+        session.update(cx, |s, cx| {
+            s.say("third", false, cx);
+            s.dismiss_toast(cx);
+        });
+        assert_eq!(said(&session, cx), None);
+    }
+
+    #[gpui::test]
+    fn pinning_is_kept_in_the_settings(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let pinned = |s: &Session| s.state().chat("c1").is_some_and(|c| s.state().is_pinned(c));
+        assert!(!session.read_with(cx, |s, _| pinned(s)));
+        session.update(cx, |s, cx| s.toggle_pin("c1", cx));
+        assert!(session.read_with(cx, |s, _| pinned(s)));
+        assert_eq!(said(&session, cx), Some((PINNED_NOTE.into(), false)));
+        let service = f.backend.service().clone();
+        until_true(cx, "the pin was saved", || {
+            service.settings_get().pinned_chats.get("c1") == Some(&Value::Bool(true))
+        });
+        session.update(cx, |s, cx| s.toggle_pin("c1", cx));
+        assert!(!session.read_with(cx, |s, _| pinned(s)));
+        assert_eq!(said(&session, cx), Some((UNPINNED_NOTE.into(), false)));
+        until_true(cx, "the unpin was saved", || {
+            service.settings_get().pinned_chats.get("c1") == Some(&Value::Bool(false))
+        });
+    }
+
+    #[gpui::test]
+    fn muting_asks_beeper_and_shows_the_answer(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let muted = |s: &Session| s.state().chat("c1").is_some_and(|c| c.is_muted);
+        session.update(cx, |s, cx| s.toggle_mute("c1", cx));
+        until(cx, &session, muted);
+        assert_eq!(said(&session, cx), Some((UPDATED_NOTE.into(), false)));
+        let patch = f
+            .fake
+            .requests_to("/v1/chats/c1")
+            .into_iter()
+            .find(|r| r.method == "PATCH")
+            .unwrap();
+        assert_eq!(patch.body, json!({"isMuted": true}));
+        // Refused: nothing changes and the reason is said.
+        f.fake
+            .fail_next_on("PATCH", "/v1/chats/c1", 500, json!({"message": "no"}));
+        session.update(cx, |s, cx| s.toggle_mute("c1", cx));
+        until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
+        assert!(session.read_with(cx, |s, _| muted(s)));
+    }
+
+    #[gpui::test]
+    fn archiving_closes_the_chat_and_restoring_brings_it_back(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let archived = |s: &Session| {
+            s.state()
+                .chat("c1")
+                .is_some_and(|c| s.state().is_archived(c))
+        };
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".into()), cx);
+            s.set_archived("c1", true, cx);
+        });
+        until(cx, &session, archived);
+        until(cx, &session, |s| s.toast().is_some());
+        assert_eq!(said(&session, cx), Some((ARCHIVED_NOTE.into(), false)));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
+            None
+        );
+        // Beeper agreed, so nothing needs remembering here.
+        assert!(session.read_with(cx, |s, _| s.state().archived_list().is_empty()));
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c1/archive")
+                .iter()
+                .any(|r| r.body["archived"] == true)
+        );
+        session.update(cx, |s, cx| s.set_archived("c1", false, cx));
+        until(cx, &session, |s| !archived(s));
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == RESTORED_NOTE)
+        });
+    }
+
+    #[gpui::test]
+    fn an_archive_beeper_ignores_is_kept_here_and_said(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        f.fake.ignore_archive(true);
+        session.update(cx, |s, cx| s.set_archived("c1", true, cx));
+        until(cx, &session, |s| s.toast().is_some());
+        assert_eq!(said(&session, cx), Some((ARCHIVED_HERE_NOTE.into(), false)));
+        assert!(session.read_with(cx, |s, _| {
+            s.state()
+                .chat("c1")
+                .is_some_and(|c| s.state().is_archived(c))
+        }));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.state().archived_list().to_vec()),
+            ["c1"]
+        );
+        let service = f.backend.service().clone();
+        until_true(cx, "the archive was saved", || {
+            service.settings_get().archived_chats == ["c1"]
+        });
+        // Moving it back drops the note.
+        session.update(cx, |s, cx| s.set_archived("c1", false, cx));
+        until(cx, &session, |s| s.state().archived_list().is_empty());
+        until_true(cx, "the restore was saved", || {
+            service.settings_get().archived_chats.is_empty()
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_archive_changes_nothing(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        f.fake
+            .fail_next_on("POST", "/archive", 500, json!({"message": "no"}));
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".into()), cx);
+            s.set_archived("c1", true, cx);
+        });
+        until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
+        assert!(session.read_with(cx, |s, _| {
+            s.state()
+                .chat("c1")
+                .is_some_and(|c| !s.state().is_archived(c))
+        }));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
+            Some("c1".into())
+        );
+    }
+
+    #[gpui::test]
+    fn marking_unread_counts_one_and_closes_the_chat(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".into()), cx);
+            s.mark_unread("c1", cx);
+        });
+        until(cx, &session, |s| s.toast().is_some());
+        assert_eq!(said(&session, cx), Some((UNREAD_NOTE.into(), false)));
+        assert!(session.read_with(cx, |s, _| {
+            s.state()
+                .chat("c1")
+                .is_some_and(|c| c.unread_count.unwrap_or(0) >= 1)
+        }));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
+            None
+        );
+        assert_eq!(f.fake.requests_to("/v1/chats/c1/unread").len(), 1);
     }
 }

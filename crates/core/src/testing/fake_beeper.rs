@@ -67,6 +67,7 @@ struct Data {
     next: Vec<Next>,
     fail_sends: Vec<(u16, Value)>,
     uploads: u64,
+    ignore_archive: bool,
     fail_on: Vec<(String, String, u16, Value)>,
     refuse_mark_read: bool,
     sent: u64,
@@ -223,6 +224,12 @@ impl FakeBeeper {
     /// Answers the next request with this status and body.
     pub fn fail_next(&self, status: u16, body: Value) {
         self.shared.data().next.push(Next::Fail(status, body));
+    }
+
+    /// Accepts archive requests and changes nothing, as Beeper does for
+    /// some chats.
+    pub fn ignore_archive(&self, ignore: bool) {
+        self.shared.data().ignore_archive = ignore;
     }
 
     /// Fails the next message send, and only that: other requests are
@@ -608,9 +615,12 @@ fn rest(
         }
         ("POST", ["v1", "chats", chat_id, "archive"]) => {
             let archived = body["archived"].as_bool().unwrap_or(true);
+            let ignore = data.ignore_archive;
             match data.chats.iter_mut().find(|c| c["id"] == *chat_id) {
                 Some(chat) => {
-                    chat["isArchived"] = json!(archived);
+                    if !ignore {
+                        chat["isArchived"] = json!(archived);
+                    }
                     ok(json!({"success": true}))
                 }
                 None => not_found(),
