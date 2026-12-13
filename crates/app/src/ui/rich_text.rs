@@ -153,14 +153,21 @@ fn run_ranges(line: &Line) -> Vec<(Range<usize>, &RunSpec)> {
         .collect()
 }
 
+/// Room for the lines of one text in the reading order.
+const LINES_PER_TEXT: u64 = 4096;
+
 /// Draws rich text. `id` tells this text's lines from every other text's,
-/// `link` is the colour of a link, and `open` is called with a link's
-/// address when it is clicked.
+/// `order` is this text's place among the texts on screen (a selection over
+/// several of them is copied in that order), `link` is the colour of a
+/// link, `selection` the colour behind selected text, and `open` is called
+/// with a link's address when it is clicked.
 pub fn element(
     id: &str,
+    order: u64,
     text: &RichText,
     tokens: &Tokens,
     link: gpui::Hsla,
+    selection: gpui::Hsla,
     open: impl Fn(&str, &mut gpui::App) + Clone + 'static,
 ) -> AnyElement {
     let rows = lines(text).into_iter().enumerate().map(|(ix, line)| {
@@ -215,8 +222,10 @@ pub fn element(
             // with a link in it is not: its link takes the click.
             SelectableText::new(SharedString::from(format!("{id}-{ix}")), content)
                 .highlights(highlights)
-                // The link colour is the one that stands out on this bubble.
-                .selection_color(link.opacity(0.35))
+                // Lines are copied in this order. Without it the order
+                // of a selection over several lines is arbitrary.
+                .document_order(order * LINES_PER_TEXT + ix as u64 + 1)
+                .selection_color(selection)
                 .into_any_element()
         } else {
             let styled = StyledText::new(content).with_highlights(highlights);

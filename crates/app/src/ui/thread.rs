@@ -12,6 +12,7 @@ use gpui::{
 
 use std::collections::HashMap;
 
+use gpui_base::TextSelection;
 use gpui_component::input::{
     InputEvent, MoveDown, MoveUp, Paste, Position, Textarea, TextareaState,
 };
@@ -223,6 +224,9 @@ impl ThreadView {
     }
 
     fn focus_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One selection at a time: text selected in a bubble is let go
+        // when the keyboard goes to the box, or Ctrl+C there would copy it.
+        TextSelection::clear(window, cx);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
     }
@@ -352,6 +356,10 @@ impl ThreadView {
         }
         if self.asking_delete.is_some() {
             self.answer_delete(false, cx);
+            return true;
+        }
+        if TextSelection::has_selection(window, cx) {
+            TextSelection::clear(window, cx);
             return true;
         }
         let store = self.store.read(cx);
@@ -763,7 +771,7 @@ impl ThreadView {
         };
         match item {
             ThreadItem::Day(label) => self.render_day(&label, cx),
-            ThreadItem::Message(row) => self.render_message(&row, cx),
+            ThreadItem::Message(row) => self.render_message(&row, ix, cx),
         }
     }
 
@@ -786,7 +794,7 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn render_message(&self, row: &MessageRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_message(&self, row: &MessageRow, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let out = row.outgoing;
         let mark = {
@@ -810,6 +818,13 @@ impl ThreadView {
                 color(t.accent),
             )
         };
+        // Behind selected text: dark on the own bubble, where the text is
+        // light or the bubble pale, and the accent on the others.
+        let selection_color = if out && !mark.grey_bubble() {
+            gpui::black().opacity(0.3)
+        } else {
+            color(t.accent).opacity(0.5)
+        };
         let session = self.session.clone();
         let open = move |url: &str, cx: &mut gpui::App| {
             session.update(cx, |session, cx| session.open_external(url, cx));
@@ -818,9 +833,11 @@ impl ThreadView {
         let body: Option<AnyElement> = match &row.body {
             Body::Text(text) => Some(rich_text::element(
                 &row.id,
+                ix as u64,
                 text,
                 &t,
                 link_color,
+                selection_color,
                 open.clone(),
             )),
             Body::TextWithMissing(text) => Some(
@@ -832,9 +849,11 @@ impl ThreadView {
                     .child(missing_note(cx))
                     .child(rich_text::element(
                         &row.id,
+                        ix as u64,
                         text,
                         &t,
                         link_color,
+                        selection_color,
                         open.clone(),
                     ))
                     .into_any_element(),
@@ -2900,7 +2919,16 @@ mod tests {
         });
         let selected = vcx.update(gpui_base::TextSelection::selected_text);
         assert!(selected.contains("beta"), "selected: {selected:?}");
-        // Ctrl+C copies it, also with the keyboard in the message box.
+        // Ctrl+C copies it.
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        vcx.run_until_parked();
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(selected.trim()));
+        // The keyboard goes to the message box: the selection is let go.
         let view = vcx.update(|window, cx| {
             window
                 .root::<gpui_component::Root>()
@@ -2915,13 +2943,88 @@ mod tests {
                 .unwrap()
         });
         vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
-        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-c"
-        } else {
-            "ctrl-c"
+        assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
+    }
+
+    #[gpui::test]
+    fn text_selected_over_several_messages_is_copied_in_reading_order_and_escape_drops_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, thread) = opened_app(cx);
+        let now = chrono::Utc::now();
+        f.fake.seed_messages(
+            "c2",
+            (0..12)
+                .map(|n| {
+                    json!({"id": format!("w{n:02}"), "chatID": "c2", "senderID": "ana",
+                        "senderName": "Ana", "text": format!("line{n:02} of words"),
+                        "sortKey": format!("5{n:02}"),
+                        "timestamp": (now - chrono::Duration::seconds(600 - n)).to_rfc3339()})
+                })
+                .collect(),
+        );
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
         });
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:w11")
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
         vcx.run_until_parked();
-        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied.as_deref(), Some(selected.trim()));
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let first = vcx
+            .debug_bounds("bubble-w00")
+            .expect("the first bubble is drawn");
+        let last = vcx
+            .debug_bounds("bubble-w11")
+            .expect("the last bubble is drawn");
+        let from = gpui::point(first.origin.x + px(14.), first.origin.y + px(20.));
+        let to = gpui::point(last.origin.x + px(60.), last.origin.y + px(20.));
+        let none = gpui::Modifiers::default();
+        vcx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), none);
+        vcx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        vcx.run_until_parked();
+        draw(&mut vcx);
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        let numbers: Vec<&str> = selected
+            .lines()
+            .filter_map(|line| line.split("line").nth(1).map(|rest| &rest[..2]))
+            .collect();
+        let mut sorted = numbers.clone();
+        sorted.sort();
+        assert!(numbers.len() >= 10, "selected: {selected:?}");
+        assert_eq!(numbers, sorted, "selected: {selected:?}");
+        // Escape drops the selection and leaves the chat open.
+        let view = vcx.update(|window, cx| {
+            window
+                .root::<gpui_component::Root>()
+                .flatten()
+                .map(|root| {
+                    root.read(cx)
+                        .view()
+                        .clone()
+                        .downcast::<ThreadView>()
+                        .unwrap()
+                })
+                .unwrap()
+        });
+        let used = vcx.update(|window, cx| view.update(cx, |view, cx| view.escape(window, cx)));
+        assert!(used);
+        assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
+        assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
     }
 }

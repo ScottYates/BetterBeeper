@@ -337,11 +337,17 @@ From the rc.12 review (hover buttons, quote click):
 - Unverified: how the four glyphs draw on Windows, and touch input (the
   buttons need a pointer on the row).
 
-From rc.13 (select text):
-- A line with a link in it cannot be selected.
+From the rc.13 review (select text):
+- A selection is dropped when either of its ends scrolls out of view, so it
+  cannot be longer than what is on screen. The list draws only visible
+  rows. Holding a selection handle per message in the view would fix it.
+- A line with a link in it cannot be selected, and is skipped in a copy.
+  Blank lines, list bullets and quote bars are not copied.
 - The sender name, the time, a reply quote, a folded line and the notes
   ("This message was deleted") cannot be selected.
-- The look of a selection is not in a screenshot.
+- After an edit, a selection stays at the same place over the new text.
+- Unverified: the look of a selection, the pointer shape over text,
+  scrolling by dragging to the edge of the list, and Cmd+C on macOS.
 
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day
