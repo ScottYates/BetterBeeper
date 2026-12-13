@@ -5,6 +5,7 @@ use crate::store::session::UpdateState;
 use crate::ui::button::{Kind, button};
 use crate::ui::menu_bar::MenuBar;
 use crate::ui::settings::SettingsDialog;
+use crate::ui::share::ShareDialog;
 use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
 use gpui::{InteractiveElement, StatefulInteractiveElement, deferred, px};
 
@@ -31,6 +32,8 @@ pub struct Shell {
     menu: Entity<MenuBar>,
     /// The settings dialog, while it is open.
     settings: Option<Entity<SettingsDialog>>,
+    /// The share dialog, while a message is being shared.
+    share: Option<Entity<ShareDialog>>,
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
     thread_view: Entity<ThreadView>,
@@ -55,7 +58,21 @@ impl Shell {
         // as well as at start-up because building the window's root sets the
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
-        cx.observe(&session, |this, session, cx| {
+        cx.observe_in(&session, window, |this, session, window, cx| {
+            // The share dialog lives as long as the session says a
+            // message is being shared.
+            match (session.read(cx).share().cloned(), this.share.is_some()) {
+                (Some((message, source)), false) => {
+                    let session = session.clone();
+                    this.share =
+                        Some(cx.new(|cx| ShareDialog::new(session, message, source, window, cx)));
+                }
+                (None, true) => {
+                    this.share = None;
+                    window.focus(&this.focus, cx);
+                }
+                _ => {}
+            }
             let settings = session.read(cx).settings().clone();
             crate::ui::theme::sync(&settings, false, cx);
             // The dialog is built when it opens, so it starts from the
@@ -101,6 +118,7 @@ impl Shell {
             main,
             menu,
             settings: None,
+            share: None,
             focus,
             thread,
             thread_view,
@@ -115,6 +133,10 @@ impl Shell {
         &self.menu
     }
 
+    pub fn share_dialog(&self) -> Option<&Entity<ShareDialog>> {
+        self.share.as_ref()
+    }
+
     pub fn settings_dialog(&self) -> Option<&Entity<SettingsDialog>> {
         self.settings.as_ref()
     }
@@ -125,6 +147,10 @@ impl Shell {
         if key == "escape" {
             if self.menu.read(cx).open().is_some() {
                 self.menu.update(cx, |menu, cx| menu.close(cx));
+                return true;
+            }
+            if let Some(share) = self.share.clone() {
+                share.update(cx, |share, cx| share.cancel(cx));
                 return true;
             }
             if self.session.read(cx).settings_open() {
@@ -281,6 +307,20 @@ impl Render for Shell {
         }));
         // The dialog is drawn over the window's content, on a dimmed
         // layer that takes the clicks meant for what is behind it.
+        let root = root.children(self.share.clone().map(|dialog| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .child(dialog),
+            )
+            .with_priority(1)
+        }));
         root.children(self.settings.clone().map(|dialog| {
             deferred(
                 div()
@@ -493,5 +533,46 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(service.settings_get().text_scale, 1.15);
         assert_eq!(session.read_with(cx, |s, _| s.text_scale()), 1.15);
+    }
+
+    #[gpui::test]
+    fn the_share_dialog_opens_with_the_session_and_escape_closes_it(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let message: bb_core::model::Message = serde_json::from_value(
+            serde_json::json!({"id": "m1", "chatID": "c2", "text": "hello"}),
+        )
+        .unwrap();
+        session.update(cx, |s, cx| s.open_share(message, None, cx));
+        cx.run_until_parked();
+        let dialog = window
+            .read_with(cx, |shell, _| shell.share_dialog().cloned())
+            .unwrap()
+            .expect("the dialog opened");
+        assert_eq!(
+            dialog.read_with(cx, |d, cx| d.store().read(cx).text().to_owned()),
+            "hello"
+        );
+        assert!(session.read_with(cx, |s, _| s.covered()));
+        // Escape closes the dialog and leaves the chat alone.
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        assert!(
+            window
+                .update(cx, |shell, _, cx| shell.key("escape", Mods::default(), cx))
+                .unwrap()
+        );
+        cx.run_until_parked();
+        assert!(
+            window
+                .read_with(cx, |shell, _| shell.share_dialog().is_none())
+                .unwrap()
+        );
+        assert!(session.read_with(cx, |s, _| s.share().is_none()));
+        assert!(thread.read_with(cx, |t, _| t.chat_id().is_some()));
     }
 }

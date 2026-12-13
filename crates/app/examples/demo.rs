@@ -237,6 +237,7 @@ fn main() {
                 .then(|| picture.clone()),
             message_menu: std::env::var("BB_DEMO_MESSAGE_MENU").ok(),
             attach: std::env::var("BB_DEMO_ATTACH").is_ok(),
+            share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );
     let _ = std::fs::remove_dir_all(&root);

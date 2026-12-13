@@ -7,6 +7,7 @@ pub mod main_layout;
 pub mod menu_bar;
 pub mod rich_text;
 pub mod settings;
+pub mod share;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;

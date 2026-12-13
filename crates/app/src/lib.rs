@@ -28,6 +28,8 @@ pub struct Launch {
     pub message_menu: Option<String>,
     /// Put two made-up attachments in the message box.
     pub attach: bool,
+    /// A message to open the share dialog on, with two chats ticked.
+    pub share: Option<String>,
 }
 
 pub fn run() {
@@ -51,6 +53,7 @@ pub fn run_with(
         open_viewer,
         message_menu,
         attach,
+        share,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -82,6 +85,7 @@ pub fn run_with(
             ..Default::default()
         };
         let thread_for_menu = thread.clone();
+        let session_for_share = session.clone();
         let opening = cx.open_window(options, {
             let session = session.clone();
             move |window, cx| {
@@ -98,6 +102,38 @@ pub fn run_with(
                         .unwrap_or_default();
                     let display = window.display(cx);
                     ui::viewer::open(path, name, None, display, cx);
+                }
+                if let Some(message_id) = share {
+                    let shell = shell.clone();
+                    let mut opened = false;
+                    let mut ticked = false;
+                    cx.observe(&thread_for_menu, move |thread, cx| {
+                        if !opened && let Some(message) = thread.read(cx).message(&message_id, cx) {
+                            opened = true;
+                            let source = thread.read(cx).chat(cx);
+                            session_for_share
+                                .update(cx, |session, cx| session.open_share(message, source, cx));
+                        }
+                        if opened
+                            && !ticked
+                            && let Some(dialog) = shell.read(cx).share_dialog().cloned()
+                        {
+                            ticked = true;
+                            let store = dialog.read(cx).store().clone();
+                            store.update(cx, |store, cx| {
+                                let keys: Vec<String> = store
+                                    .rows(cx)
+                                    .into_iter()
+                                    .take(2)
+                                    .map(|row| row.key)
+                                    .collect();
+                                for key in keys {
+                                    store.toggle(&key, cx);
+                                }
+                            });
+                        }
+                    })
+                    .detach();
                 }
                 if attach {
                     let mut done = false;

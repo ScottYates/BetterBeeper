@@ -7,6 +7,9 @@
 use bb_core::composer_edit_rules::is_editable_message;
 use bb_core::entities::{clip_text, decode_entities};
 use bb_core::model::{Chat, Message};
+use bb_core::share::can_share;
+
+use crate::model::share::MENU_LABEL;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +17,7 @@ pub enum Action {
     Reply,
     React,
     CopyText,
+    Share,
     Edit,
     DeleteForEveryone,
     CopyId,
@@ -40,6 +44,9 @@ pub fn menu_items(chat: &Chat, message: &Message, now_ms: i64) -> Vec<Item> {
         item("React", Action::React),
         item("Copy text", Action::CopyText),
     ];
+    if can_share(message) {
+        items.push(item(MENU_LABEL, Action::Share));
+    }
     if is_editable_message(chat, message, now_ms) {
         items.push(item("Edit", Action::Edit));
     }
@@ -234,7 +241,13 @@ mod tests {
         let theirs = message(json!({"id": "m", "text": "hi", "timestamp": NOW - 1000}));
         assert_eq!(
             labels(&menu_items(&chat, &theirs, NOW)),
-            ["Reply", "React", "Copy text", "Copy message ID"]
+            [
+                "Reply",
+                "React",
+                "Copy text",
+                "Share with...",
+                "Copy message ID"
+            ]
         );
     }
 
@@ -250,6 +263,7 @@ mod tests {
                 "Reply",
                 "React",
                 "Copy text",
+                "Share with...",
                 "Edit",
                 "Delete for everyone",
                 "Copy message ID"
@@ -268,6 +282,7 @@ mod tests {
                 "Reply",
                 "React",
                 "Copy text",
+                "Share with...",
                 "Delete for everyone",
                 "Copy message ID"
             ]
@@ -277,7 +292,13 @@ mod tests {
         gone["isDeleted"] = json!(true);
         assert_eq!(
             labels(&menu_items(&editable, &message(gone), NOW)),
-            ["Reply", "React", "Copy text", "Copy message ID"]
+            [
+                "Reply",
+                "React",
+                "Copy text",
+                "Share with...",
+                "Copy message ID"
+            ]
         );
     }
 
@@ -353,5 +374,21 @@ mod tests {
         let removed = with_reaction(&added, "+", me, false);
         assert!(removed.is_empty());
         assert_eq!(with_reaction(&removed, "+", me, false), removed);
+    }
+
+    #[test]
+    fn only_a_message_with_text_or_a_file_can_be_shared() {
+        let chat = chat(json!({"id": "c"}));
+        let has = |m: Value| {
+            menu_items(&chat, &message(m), NOW)
+                .iter()
+                .any(|item| item.action == Action::Share)
+        };
+        assert!(has(json!({"id": "m", "text": "hi"})));
+        assert!(has(
+            json!({"id": "m", "attachments": [{"id": "a", "type": "img"}]})
+        ));
+        assert!(!has(json!({"id": "m", "text": "  "})));
+        assert!(!has(json!({"id": "m", "text": "hi", "isDeleted": true})));
     }
 }

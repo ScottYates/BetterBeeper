@@ -44,6 +44,7 @@ item that is not marked done.
 | rc.6 | Message menu, reply, reactions, edit, delete for everyone |
 | rc.7 | Attach files: button, paste, drop |
 | rc.8 | Mute, pin, archive, mark unread; toasts |
+| rc.9 | Share a message with other chats |
 
 ## Stage 3: composer
 
@@ -113,8 +114,11 @@ Slice 3d (rc.8): chat actions.
   away by itself.
 
 Slice 3e (rc.9): sharing.
-- [ ] 3e.1 Share and forward (`share.js`, `share-queue.js`, the "Share
-  with..." menu entry; core has `share` and `share_queue`).
+- [x] 3e.1 "Share with..." in the message menu and the share dialog: text
+  to edit, search, chats to tick, the run with stop, retry and "send the
+  rest", the toast (`openSharePicker`, `share.js`, `share-queue.js`).
+- [ ] 3e.2 Contacts in the share dialog (search contacts, start a chat to
+  share into). Goes with stage 6.2, new chat.
 
 Also still to port from the header and sidebar (stage 6 unless noted):
 members button, re-sync button, thread search button (stage 4), filters,

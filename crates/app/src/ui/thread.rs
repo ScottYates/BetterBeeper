@@ -248,6 +248,14 @@ impl ThreadView {
                 }
             }
             Action::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
+            Action::Share => {
+                let store = self.store.read(cx);
+                if let Some(message) = store.message(&id, cx) {
+                    let source = store.chat(cx);
+                    self.session
+                        .update(cx, |session, cx| session.open_share(message, source, cx));
+                }
+            }
             Action::Edit => {
                 let original = self.store.update(cx, |store, cx| store.start_edit(&id, cx));
                 if let Some(original) = original {
