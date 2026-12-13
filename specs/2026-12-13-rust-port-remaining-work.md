@@ -54,6 +54,7 @@ item that is not marked done.
 | rc.16 | Search in the open conversation; paging back to a match |
 | rc.17 | The results window of the conversation search |
 | rc.18 | Save attachments: menu entry and row button |
+| rc.19 | Picture menu: open, save, copy image, copy address |
 
 ## Stage 3: composer
 
@@ -180,7 +181,11 @@ parts of `thread.js`.
   attachment" / "Download all (N)" in the message menu, and a save button
   on a file row. The Electron app shows no progress either; a toast says
   when the file is saved.
-- [ ] 5.3b The menu on a picture (open, save, copy image, copy address).
+- [x] 5.3b The menu on a picture (open, save, copy image, copy address).
+  Sharing now refuses a file outside the media folders, as saving does.
+  The "Play/Pause animation" entry comes with 5.1. The viewer has no
+  such menu yet. Not checked on Windows: which apps accept the copied
+  picture (gpui offers it as PNG and in its own kind, not as a bitmap).
   A video row has the save button already.
 - [ ] 5.4 Stickers, voice notes and link previews, as far as the Electron app
   shows them.

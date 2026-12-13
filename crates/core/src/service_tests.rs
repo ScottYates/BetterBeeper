@@ -745,3 +745,18 @@ async fn saving_never_damages_the_source_or_reads_outside_the_media_folders() {
     assert_eq!(std::fs::read_to_string(&destination).unwrap(), "keep me");
     f.service.shutdown();
 }
+
+#[tokio::test]
+async fn sharing_does_not_upload_a_file_from_outside_the_media_folders() {
+    let f = signed_in().await;
+    let secret = f.root.path().join("elsewhere").join("secret.txt");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    std::fs::write(&secret, "private").unwrap();
+    let attachment: Attachment = serde_json::from_value(
+        json!({"id": "mxc://x", "fileName": "holiday.jpg", "srcURL": secret.to_string_lossy()}),
+    )
+    .unwrap();
+    assert!(f.service.assets_reupload(&attachment).await.is_err());
+    assert!(f.fake.requests_to("/v1/assets/upload").is_empty());
+    f.service.shutdown();
+}

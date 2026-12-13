@@ -237,6 +237,9 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Said when an attachment names a file the app does not read.
+const OUTSIDE_MEDIA: &str = "That file is not in a folder Beeper keeps media in.";
+
 impl Service {
     /// Starts the service on a runtime of its own, with this system's
     /// protection for the token.
@@ -784,9 +787,30 @@ impl Service {
         .await
     }
 
+    /// Refuses an attachment that names a local file outside the folders
+    /// media is kept in. A message is not trusted to name any file on the
+    /// disk, and the path is not touched before this has passed.
+    fn refuse_outside(&self, attachment: &Attachment) -> Result<()> {
+        let named = attachment
+            .src_url
+            .as_deref()
+            .filter(|src| !src.is_empty())
+            .or_else(|| attachment.extra.get("imgURL").and_then(Value::as_str))
+            .unwrap_or("");
+        match crate::media::path::local_path_from(named) {
+            Some(local) if !self.inner.roots.is_allowed(&local) => Err(Error::other(OUTSIDE_MEDIA)),
+            _ => Ok(()),
+        }
+    }
+
     /// The bytes of an attachment, from disk or from the bridge's address.
+    /// A local file is read only from the folders media is kept in.
     async fn bytes_of(&self, attachment: &Attachment) -> Result<Vec<u8>> {
+        self.refuse_outside(attachment)?;
         match self.locate(attachment).await? {
+            Located::LocalPath(path) if !self.inner.roots.is_allowed(&path) => {
+                Err(Error::other(OUTSIDE_MEDIA))
+            }
             Located::LocalPath(path) => Ok(tokio::fs::read(path).await?),
             Located::Url(url) => self.fetch(&url).await,
         }
@@ -844,19 +868,9 @@ impl Service {
     /// written beside the destination and moved into place when it is
     /// whole, so a save that fails leaves the destination as it was.
     pub async fn assets_save_to(&self, attachment: &Attachment, destination: &Path) -> Result<()> {
-        let outside = || Error::other("That file is not in a folder Beeper keeps media in.");
+        let outside = || Error::other(OUTSIDE_MEDIA);
         // Checked before the path is touched at all.
-        let named = attachment
-            .src_url
-            .as_deref()
-            .filter(|src| !src.is_empty())
-            .or_else(|| attachment.extra.get("imgURL").and_then(Value::as_str))
-            .unwrap_or("");
-        if let Some(local) = crate::media::path::local_path_from(named)
-            && !self.inner.roots.is_allowed(&local)
-        {
-            return Err(outside());
-        }
+        self.refuse_outside(attachment)?;
         let part = {
             let name = destination
                 .file_name()

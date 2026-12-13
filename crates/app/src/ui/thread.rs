@@ -35,6 +35,7 @@ use crate::model::message_menu::{
     EditStep, Hover, Mark, SAVE_LABEL, SHOW_TIP, hover_buttons, mark as mark_of, menu_items,
     plain_text,
 };
+use crate::model::picture_menu::{self, PictureAction};
 use crate::model::thread::{
     Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
     ThreadItem, picture_box, shown_in_viewer, subtitle,
@@ -67,6 +68,7 @@ pub struct ThreadView {
     by_setting: bool,
     /// The menu or the reaction picker that is open on a message.
     popup: Option<Popup>,
+    picture_menu: Option<PictureMenu>,
     /// The message whose deletion is being asked about.
     asking_delete: Option<String>,
     /// Whether the question's Delete button counts yet, and which asking
@@ -97,6 +99,21 @@ pub struct Popup {
     pub message_id: String,
     pub at: (f32, f32),
     pub picker: bool,
+}
+
+/// The menu open on a picture, and where the pointer was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureMenu {
+    pub message_id: String,
+    /// The attachment as Beeper sent it.
+    pub source: String,
+    /// The picture's file, as the thread draws it.
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub pixels: Option<(u32, u32)>,
+    /// What a click on a picture the viewer cannot draw does.
+    pub open: crate::model::thread::OpenAction,
+    pub at: (f32, f32),
 }
 
 /// The stretch of a list that changed between two drawings: the old range
@@ -207,6 +224,7 @@ impl ThreadView {
             drafts: HashMap::new(),
             by_setting,
             popup: None,
+            picture_menu: None,
             asking_delete: None,
             delete_armed: false,
             removal_rest: false,
@@ -237,6 +255,7 @@ impl ThreadView {
         if self.store.read(cx).message(message_id, cx).is_none() {
             return;
         }
+        self.picture_menu = None;
         self.popup = Some(Popup {
             message_id: message_id.to_owned(),
             at,
@@ -245,8 +264,86 @@ impl ThreadView {
         cx.notify();
     }
 
+    pub fn picture_menu(&self) -> Option<&PictureMenu> {
+        self.picture_menu.as_ref()
+    }
+
+    /// A right click on a picture: its own menu, in place of the message's.
+    pub fn open_picture_menu(&mut self, menu: PictureMenu, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.picture_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// One entry of the picture menu.
+    pub fn choose_picture(
+        &mut self,
+        action: PictureAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.picture_menu.take() else {
+            return;
+        };
+        cx.notify();
+        match action {
+            PictureAction::Open => {
+                if shown_in_viewer(&menu.path) {
+                    let display = window.display(cx);
+                    crate::ui::viewer::open(menu.path, menu.name, menu.pixels, display, cx);
+                } else {
+                    self.avatars
+                        .update(cx, |avatars, cx| avatars.open(&menu.source, menu.open, cx));
+                }
+            }
+            PictureAction::Save => self.save_attachment(&menu.source, cx),
+            PictureAction::CopyAddress => cx.write_to_clipboard(ClipboardItem::new_string(
+                picture_menu::address(&menu.source, &menu.path),
+            )),
+            PictureAction::Copy => {
+                let Some(kind) = picture_menu::kind_of(&menu.path) else {
+                    self.session.update(cx, |session, cx| {
+                        session.say(picture_menu::NOT_AN_IMAGE, true, cx)
+                    });
+                    return;
+                };
+                let format = match kind {
+                    picture_menu::Kind::Png => gpui::ImageFormat::Png,
+                    picture_menu::Kind::Jpeg => gpui::ImageFormat::Jpeg,
+                    picture_menu::Kind::Webp => gpui::ImageFormat::Webp,
+                    picture_menu::Kind::Gif => gpui::ImageFormat::Gif,
+                    picture_menu::Kind::Bmp => gpui::ImageFormat::Bmp,
+                };
+                // The file is the one the thread already draws.
+                let read = cx.background_spawn(async move { std::fs::read(&menu.path) });
+                let session = self.session.clone();
+                cx.spawn(async move |_, cx| {
+                    let bytes = read.await;
+                    cx.update(|cx| match bytes {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            let image = gpui::Image::from_bytes(format, bytes);
+                            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                            session.update(cx, |session, cx| {
+                                session.say(picture_menu::COPIED, false, cx)
+                            });
+                        }
+                        _ => session.update(cx, |session, cx| {
+                            session.say(picture_menu::COPY_FAILED, true, cx)
+                        }),
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Whether a menu is open over the thread.
+    fn menu_open(&self) -> bool {
+        self.popup.is_some() || self.picture_menu.is_some()
+    }
+
     fn close_popup(&mut self, cx: &mut Context<Self>) {
-        if self.popup.take().is_some() {
+        if self.popup.take().is_some() | self.picture_menu.take().is_some() {
             cx.notify();
         }
     }
@@ -385,7 +482,7 @@ impl ThreadView {
         if self.session.read(cx).covered() {
             return false;
         }
-        if self.popup.is_some() {
+        if self.menu_open() {
             self.close_popup(cx);
             return true;
         }
@@ -512,7 +609,7 @@ impl ThreadView {
         // a question.
         if !self.composer_focused(window, cx)
             || self.session.read(cx).covered()
-            || self.popup.is_some()
+            || self.menu_open()
             || self.asking_delete.is_some()
         {
             return false;
@@ -776,7 +873,7 @@ impl ThreadView {
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An Enter or a click meant for the settings dialog, a menu or
         // the delete question does not send what is in the box behind it.
-        if self.session.read(cx).covered() || self.popup.is_some() || self.asking_delete.is_some() {
+        if self.session.read(cx).covered() || self.menu_open() || self.asking_delete.is_some() {
             return;
         }
         let text = self.composer_text(cx);
@@ -847,6 +944,7 @@ impl ThreadView {
         self.was_editing = editing;
         if chat != self.listed_chat {
             self.popup = None;
+            self.picture_menu = None;
             self.asking_delete = None;
             self.drop_search_box();
         }
@@ -858,6 +956,13 @@ impl ThreadView {
             .is_some_and(|popup| gone(&popup.message_id))
         {
             self.popup = None;
+        }
+        if self
+            .picture_menu
+            .as_ref()
+            .is_some_and(|menu| gone(&menu.message_id))
+        {
+            self.picture_menu = None;
         }
         if self.asking_delete.as_deref().is_some_and(gone) {
             self.asking_delete = None;
@@ -1091,6 +1196,7 @@ impl ThreadView {
                             );
                         })
                     });
+                    let shown = path.clone();
                     let (w, h) = picture_box(attachment.pixels, t.scaled(PICTURE_MAX));
                     let picture = div()
                         .id(id)
@@ -1121,6 +1227,26 @@ impl ThreadView {
                                         .into_any_element()
                                 })
                         });
+                    let menu = PictureMenu {
+                        message_id: row.id.clone(),
+                        source: attachment.source.clone(),
+                        path: shown.clone(),
+                        name: attachment.name.clone(),
+                        pixels: attachment.pixels,
+                        open: attachment.open,
+                        at: (0.0, 0.0),
+                    };
+                    let picture = picture
+                        .debug_selector(|| format!("picture-{}-{n}", row.id))
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                let at = (f32::from(event.position.x), f32::from(event.position.y));
+                                this.open_picture_menu(PictureMenu { at, ..menu.clone() }, cx);
+                                // The message's own menu stays shut.
+                                cx.stop_propagation();
+                            }),
+                        );
                     return match view {
                         Some(view) => picture.on_click(view),
                         None => picture.on_click(open),
@@ -1811,6 +1937,42 @@ impl Render for ThreadView {
                 .with_priority(1),
             )
         });
+        let picture_popup = self.picture_menu.clone().map(|menu| {
+            let panel = div()
+                .p(px(5.))
+                .rounded(px(8.))
+                .bg(color(t.bg_elev))
+                .border_1()
+                .border_color(color(t.border))
+                .text_color(color(t.text))
+                .text_size(px(t.scaled(13.)))
+                .min_w(px(t.scaled(190.)))
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_popup(cx)))
+                .children(picture_menu::items().into_iter().enumerate().map(
+                    |(n, (label, action))| {
+                        div()
+                            .id(("picture-menu", n))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .debug_selector(move || format!("picture-menu-{n}"))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_picture(action, window, cx)
+                            }))
+                    },
+                ));
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(px(menu.at.0), px(menu.at.1)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel),
+            )
+            .with_priority(1)
+        });
         let asking = self.asking_delete.is_some().then(|| {
             div()
                 .absolute()
@@ -2085,6 +2247,7 @@ impl Render for ThreadView {
             .children(chips)
             .children(composer)
             .children(popup)
+            .children(picture_popup)
             .children(asking)
     }
 }
@@ -3505,5 +3668,131 @@ mod tests {
         assert_eq!(asked.borrow()[2], "a.pdf");
         vcx.run_until_parked();
         assert_eq!(*opened.borrow(), 0);
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_picture_opens_its_own_menu(cx: &mut TestAppContext) {
+        use crate::model::picture_menu::{COPIED, PictureAction};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (f, session, thread, window) = view_with_own(cx);
+        let file = f
+            .root
+            .path()
+            .join("BeeperTexts")
+            .join("media")
+            .join("cat.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 10, 10, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&file, &png).unwrap();
+        let address = file.to_string_lossy().into_owned();
+        session.update(cx, |s, cx| {
+            s.state_mut(cx).upsert_messages(
+                "c2",
+                &[
+                    json!({"id": "pic", "chatID": "c2", "senderID": "ana", "text": "a cat",
+                    "sortKey": "95", "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "attachments": [{"id": "p1", "type": "img", "srcURL": address,
+                        "fileName": "cat.png", "mimeType": "image/png"}]}),
+                ],
+                chrono::Utc::now().timestamp_millis(),
+            );
+        });
+        until(cx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:pic")
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        session.update(cx, |s, _| {
+            let asked = asked.clone();
+            s.set_save_chooser(move |_, name, _| {
+                asked.borrow_mut().push(name.to_owned());
+                gpui::Task::ready(None)
+            });
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // The picture is drawn once its file has been found.
+        let mut place = None;
+        for _ in 0..200 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            place = vcx.debug_bounds("picture-pic-0");
+            if place.is_some() {
+                break;
+            }
+            vcx.executor()
+                .timer(std::time::Duration::from_millis(20))
+                .detach();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let place = place.expect("the picture is drawn");
+        vcx.simulate_mouse_down(
+            place.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        vcx.run_until_parked();
+        let (menu, popup) = window
+            .update(&mut vcx, |view, _, _| {
+                (view.picture_menu().cloned(), view.popup().cloned())
+            })
+            .unwrap();
+        let menu = menu.expect("the picture menu is open");
+        assert_eq!(popup, None, "the message menu stays shut");
+        assert_eq!(menu.name, "cat.png");
+
+        // Copy image address: the address Beeper gave. The menu closes.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.choose_picture(PictureAction::CopyAddress, window, cx);
+                assert_eq!(view.picture_menu(), None);
+            })
+            .unwrap();
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some(address.clone())
+        );
+
+        // Copy image: the file's bytes, as a picture.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.open_picture_menu(menu.clone(), cx);
+                view.choose_picture(PictureAction::Copy, window, cx);
+            })
+            .unwrap();
+        until(&mut vcx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == COPIED && !t.error)
+        });
+        let copied = vcx.read_from_clipboard().expect("something was copied");
+        match copied.entries() {
+            [gpui::ClipboardEntry::Image(image)] => {
+                assert_eq!(image.format, gpui::ImageFormat::Png);
+                assert_eq!(image.bytes, png);
+            }
+            other => panic!("not a picture: {other:?}"),
+        }
+
+        // Save image...: the dialog is asked for that file.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.open_picture_menu(menu.clone(), cx);
+                view.choose_picture(PictureAction::Save, window, cx);
+            })
+            .unwrap();
+        until(&mut vcx, &session, |_| asked.borrow().len() == 1);
+        assert_eq!(asked.borrow()[0], "cat.png");
+
+        // Escape closes the menu.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.open_picture_menu(menu.clone(), cx);
+                assert!(view.escape(window, cx));
+                assert_eq!(view.picture_menu(), None);
+            })
+            .unwrap();
     }
 }
