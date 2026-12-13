@@ -5,6 +5,7 @@ pub mod composer;
 pub mod format;
 pub mod layout;
 pub mod menu;
+pub mod message_menu;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;
