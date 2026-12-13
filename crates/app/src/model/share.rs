@@ -3,6 +3,7 @@
 //! `openSharePicker` in the Electron app's `modals.js`.
 
 use bb_core::share_queue::{Outcome, OutcomeState};
+use serde_json::Value;
 
 pub const TITLE: &str = "Share with...";
 pub const MENU_LABEL: &str = "Share with...";
@@ -106,6 +107,23 @@ pub fn state_text(outcome: &Outcome) -> String {
         ),
         OutcomeState::Stopped => "Not sent".to_owned(),
         OutcomeState::Waiting => "Waiting".to_owned(),
+    }
+}
+
+/// The text for a file Beeper took without giving an upload back.
+pub const UPLOAD_EMPTY: &str = "Beeper did not take the file.";
+
+/// The answer to a re-upload, when it names an upload. A send with no
+/// upload would go out without its file.
+pub fn checked_upload(answer: Value) -> Result<Value, String> {
+    let named = answer
+        .get("uploadID")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if named {
+        Ok(answer)
+    } else {
+        Err(UPLOAD_EMPTY.to_owned())
     }
 }
 
@@ -242,5 +260,20 @@ mod tests {
                 ("d", OutcomeState::Sent, 2),
             ]
         );
+    }
+
+    #[test]
+    fn an_upload_answer_without_an_upload_is_an_error() {
+        use serde_json::json;
+        let good = json!({"uploadID": "u1", "mimeType": "image/png"});
+        assert_eq!(checked_upload(good.clone()), Ok(good));
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({"uploadID": ""}),
+            json!({"uploadID": 7}),
+        ] {
+            assert_eq!(checked_upload(bad), Err(UPLOAD_EMPTY.to_owned()));
+        }
     }
 }

@@ -6,8 +6,8 @@ use bb_core::model::{Chat, Message};
 use bb_core::share_queue::OutcomeState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 
@@ -22,6 +22,8 @@ pub struct ShareDialog {
     store: Entity<ShareStore>,
     text: Entity<TextareaState>,
     search: Entity<InputState>,
+    /// The dialog as a whole, to tell when the keyboard leaves it.
+    focus: FocusHandle,
 }
 
 impl ShareDialog {
@@ -60,6 +62,23 @@ impl ShareDialog {
             }
         })
         .detach();
+        // Tab walks the whole window, so it can step to the message box
+        // behind the dialog. The keyboard is sent back to the dialog's
+        // other box, which makes Tab go round inside it.
+        let focus = cx.focus_handle();
+        cx.on_focus_out(&focus, window, |this, event, window, cx| {
+            let open = this.session.read(cx).share().is_some();
+            if !open || this.store.read(cx).running() {
+                return;
+            }
+            let left_text = event.blurred == this.text.read(cx).focus_handle(cx).downgrade();
+            if left_text {
+                this.search.update(cx, |input, cx| input.focus(window, cx));
+            } else {
+                this.text.update(cx, |input, cx| input.focus(window, cx));
+            }
+        })
+        .detach();
         // Typing goes to the search, as in the Electron dialog.
         search.update(cx, |input, cx| input.focus(window, cx));
         ShareDialog {
@@ -67,7 +86,14 @@ impl ShareDialog {
             store,
             text,
             search,
+            focus,
         }
+    }
+
+    /// Whether one of the dialog's two boxes has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.text.read(cx).focus_handle(cx).is_focused(window)
+            || self.search.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub fn store(&self) -> &Entity<ShareStore> {
@@ -255,6 +281,7 @@ impl Render for ShareDialog {
             }));
 
         div()
+            .track_focus(&self.focus)
             .w(px(t.scaled(520.).min(720.)))
             .max_w(gpui::relative(0.96))
             .max_h(gpui::relative(0.9))

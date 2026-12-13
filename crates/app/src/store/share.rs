@@ -65,6 +65,7 @@ impl ShareIo for Io {
             .assets_reupload(attachment)
             .await
             .map_err(|error| error.to_string())
+            .and_then(crate::model::share::checked_upload)
     }
 
     async fn send(

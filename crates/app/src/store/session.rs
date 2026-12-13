@@ -337,7 +337,7 @@ impl Session {
     }
 
     /// Whether something is open on top of the window that takes the
-    /// keys: the settings dialog or a menu.
+    /// keys: the settings dialog, a menu or the share dialog.
     pub fn covered(&self) -> bool {
         self.settings_open || self.menu_open || self.share.is_some()
     }
@@ -364,7 +364,8 @@ impl Session {
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        if !self.settings_open {
+        // Not over the share dialog: Escape would then act on the wrong one.
+        if !self.settings_open && self.share.is_none() {
             self.settings_open = true;
             cx.notify();
         }
@@ -898,6 +899,8 @@ impl Session {
         let settings = self.settings.clone();
         self.apply_settings(settings);
         self.active_chat = None;
+        // A message of the account that is left is not shared any more.
+        self.share = None;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
         self.connect_error = None;
@@ -2032,5 +2035,23 @@ mod tests {
             session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
             Some("c2".into())
         );
+    }
+
+    #[gpui::test]
+    fn settings_stay_shut_over_a_share_and_signing_out_drops_the_share(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let message: bb_core::model::Message =
+            serde_json::from_value(json!({"id": "m1", "chatID": "c2", "text": "hello"})).unwrap();
+        session.update(cx, |s, cx| {
+            s.open_share(message, None, cx);
+            s.open_settings(cx);
+            assert!(!s.settings_open());
+            assert!(s.share().is_some());
+            s.sign_out(cx);
+            assert!(s.share().is_none());
+        });
     }
 }

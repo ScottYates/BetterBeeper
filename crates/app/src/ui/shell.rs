@@ -575,4 +575,54 @@ mod tests {
         assert!(session.read_with(cx, |s, _| s.share().is_none()));
         assert!(thread.read_with(cx, |t, _| t.chat_id().is_some()));
     }
+
+    #[gpui::test]
+    fn tab_stays_inside_the_share_dialog(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        cx.run_until_parked();
+        let message: bb_core::model::Message = serde_json::from_value(
+            serde_json::json!({"id": "m1", "chatID": "c2", "text": "hello"}),
+        )
+        .unwrap();
+        session.update(cx, |s, cx| s.open_share(message, None, cx));
+        cx.run_until_parked();
+        let dialog = shell
+            .read_with(cx, |shell, _| shell.share_dialog().cloned())
+            .expect("the dialog opened");
+        let view = shell.read_with(cx, |shell, _| shell.thread_view().clone());
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // Focus events are only told to an active window.
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let inside = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                (
+                    dialog.read(cx).has_focus(window, cx),
+                    view.read(cx).composer_focused(window, cx),
+                )
+            })
+        };
+        assert_eq!(inside(&mut vcx), (true, false));
+        // Forward through more stops than the dialog has, then back.
+        for key in ["tab", "tab", "tab", "shift-tab", "shift-tab", "shift-tab"] {
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            assert_eq!(inside(&mut vcx), (true, false), "after {key}");
+        }
+    }
 }

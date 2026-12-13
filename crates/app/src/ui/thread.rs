@@ -332,6 +332,10 @@ impl ThreadView {
     /// Escape: closes what is open on top, one thing per press. False
     /// when there was nothing, so the key can close the chat.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The key belongs to the dialog or menu that covers the chat.
+        if self.session.read(cx).covered() {
+            return false;
+        }
         if self.popup.is_some() {
             self.close_popup(cx);
             return true;
@@ -442,6 +446,12 @@ impl ThreadView {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether the message box has the keyboard.
+    pub fn composer_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        use gpui::Focusable as _;
+        self.composer.read(cx).focus_handle(cx).is_focused(window)
     }
 
     /// What is in the message box.
@@ -2376,5 +2386,23 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert_eq!(names, ["pasted-image.png", "photo.jpg"]);
+    }
+
+    #[gpui::test]
+    fn escape_leaves_a_reply_alone_while_a_dialog_covers_the_chat(cx: &mut TestAppContext) {
+        let (_f, session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::Reply, window, cx);
+                view.open_menu("mine", (1.0, 2.0), cx);
+                view.choose(Action::Share, window, cx);
+            })
+            .unwrap();
+        assert!(session.read_with(cx, |s, _| s.covered()));
+        window
+            .update(cx, |view, window, cx| assert!(!view.escape(window, cx)))
+            .unwrap();
+        assert!(thread.read_with(cx, |t, _| t.reply_to().is_some()));
     }
 }

@@ -268,6 +268,32 @@ From the message box review (slice 3a):
 - No test presses real keys in the box; `enter` and `send` are called
   directly. IME confirmation with Enter is unverified on a real system.
 
+From the rc.9 review (share):
+- A run that is lost (a panic, the service shut down) closes the dialog as
+  if it had succeeded, with an empty toast.
+- `ShareStore::toggle` accepts the key of any chat, also a read-only,
+  archived or source chat. The dialog offers none of these.
+- Closing the dialog during a run would not stop the run. No path does this
+  today: Cancel and Escape are Stop while a run is busy.
+- A ticked chat can lose its row to a newer chat with the same title and
+  network. The Electron app does the same.
+- During a retry, rows that are not part of the retry read "Waiting".
+- After the dialog closes the keyboard is on the window, not in the message
+  box.
+- Parity details: the row's second line is the bare network (Electron:
+  "Chat on <network>"), rows have no avatars, the cursor starts at the start
+  of the text, the text is entity-decoded, only the loaded chats (about 200)
+  can be picked.
+- The list is built more than once per draw (1.75 ms in a debug build with
+  200 chats).
+- The stop test presses Stop in the same step as Send. Missing tests:
+  sharing a message with files on the app side, Escape as Stop during a run,
+  input ignored while busy, a ticked chat that disappears, a second retry.
+- The settings dialog probably lets Tab reach the message box behind it, as
+  the share dialog did. Not checked.
+- Unverified: the nested scroll areas, the layout at large text, and whether
+  the real Beeper accepts the upload answer as the attachment.
+
 From stage 2:
 - Summary refresh crossing, "Ready" during loading, numeric message ids, day
   label width, two weak tests, token hint by platform, the screenshot
