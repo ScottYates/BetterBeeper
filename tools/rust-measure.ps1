@@ -31,10 +31,13 @@ function Measure-App([string]$name, [string]$file, [string]$arguments) {
     $first = [Diagnostics.Process]::Start($info)
     $window = $null
     while ($clock.ElapsedMilliseconds -lt 60000) {
-        $shown = AppProcesses $file | Where-Object { $_.MainWindowHandle -ne 0 }
-        if ($shown) { $window = $clock.ElapsedMilliseconds; break }
-        if ($first.HasExited -and -not (AppProcesses $file)) { break }
-        Start-Sleep -Milliseconds 20
+        # Only the process that was started is asked: it owns the window in
+        # both apps, and listing every process takes longer than the start
+        # that is being measured.
+        $first.Refresh()
+        if ($first.HasExited) { break }
+        if ($first.MainWindowHandle -ne 0) { $window = $clock.ElapsedMilliseconds; break }
+        Start-Sleep -Milliseconds 5
     }
     if ($null -eq $window) {
         AppProcesses $file | Stop-Process -Force -ErrorAction SilentlyContinue
