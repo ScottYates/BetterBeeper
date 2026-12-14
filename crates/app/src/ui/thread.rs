@@ -1805,7 +1805,8 @@ impl Render for ThreadView {
                         (
                             "refresh",
                             crate::model::chat_actions::refresh_button(
-                                session.chat_syncing(&chat.id),
+                                session.chat_syncing(&chat.id)
+                                    || self.store.read(cx).refreshing(&chat.id),
                             ),
                         ),
                         ("mute", mute_button(chat.is_muted)),

@@ -828,3 +828,20 @@ Typing marks the chat read (rc.33), from its review:
   opening alike, as in the Electron app.
 - The session now asks the window whether it is in front when the views
   are built, instead of taking it to be.
+
+Re-sync button and message network badge (rc.34), from the review:
+- "Already syncing this chat" is said in front of what the contact
+  check found, in one toast. The Electron app shows two toasts.
+- The toast lasts the app's usual 2.6 seconds; the Electron app's lasts
+  4.2.
+- The button is lit while the chat syncs; the Electron app spins it.
+- A message's sender picture, and so its network badge, is drawn on the
+  first message of a run. The Electron app draws both on every message.
+- A badge of one letter has no padding at its sides.
+- Opening a chat also checks its people and renames without a word, as
+  in the Electron app. A sync that writes the same messages afterwards
+  brings back the names Beeper has on them.
+- Not known: whether Beeper's messages carry an account other than
+  their chat's, which decides whether the badge ever shows.
+- Not tested: the lit button in the view, the badge in the view, the
+  user's own name being left out of the store's rename.

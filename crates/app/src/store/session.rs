@@ -589,6 +589,12 @@ impl Session {
 
     /// What the background sync is doing, for the panel in the sidebar,
     /// with each row's chat named.
+    /// Counts sign-ins and sign-outs, so an answer for an earlier
+    /// account can be told from one for this.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// Whether this chat's history is being synced now.
     pub fn chat_syncing(&self, chat_id: &str) -> bool {
         self.jobs.syncing(chat_id)
@@ -681,6 +687,8 @@ impl Session {
         }
         let now = (self.jobs_clock)();
         let before = self.jobs.view(now);
+        let chat_id = job.chat_id.clone();
+        let was_syncing = self.jobs.syncing(&chat_id);
         // The totals have moved when a job that fetched something ends.
         if matches!(job.state, JobState::Done | JobState::Failed) && job.fetched > 0 {
             self.jobs_fetched = true;
@@ -695,7 +703,8 @@ impl Session {
         self.schedule_jobs(cx);
         // Progress comes several times a second. Everything that shows
         // the session is drawn again only when the panel changed.
-        if self.jobs.view(now) != before {
+        // The chat heading's button also shows whether its chat is syncing.
+        if self.jobs.view(now) != before || self.jobs.syncing(&chat_id) != was_syncing {
             cx.notify();
         }
     }

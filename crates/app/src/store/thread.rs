@@ -49,6 +49,8 @@ pub struct ThreadStore {
     items: Vec<ThreadItem>,
     /// The state the items were worked out from.
     drawn_from: Option<(u64, u64, u64)>,
+    /// The chats a refresh was asked for and not yet answered.
+    refreshing: HashSet<String>,
     /// Counts openings, so an answer for an earlier chat is dropped.
     opening: u64,
     /// How many times the items were worked out.
@@ -145,6 +147,7 @@ impl ThreadStore {
             loading_older: false,
             items: Vec::new(),
             drawn_from: None,
+            refreshing: HashSet::new(),
             opening: 0,
             rebuilds: 0,
             settled: false,
@@ -1221,6 +1224,7 @@ impl ThreadStore {
             this.update(cx, |this, cx| {
                 this.session
                     .update(cx, |session, cx| session.after_open(cx));
+                this.check_people(chat_id.clone(), cx);
             })
             .ok();
         })
@@ -1440,26 +1444,68 @@ impl ThreadStore {
         let Some(chat_id) = self.chat_id.clone() else {
             return;
         };
+        // The button is lit from the click, before the first word of the
+        // sync.
+        self.refreshing.insert(chat_id.clone());
+        cx.notify();
+        let epoch = self.session.read(cx).epoch();
         let backend = self.session.read(cx).backend().clone();
         let work = backend.run({
             let chat_id = chat_id.clone();
             move |service| async move {
                 let queued = service.history_refresh(&chat_id);
-                let fresh = service.chats_get(&chat_id, None).await.ok();
+                let fresh = service.chats_get(&chat_id, None).await;
                 (queued, fresh)
             }
         });
         cx.spawn(async move |this, cx| {
-            let Some((queued, fresh)) = work.await else {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                this.refreshing.remove(&chat_id);
+                cx.notify();
+                // Signed out meanwhile: the answer is another account's.
+                if this.session.read(cx).epoch() != epoch {
+                    return;
+                }
+                let Some((queued, fresh)) = answer else {
+                    return;
+                };
+                // Running or waiting already: the button did its work.
+                let already = (!queued).then_some(ALREADY_SYNCING);
+                match fresh {
+                    Ok(fresh) => {
+                        this.apply_contact_info(&chat_id, &fresh, Some(already), epoch, cx)
+                    }
+                    Err(error) => this.toast(format!("contact info: {error}"), true, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether a refresh of this chat was asked for and Beeper has not
+    /// answered about its people yet.
+    pub fn refreshing(&self, chat_id: &str) -> bool {
+        self.refreshing.contains(chat_id)
+    }
+
+    /// What opening a chat does about its people: Beeper is asked, and
+    /// the names on the messages are brought up to date, without a word.
+    fn check_people(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        let epoch = self.session.read(cx).epoch();
+        let backend = self.session.read(cx).backend().clone();
+        let work = backend.run({
+            let chat_id = chat_id.clone();
+            move |service| async move { service.chats_get(&chat_id, None).await.ok() }
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(Some(fresh)) = work.await else {
                 return;
             };
             this.update(cx, |this, cx| {
-                if !queued {
-                    // Running or waiting already: the button did its work.
-                    this.toast(ALREADY_SYNCING, false, cx);
-                }
-                if let Some(fresh) = fresh {
-                    this.apply_contact_info(&chat_id, &fresh, cx);
+                if this.session.read(cx).epoch() == epoch {
+                    this.apply_contact_info(&chat_id, &fresh, None, epoch, cx);
                 }
             })
             .ok();
@@ -1469,8 +1515,16 @@ impl ThreadStore {
 
     /// Takes in what Beeper now says about a chat and its people: the
     /// chat's record, the names on the messages held, and the names in the
-    /// stored history.
-    fn apply_contact_info(&mut self, chat_id: &str, fresh: &Value, cx: &mut Context<Self>) {
+    /// stored history. With `announce`, what came of it is said, after the
+    /// words given with it.
+    fn apply_contact_info(
+        &mut self,
+        chat_id: &str,
+        fresh: &Value,
+        announce: Option<Option<&'static str>>,
+        epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
         use bb_core::contact_refresh::{
             apply_names, contact_refresh_message, contact_report, merge_chat_info, name_map,
         };
@@ -1481,6 +1535,8 @@ impl ThreadStore {
         let names = name_map(&people, false);
         let now = Utc::now().timestamp_millis();
         let report = self.session.update(cx, |session, cx| {
+            // A chat that is gone is not put back by an answer about it.
+            session.state().chat(chat_id)?;
             let merged = merge_chat_info(session.state().chat(chat_id), Some(fresh));
             let held = session.state().messages(chat_id).to_vec();
             let report = contact_report(&people, &held, &names);
@@ -1490,16 +1546,30 @@ impl ThreadStore {
                 .filter_map(|message| serde_json::to_value(message).ok())
                 .collect();
             let state = session.state_mut(cx);
-            if let Some(chat) = merged.and_then(|chat| serde_json::to_value(chat).ok()) {
-                state.upsert_chat(&chat);
+            // Put, not merged: what Beeper no longer says is gone.
+            if let Some(chat) = merged {
+                state.put_chat(chat);
             }
             if !renamed.is_empty() {
                 state.upsert_messages(chat_id, &renamed, now);
             }
-            report
+            Some(report)
         });
+        let Some(report) = report else {
+            return;
+        };
+        let said = move |written: usize| {
+            let found = contact_refresh_message(&report, written);
+            match announce {
+                Some(Some(first)) => Some(format!("{first}. {found}")),
+                Some(None) => Some(found),
+                None => None,
+            }
+        };
         if names.is_empty() {
-            self.toast(contact_refresh_message(&report, 0), false, cx);
+            if let Some(text) = said(0) {
+                self.toast(text, false, cx);
+            }
             return;
         }
         // The store holds every message of the chat, not only those held
@@ -1509,16 +1579,25 @@ impl ThreadStore {
         let backend = self.session.read(cx).backend().clone();
         let work = backend.run({
             let chat_id = chat_id.to_owned();
-            move |service| async move {
-                service
-                    .history_rename_senders(&chat_id, &store_names)
-                    .unwrap_or(0)
-            }
+            move |service| async move { service.history_rename_senders(&chat_id, &store_names) }
         });
         cx.spawn(async move |this, cx| {
-            let written = work.await.unwrap_or(0) as usize;
+            let written = work.await;
             this.update(cx, |this, cx| {
-                this.toast(contact_refresh_message(&report, written), false, cx);
+                if this.session.read(cx).epoch() != epoch {
+                    return;
+                }
+                match written {
+                    Some(Ok(written)) => {
+                        if let Some(text) = said(written as usize) {
+                            this.toast(text, false, cx);
+                        }
+                    }
+                    Some(Err(error)) if announce.is_some() => {
+                        this.toast(format!("contact names: {error}"), true, cx)
+                    }
+                    _ => {}
+                }
             })
             .ok();
         })
@@ -1589,6 +1668,8 @@ impl ThreadStore {
         let record = {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hash::hash(&format!("{chat:?}"), &mut hasher);
+            // A message's network badge is worked out from the accounts.
+            std::hash::Hash::hash(&format!("{:?}", state.accounts()), &mut hasher);
             std::hash::Hasher::finish(&hasher)
         };
         let version = (
@@ -1947,8 +2028,9 @@ pub(crate) mod tests {
         until(cx, &thread, |t| {
             t.status() == ThreadStatus::Ready && !t.items().is_empty()
         });
-        // Nothing open that could be refreshed is not a case here; with a
-        // chat open, Sam has since taken a new name.
+        // The check of the people that opening makes is over.
+        settle(cx, Duration::from_millis(300));
+        // Sam has since taken a new name.
         f.fake.seed_chat(json!({
             "id": "c1", "title": "Samantha",
             "participants": {"items": [
@@ -1988,6 +2070,93 @@ pub(crate) mod tests {
                 .filter(|m| !m.is_sender)
                 .all(|m| m.sender_name.as_deref() == Some("Samantha"))
         );
+    }
+
+    #[gpui::test]
+    fn a_refresh_takes_beepers_word_for_muted_and_leaves_no_chat_behind_after_a_sign_out(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        settle(cx, Duration::from_millis(300));
+        // Held as muted here; Beeper says it is not.
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&json!({"id": "c1", "isMuted": true}));
+        });
+        f.fake
+            .seed_chat(json!({"id": "c1", "title": "Sam", "isMuted": false}));
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        // Lit from the click on.
+        assert!(thread.read_with(cx, |t, _| t.refreshing("c1")));
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|chat| !chat.is_muted)
+        });
+        until(cx, &thread, |t| !t.refreshing("c1"));
+        // What the first refresh said has gone by.
+        cx.executor().advance_clock(Duration::from_secs(6));
+        until(cx, &session, |s| s.toast().is_none());
+        // Signed out while Beeper is asked: nothing of the answer is kept
+        // and nothing is said.
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        session.update(cx, |s, cx| s.sign_out(cx));
+        settle(cx, Duration::from_millis(500));
+        session.read_with(cx, |s, _| {
+            assert!(s.state().chat("c1").is_none());
+            assert!(s.toast().is_none(), "{:?}", s.toast().map(|t| &t.text));
+        });
+    }
+
+    #[gpui::test]
+    fn a_refresh_that_cannot_ask_beeper_says_so(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        settle(cx, Duration::from_millis(300));
+        // More than one: the walk of the history asks under the same path.
+        for _ in 0..4 {
+            f.fake
+                .fail_next_on("GET", "/v1/chats/c1", 500, json!({"message": "no"}));
+        }
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        until(cx, &session, |s| {
+            s.toast()
+                .is_some_and(|toast| toast.error && toast.text.starts_with("contact info"))
+        });
+    }
+
+    #[gpui::test]
+    fn the_check_of_the_people_on_opening_renames_without_a_word(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        // Opening asks about the chat's people.
+        until_true(cx, "the chat asked about", || {
+            !f.fake.requests_to("/v1/chats/c1").is_empty()
+        });
+        settle(cx, Duration::from_millis(300));
+        f.fake.seed_chat(json!({
+            "id": "c1", "title": "Samantha",
+            "participants": {"items": [{"id": "@sam:beeper.com", "fullName": "Samantha"}]},
+        }));
+        thread.update(cx, |t, cx| t.check_people("c1".to_owned(), cx));
+        until(cx, &session, |s| {
+            let held = s.state().messages("c1");
+            !held.is_empty()
+                && held
+                    .iter()
+                    .filter(|m| !m.is_sender)
+                    .all(|m| m.sender_name.as_deref() == Some("Samantha"))
+        });
+        settle(cx, Duration::from_millis(300));
+        assert!(session.read_with(cx, |s, _| s.toast().is_none()));
     }
 
     #[gpui::test]
