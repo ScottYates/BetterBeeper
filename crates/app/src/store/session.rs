@@ -172,6 +172,8 @@ pub struct Session {
     member_openings: u64,
     new_chat_open: bool,
     tools: Option<ToolsList>,
+    /// Marking all chats read is on its way.
+    marking_all: bool,
     /// Counts the openings of the tools list. An answer for an earlier
     /// one is not shown.
     tools_asked: u64,
@@ -267,6 +269,7 @@ impl Session {
             member_openings: 0,
             new_chat_open: false,
             tools: None,
+            marking_all: false,
             tools_asked: 0,
             creating_chat: false,
             jobs: crate::model::jobs::Panel::new(),
@@ -424,6 +427,73 @@ impl Session {
             || self.members().is_some()
             || self.new_chat_open
             || self.tools.is_some()
+    }
+
+    /// Whether any chat has something unread: the mark-all-read button
+    /// is only there when it would do something.
+    pub fn anything_unread(&self) -> bool {
+        // Across every chat, not only the ones the list shows now: the
+        // action is not held to the view either.
+        !bb_core::mark_all_read::mark_all_targets(self.state.chat_list()).is_empty()
+    }
+
+    /// Marks every chat with something unread as read, a few at a time,
+    /// and says once how it went.
+    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        use crate::model::sidebar::{MARK_ALL_BATCH, mark_all_text};
+        if self.marking_all || self.phase != Phase::Main {
+            return;
+        }
+        let chats = self.state.chat_list().to_vec();
+        let targets = bb_core::mark_all_read::mark_all_targets(&chats);
+        if targets.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = targets.iter().map(|chat| chat.id.clone()).collect();
+        // At once, so the list settles on the click and not on the last
+        // of however many round trips this takes.
+        let read: Vec<Value> = targets
+            .iter()
+            .filter_map(|chat| serde_json::to_value(chat).ok())
+            .map(|mut chat| {
+                chat["unreadCount"] = Value::from(0);
+                chat
+            })
+            .collect();
+        for chat in &read {
+            self.state.upsert_chat(chat);
+        }
+        self.marking_all = true;
+        cx.notify();
+        let epoch = self.epoch;
+        let work = self.backend.run(move |service| async move {
+            bb_core::mark_all_read::in_batches(ids, MARK_ALL_BATCH, |id| {
+                let service = service.clone();
+                async move { service.chats_mark_read(&id, None).await.is_ok() }
+            })
+            .await
+        });
+        cx.spawn(async move |this, cx| {
+            let results = work.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.marking_all = false;
+                if this.epoch != epoch || this.phase != Phase::Main {
+                    return;
+                }
+                let marked = results.iter().filter(|ok| **ok).count();
+                let failed = results.len() - marked;
+                // One line for all of it: a toast a chat is not a report.
+                let (text, error) = mark_all_text(marked, failed);
+                this.say(text, error, cx);
+                // A chat whose write failed still says it is read. The
+                // list is read again from Beeper to put that right.
+                if failed > 0 {
+                    this.load_chats(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The list of MCP tools, while it is open.
@@ -3147,6 +3217,62 @@ mod tests {
             s.open_tools(cx);
             s.sign_out(cx);
             assert_eq!(s.tools(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn mark_all_read_clears_the_counts_at_once_and_says_how_it_went(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        for n in 3..=8 {
+            f.fake
+                .seed_chat(json!({"id": format!("c{n}"), "title": format!("Chat {n}"),
+                "type": "single", "unreadCount": if n == 8 { 0 } else { 2 }}));
+        }
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 8);
+        let unread = |s: &Session| {
+            s.state()
+                .chat_list()
+                .iter()
+                .filter(|chat| chat.unread() > 0)
+                .count()
+        };
+        let before = session.read_with(cx, |s, _| unread(s));
+        assert!(before >= 5);
+        assert!(session.read_with(cx, |s, _| s.anything_unread()));
+        f.fake
+            .fail_next_on("POST", "/v1/chats/c4/read", 500, json!({"message": "no"}));
+        session.update(cx, |s, cx| {
+            s.mark_all_read(cx);
+            // On the click, not after the round trips.
+            assert_eq!(unread(s), 0);
+            assert!(!s.anything_unread());
+            // A second press while it runs asks nothing more.
+            s.mark_all_read(cx);
+        });
+        until(cx, &session, |s| s.toast().is_some());
+        let asked: Vec<String> = f
+            .fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with("/read"))
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(asked.len(), before, "{asked:?}");
+        assert!(
+            !asked.iter().any(|path| path.contains("/c8/")),
+            "nothing unread there"
+        );
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(
+            (toast.text, toast.error),
+            (format!("Marked {} read, 1 failed", before - 1), true)
+        );
+        // The chat whose write failed is read again from Beeper, so the
+        // list does not go on saying it is read.
+        until(cx, &session, |s| {
+            s.state().chat("c4").is_some_and(|chat| chat.unread() > 0)
         });
     }
 }

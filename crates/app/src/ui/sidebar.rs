@@ -641,9 +641,23 @@ impl Render for Sidebar {
             _ => t.warn,
         };
 
+        let (badges, anything_unread) = {
+            let session = self.session.read(cx);
+            let badges: Vec<(String, String, String)> = session
+                .state()
+                .accounts()
+                .iter()
+                .map(|account| {
+                    let (label, tip) = crate::model::sidebar::account_badge(account);
+                    (account.account_id.clone(), label, tip)
+                })
+                .collect();
+            (badges, session.anything_unread())
+        };
         let header = div()
             .flex()
             .items_center()
+            .gap(px(6.))
             .justify_between()
             .pt(px(14.))
             .pb(px(10.))
@@ -651,9 +665,47 @@ impl Render for Sidebar {
             .pr(px(12.))
             .child(
                 div()
-                    .text_size(px(t.scaled(20.)))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.view.label()),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.scaled(20.)))
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.view.label()),
+                    )
+                    // One badge an account: its network, and on hover
+                    // whose it is and whether it is connected.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .children(badges.into_iter().enumerate().map(
+                                |(n, (id, label, tip))| {
+                                    div()
+                                        .id(("account-badge", n))
+                                        .flex_none()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(8.))
+                                        .bg(color(t.bg_hover))
+                                        .text_size(px(t.scaled(10.5)))
+                                        .text_color(color(t.text_dim))
+                                        .debug_selector(move || format!("account-badge-{id}"))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                        .child(label)
+                                },
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -694,6 +746,26 @@ impl Render for Sidebar {
                                     .update(cx, |session, cx| session.open_new_chat(cx));
                             })),
                     )
+                    // Only there when it would do something.
+                    .children(anything_unread.then(|| {
+                        div()
+                            .id("mark-all-read")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(crate::model::sidebar::MARK_ALL_TIP).build(window, cx)
+                            })
+                            .debug_selector(|| "mark-all-read".to_owned())
+                            .child(crate::model::sidebar::MARK_ALL_GLYPH)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session
+                                    .update(cx, |session, cx| session.mark_all_read(cx));
+                            }))
+                    }))
                     .child(
                         div()
                             .id("refresh-chats")
@@ -1316,5 +1388,42 @@ mod tests {
         vcx.simulate_click(caret.center(), gpui::Modifiers::default());
         draw(&mut vcx);
         assert!(vcx.debug_bounds("job-c2").is_some(), "unfolded");
+    }
+
+    #[gpui::test]
+    fn the_heading_has_account_badges_and_a_mark_all_read_button_when_it_would_do_something(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| {
+            for id in ["c1", "c2"] {
+                s.state_mut(cx)
+                    .upsert_chat(&serde_json::json!({"id": id, "unreadCount": 0}));
+            }
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        until(&mut vcx, &session, |s| !s.state().accounts().is_empty());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("account-badge-signal-1").is_some());
+        // Nothing unread: no button.
+        assert!(vcx.debug_bounds("mark-all-read").is_none());
+        session.update(&mut vcx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&serde_json::json!({"id": "c2", "unreadCount": 3}));
+            cx.notify();
+        });
+        draw(&mut vcx);
+        let button = vcx.debug_bounds("mark-all-read").expect("the button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("mark-all-read").is_none());
+        assert!(!session.read_with(&vcx, |s, _| s.anything_unread()));
     }
 }

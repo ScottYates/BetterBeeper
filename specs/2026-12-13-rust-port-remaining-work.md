@@ -66,7 +66,7 @@ publish; their tags stay.
 | rc.23 | New chat |
 | rc.24 | Contacts in the share dialog |
 | rc.25 | Jobs panel |
-| rc.26 | MCP tools list |
+| rc.26 | MCP tools list, account badges, mark all read |
 
 ## Stage 3: composer
 
@@ -245,7 +245,14 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   settings dialog. A reading that fails shows as no tools, as in the
   Electron app.
 - [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.
-- [ ] 6.6 Accounts view and anything else in the sidebar footer.
+- [x] 6.6 The sidebar's heading: a badge an account (its network; on hover
+  whose it is and its status) and a mark-all-read button that is only
+  there when a chat has something unread. It marks four chats at a time
+  and says once how it went.
+- [ ] 6.7 The view menu on the sidebar's heading ("Inbox" with a caret) and
+  the filter button that shows and hides the row of filters. The row is
+  always shown now. Compare the filters themselves: the Electron app has
+  All, Unread, Inbox and Archive.
 
 ## Stage 7: Windows integration
 
