@@ -26,28 +26,17 @@ pub fn items() -> [(&'static str, PictureAction); 4] {
     ]
 }
 
-/// The kinds of picture the clipboard is given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Png,
-    Jpeg,
-    Webp,
-    Gif,
-    Bmp,
-}
-
-/// The kind of a picture file, by its ending. Nothing for a file the
-/// clipboard is not given.
-pub fn kind_of(path: &Path) -> Option<Kind> {
-    let ending = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ending.as_str() {
-        "png" => Some(Kind::Png),
-        "jpg" | "jpeg" => Some(Kind::Jpeg),
-        "webp" => Some(Kind::Webp),
-        "gif" => Some(Kind::Gif),
-        "bmp" => Some(Kind::Bmp),
-        _ => None,
-    }
+/// The picture in `bytes` as a PNG for the clipboard, or nothing when the
+/// bytes are not a picture that can be read. The kind is taken from the
+/// bytes: a file's ending is what its sender called it. An animation gives
+/// its first frame.
+pub fn clipboard_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let picture = image::load_from_memory(bytes).ok()?;
+    let mut png = Vec::new();
+    picture
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
 }
 
 /// What "Copy image address" copies: the address Beeper gave for the
@@ -82,16 +71,36 @@ mod tests {
         );
     }
 
+    fn encoded(format: image::ImageFormat) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbImage::from_pixel(3, 2, image::Rgb([10, 200, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+            .unwrap();
+        bytes
+    }
+
     #[test]
-    fn the_kind_is_read_from_the_ending() {
-        assert_eq!(kind_of(Path::new("/m/a.PNG")), Some(Kind::Png));
-        assert_eq!(kind_of(Path::new("/m/a.jpg")), Some(Kind::Jpeg));
-        assert_eq!(kind_of(Path::new("/m/a.jpeg")), Some(Kind::Jpeg));
-        assert_eq!(kind_of(Path::new("/m/a.webp")), Some(Kind::Webp));
-        assert_eq!(kind_of(Path::new("/m/a.gif")), Some(Kind::Gif));
-        assert_eq!(kind_of(Path::new("/m/a.bmp")), Some(Kind::Bmp));
-        assert_eq!(kind_of(Path::new("/m/a.heic")), None);
-        assert_eq!(kind_of(Path::new("/m/noending")), None);
+    fn the_clipboard_gets_a_png_whatever_kind_the_bytes_are() {
+        for format in [
+            image::ImageFormat::Png,
+            image::ImageFormat::Jpeg,
+            image::ImageFormat::Gif,
+            image::ImageFormat::Bmp,
+        ] {
+            let png = clipboard_png(&encoded(format)).unwrap_or_else(|| panic!("{format:?}"));
+            assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+            let back = image::load_from_memory(&png).unwrap();
+            assert_eq!((back.width(), back.height()), (3, 2), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_picture_give_nothing() {
+        assert_eq!(clipboard_png(b""), None);
+        assert_eq!(clipboard_png(b"not a picture at all"), None);
+        // A PNG cut short: the kind is known but it cannot be read.
+        let png = encoded(image::ImageFormat::Png);
+        assert_eq!(clipboard_png(&png[..png.len() / 2]), None);
     }
 
     #[test]

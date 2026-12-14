@@ -185,7 +185,7 @@ parts of `thread.js`.
   Sharing now refuses a file outside the media folders, as saving does.
   The "Play/Pause animation" entry comes with 5.1. The viewer has no
   such menu yet. Not checked on Windows: which apps accept the copied
-  picture (gpui offers it as PNG and in its own kind, not as a bitmap).
+  picture (gpui offers it as PNG, not as a bitmap).
   A video row has the save button already.
 - [ ] 5.4 Stickers, voice notes and link previews, as far as the Electron app
   shows them.
@@ -474,3 +474,19 @@ From stage 2:
 - Whether Beeper's cache files have file endings (decides whether a click on
   a picture with no ending opens it or shows its folder).
 - `check:released` asks for an Electron release after each push to `main`.
+
+From the rc.19 review (picture menu):
+- Copy image has no size limit: the file is read whole and decoded. The
+  Electron app has none either.
+- The open menu holds the attachment as it was when it opened. It closes
+  when the message goes, not when the message's attachment changes.
+- The media-folder check and the read are two steps. A program that can
+  write in the media folder could swap a link in between. A message
+  cannot do that.
+- An attachment the app has adopted into its own store is still found
+  through Beeper when it is saved or shared (`locate` does not look at
+  `localMediaHash`; `assets_resolve` does).
+- Not tested: Open image, a click outside the menu, the menu closing on a
+  chat switch or when the message goes.
+- Not checked: the menu drawn over the settings and share dialogs, and
+  where the keyboard is after the menu closes.

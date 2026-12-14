@@ -797,9 +797,18 @@ impl Service {
             .filter(|src| !src.is_empty())
             .or_else(|| attachment.extra.get("imgURL").and_then(Value::as_str))
             .unwrap_or("");
-        match crate::media::path::local_path_from(named) {
-            Some(local) if !self.inner.roots.is_allowed(&local) => Err(Error::other(OUTSIDE_MEDIA)),
-            _ => Ok(()),
+        let Some(local) = crate::media::path::local_path_from(named) else {
+            return Ok(());
+        };
+        let roots = &self.inner.roots;
+        // A path outside the folders is refused unseen. One inside them
+        // that is gone is left to Beeper, which is asked by the id; one
+        // that is there has to pass the full check, links included.
+        let gone = || std::fs::symlink_metadata(&local).is_err();
+        if roots.is_allowed(&local) || (roots.is_under(&local) && gone()) {
+            Ok(())
+        } else {
+            Err(Error::other(OUTSIDE_MEDIA))
         }
     }
 

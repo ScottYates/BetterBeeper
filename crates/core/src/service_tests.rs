@@ -760,3 +760,53 @@ async fn sharing_does_not_upload_a_file_from_outside_the_media_folders() {
     assert!(f.fake.requests_to("/v1/assets/upload").is_empty());
     f.service.shutdown();
 }
+
+#[tokio::test]
+async fn a_stale_address_inside_the_media_folders_falls_back_to_beeper() {
+    let f = signed_in().await;
+    let media = f.root.path().join("BeeperTexts").join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let real = media.join("real.jpg");
+    std::fs::write(&real, "picture").unwrap();
+    // The address names a file Beeper has since removed. Beeper is asked
+    // for the attachment by its id, and answers with a file that is there.
+    let attachment: Attachment = serde_json::from_value(json!({
+        "id": real.to_string_lossy(),
+        "fileName": "real.jpg",
+        "srcURL": media.join("gone.jpg").to_string_lossy(),
+    }))
+    .unwrap();
+    f.service.assets_reupload(&attachment).await.unwrap();
+    assert_eq!(f.fake.requests_to("/v1/assets/upload").len(), 1);
+    let destination = f.root.path().join("saved.jpg");
+    f.service
+        .assets_save_to(&attachment, &destination)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "picture");
+    f.service.shutdown();
+}
+
+#[tokio::test]
+async fn a_file_beeper_names_outside_the_media_folders_is_not_read() {
+    let f = signed_in().await;
+    let secret = f.root.path().join("elsewhere").join("secret.txt");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    std::fs::write(&secret, "private").unwrap();
+    // The message gives no address. The answer to the download names the
+    // outside file.
+    let attachment: Attachment =
+        serde_json::from_value(json!({"id": secret.to_string_lossy(), "fileName": "holiday.jpg"}))
+            .unwrap();
+    assert!(f.service.assets_reupload(&attachment).await.is_err());
+    assert!(f.fake.requests_to("/v1/assets/upload").is_empty());
+    let destination = f.root.path().join("out.txt");
+    assert!(
+        f.service
+            .assets_save_to(&attachment, &destination)
+            .await
+            .is_err()
+    );
+    assert!(!destination.exists());
+    f.service.shutdown();
+}

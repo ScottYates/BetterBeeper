@@ -227,6 +227,18 @@ impl MediaRoots {
         self.roots.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Whether the path, as written and with `..` worked out, lies inside
+    /// an allowed folder. The disk is not looked at, so this also holds
+    /// for a file that is gone. It does not see through links: reading a
+    /// file still needs `is_allowed`.
+    pub fn is_under(&self, file: &Path) -> bool {
+        if file.as_os_str().is_empty() || !file.is_absolute() {
+            return false;
+        }
+        let resolved = strip_verbatim(&resolve(file));
+        self.roots().iter().any(|root| within_root(&resolved, root))
+    }
+
     /// Whether the file exists and lies inside an allowed folder.
     ///
     /// Checked twice: on the path as written, with `..` worked out, and on

@@ -301,35 +301,25 @@ impl ThreadView {
                 picture_menu::address(&menu.source, &menu.path),
             )),
             PictureAction::Copy => {
-                let Some(kind) = picture_menu::kind_of(&menu.path) else {
-                    self.session.update(cx, |session, cx| {
-                        session.say(picture_menu::NOT_AN_IMAGE, true, cx)
-                    });
-                    return;
-                };
-                let format = match kind {
-                    picture_menu::Kind::Png => gpui::ImageFormat::Png,
-                    picture_menu::Kind::Jpeg => gpui::ImageFormat::Jpeg,
-                    picture_menu::Kind::Webp => gpui::ImageFormat::Webp,
-                    picture_menu::Kind::Gif => gpui::ImageFormat::Gif,
-                    picture_menu::Kind::Bmp => gpui::ImageFormat::Bmp,
-                };
-                // The file is the one the thread already draws.
-                let read = cx.background_spawn(async move { std::fs::read(&menu.path) });
+                // The file is the one the thread already draws. What kind
+                // of picture it is comes from its bytes, not its name.
+                let work = cx.background_spawn(async move {
+                    std::fs::read(&menu.path).map(|bytes| picture_menu::clipboard_png(&bytes))
+                });
                 let session = self.session.clone();
                 cx.spawn(async move |_, cx| {
-                    let bytes = read.await;
-                    cx.update(|cx| match bytes {
-                        Ok(bytes) if !bytes.is_empty() => {
-                            let image = gpui::Image::from_bytes(format, bytes);
-                            cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                            session.update(cx, |session, cx| {
-                                session.say(picture_menu::COPIED, false, cx)
-                            });
-                        }
-                        _ => session.update(cx, |session, cx| {
-                            session.say(picture_menu::COPY_FAILED, true, cx)
-                        }),
+                    let outcome = work.await;
+                    cx.update(|cx| {
+                        let (text, error) = match outcome {
+                            Ok(Some(png)) => {
+                                let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+                                cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                                (picture_menu::COPIED, false)
+                            }
+                            Ok(None) => (picture_menu::NOT_AN_IMAGE, true),
+                            Err(_) => (picture_menu::COPY_FAILED, true),
+                        };
+                        session.update(cx, |session, cx| session.say(text, error, cx));
                     });
                 })
                 .detach();
@@ -3771,10 +3761,70 @@ mod tests {
         match copied.entries() {
             [gpui::ClipboardEntry::Image(image)] => {
                 assert_eq!(image.format, gpui::ImageFormat::Png);
-                assert_eq!(image.bytes, png);
+                let back = image::load_from_memory(&image.bytes).unwrap();
+                assert_eq!((back.width(), back.height()), (4, 4));
             }
             other => panic!("not a picture: {other:?}"),
         }
+
+        // A file that is not a picture, whatever its name says: nothing is
+        // copied and the toast says why.
+        std::fs::write(&file, b"not a picture").unwrap();
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.open_picture_menu(menu.clone(), cx);
+                view.choose_picture(PictureAction::Copy, window, cx);
+            })
+            .unwrap();
+        until(&mut vcx, &session, |s| {
+            s.toast()
+                .is_some_and(|t| t.text == crate::model::picture_menu::NOT_AN_IMAGE && t.error)
+        });
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some("before".to_owned())
+        );
+        // A file that is gone.
+        std::fs::remove_file(&file).unwrap();
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.open_picture_menu(menu.clone(), cx);
+                view.choose_picture(PictureAction::Copy, window, cx);
+            })
+            .unwrap();
+        until(&mut vcx, &session, |s| {
+            s.toast()
+                .is_some_and(|t| t.text == crate::model::picture_menu::COPY_FAILED && t.error)
+        });
+        std::fs::write(&file, &png).unwrap();
+
+        // A click on a drawn entry does what the entry says.
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        window
+            .update(&mut vcx, |view, _, cx| {
+                view.open_picture_menu(menu.clone(), cx)
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let entry = vcx
+            .debug_bounds("picture-menu-3")
+            .expect("the menu is drawn");
+        vcx.simulate_click(entry.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some(address.clone())
+        );
+        assert_eq!(
+            window
+                .update(&mut vcx, |view, _, _| view.picture_menu().cloned())
+                .unwrap(),
+            None
+        );
 
         // Save image...: the dialog is asked for that file.
         window
