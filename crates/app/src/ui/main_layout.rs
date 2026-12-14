@@ -32,7 +32,7 @@ impl MainLayout {
             sidebar,
             thread: None,
             dragging: false,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
         }
     }
 
@@ -53,6 +53,16 @@ impl MainLayout {
     pub fn start_drag(&mut self, cx: &mut Context<Self>) {
         self.dragging = true;
         cx.notify();
+    }
+
+    /// Puts the keyboard on the splitter, as Tab does.
+    pub fn focus_splitter(&self, window: &mut Window, cx: &mut gpui::App) {
+        self.focus.focus(window, cx);
+    }
+
+    /// Whether the keyboard is on the splitter.
+    pub fn splitter_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
     }
 
     /// The splitter was pressed. A double click puts it back where it is
@@ -144,19 +154,23 @@ impl Render for MainLayout {
 
         let splitter = div()
             .id("splitter-sidebar")
+            .debug_selector(|| "splitter".to_owned())
             .w(px(SPLITTER_WIDTH))
             .h_full()
             .flex_none()
             .cursor(CursorStyle::ResizeLeftRight)
             .bg(color(if self.dragging { t.accent } else { t.bg }))
             .hover(|style| style.bg(color(t.accent)))
-            // Reached with Tab, so the arrow keys can move it.
+            // Reached with Tab, so the arrow keys can move it. It is lit
+            // while the keyboard is on it.
             .track_focus(&self.focus)
-            .tab_index(0)
+            .focus_visible(|style| style.bg(color(t.accent)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.focus.focus(window, cx);
+                    // A press does not take the keyboard: typing after a
+                    // drag goes where it went before.
+                    window.prevent_default();
                     this.press(event.click_count, cx);
                 }),
             )
@@ -166,6 +180,10 @@ impl Render for MainLayout {
                     "right" => false,
                     _ => return,
                 };
+                // Not under an open dialog.
+                if this.session.read(cx).covered() {
+                    return;
+                }
                 this.nudge(left, event.keystroke.modifiers.shift, cx);
                 cx.stop_propagation();
             }));

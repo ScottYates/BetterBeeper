@@ -335,7 +335,9 @@ impl Shell {
             alt: mods.alt,
             // A text box keeps its own keys: only keys that reach the
             // window itself start the filter.
-            in_text_field: !self.focus.is_focused(window),
+            // The divider is no text box either.
+            in_text_field: !(self.focus.is_focused(window)
+                || self.main.read(cx).splitter_focused(window)),
         };
         let session = self.session.read(cx);
         // Space and Enter are not the start of a name.
@@ -761,6 +763,99 @@ mod tests {
             f.fake.requests_to("/v1/chats/c1").len() > asked
         });
         until(&mut vcx, &session, |s| s.toast().is_some());
+    }
+
+    #[gpui::test]
+    fn the_divider_is_reset_by_a_double_click_moved_by_the_arrows_and_keeps_no_keys(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| s.set_sidebar_width(420.0, cx));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let width =
+            |vcx: &mut gpui::VisualTestContext| session.read_with(vcx, |s, _| s.sidebar_width());
+        let filter = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .read_with(vcx, |shell, cx| {
+                    shell.main().read(cx).sidebar().read(cx).filter().to_owned()
+                })
+                .unwrap()
+        };
+        let none = gpui::Modifiers::default();
+        // A press and release on the divider moves nothing and takes the
+        // keyboard nowhere: with no chat open, typing still narrows the list.
+        let at = vcx.debug_bounds("splitter").expect("the divider").center();
+        vcx.simulate_click(at, none);
+        draw(&mut vcx);
+        assert_eq!(width(&mut vcx), 420.0);
+        vcx.simulate_keystrokes("s");
+        draw(&mut vcx);
+        assert_eq!(filter(&mut vcx), "s");
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert_eq!(filter(&mut vcx), "");
+        // The second press of a double click puts the list back.
+        let at = vcx.debug_bounds("splitter").expect("the divider").center();
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: none,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: none,
+            click_count: 2,
+        });
+        draw(&mut vcx);
+        assert_eq!(width(&mut vcx), crate::model::layout::DEFAULT);
+        // Reached with the keyboard, the arrows move it; other keys go on
+        // to the window as before.
+        window
+            .update(&mut vcx, |shell, window, cx| {
+                shell
+                    .main()
+                    .clone()
+                    .update(cx, |main, cx| main.focus_splitter(window, cx))
+            })
+            .unwrap();
+        vcx.simulate_keystrokes("right shift-right left");
+        draw(&mut vcx);
+        assert_eq!(width(&mut vcx), crate::model::layout::DEFAULT + 40.0);
+        vcx.simulate_keystrokes("t");
+        draw(&mut vcx);
+        assert_eq!(filter(&mut vcx), "t");
+        vcx.simulate_keystrokes("escape");
+        // Under an open dialog the arrows move nothing.
+        window
+            .update(&mut vcx, |shell, window, cx| {
+                shell
+                    .main()
+                    .clone()
+                    .update(cx, |main, cx| main.focus_splitter(window, cx))
+            })
+            .unwrap();
+        session.update(&mut vcx, |s, cx| s.open_settings(cx));
+        draw(&mut vcx);
+        vcx.simulate_keystrokes("right");
+        draw(&mut vcx);
+        assert_eq!(width(&mut vcx), crate::model::layout::DEFAULT + 40.0);
     }
 
     #[gpui::test]

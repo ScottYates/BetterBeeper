@@ -872,3 +872,18 @@ One request on opening (rc.35), from its review:
 - `opening_a_chat_loads_its_newest_messages_and_marks_it_read` timed out
   once in a full local run that took 42 seconds instead of 30, and passed
   in 22 runs after. Cause not found; the machine was probably loaded.
+
+Divider (rc.36), from its review:
+- The arrows step from the saved width, not the width drawn. In a
+  window too narrow for the saved width the first presses to the left
+  show nothing. The Electron app steps from the drawn width.
+- The divider is a Tab stop for the whole window, also while Settings,
+  the MCP tools or the people list is open. The arrows move nothing
+  then.
+- Escape with the keyboard on the divider goes to the window and can
+  close the chat while a menu of the thread is open, as it does with
+  the keyboard on the window.
+- A third click in a row resets again; the Electron app would start a
+  drag.
+- Not checked on a real desktop: the double click's timing, and the
+  order Tab goes through the window now.
