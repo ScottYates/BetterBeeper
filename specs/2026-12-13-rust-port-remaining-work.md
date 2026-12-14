@@ -352,11 +352,114 @@ again. An installed copy uses the installer as answered.
   was read by its headings: the ones about the web page do not apply,
   and for the others the code they concern was found in the port. They
   were not each tested again.
-- [ ] 9.2 Memory and start-up measurements against the Electron app.
-- [ ] 9.3 Deferred findings below are closed or reported.
+- [x] 9.2 Memory and start-up measurements against the Electron app.
+  Measured by the "Rust measurements" workflow (`tools/rust-measure.ps1`)
+  on a GitHub Windows runner, run 49400750258, rc.40 against Electron
+  1.39.3 run from source. Five runs each after one that is not counted,
+  both on the connect screen because there is no Beeper there. Medians:
+
+  | App | Window (ms) | Processes | Working set (MB) | Private bytes (MB) |
+  |---|---|---|---|---|
+  | Rust | 1303 | 1 | 56.2 | 25.1 |
+  | Electron | 817 | 4 | 322.9 | 155.5 |
+
+  Memory: the Rust app holds about a sixth of the Electron app's.
+  Start-up: the Rust app took longer until it had a window, 1.3 s
+  against 0.8 s. What the two numbers mean differs: Electron has a
+  window handle before anything is drawn in it, and the runner has no
+  graphics card, so gpui starts on the software renderer. Not measured:
+  the time until the first picture is drawn, either app on a machine
+  with a graphics card, and memory with chats loaded. Where the 1.3 s
+  goes is not known yet.
+- [x] 9.3 Deferred findings below are closed or reported.
 
 Stage 10 (switch in place, remove the Electron sources) waits for Scott's
 word.
+
+## Sorting of the deferred findings (9.3)
+
+Done on 2026-12-14. The full lists stay below as they were written. This
+is how they sort. Nothing in them stops the app from being used.
+
+### Worth fixing before the word "feature complete"
+
+Things a person will notice where this app is worse than the Electron
+app, or plainly wrong:
+
+1. Text selection: a selection cannot be longer than what is on screen,
+   and a line with a link in it cannot be selected and is left out of a
+   copy (rc.13).
+2. The notification sound setting does nothing on Windows; gpui's
+   notification is always silent (rc.30).
+3. Typing still goes into the message box while the settings dialog or a
+   menu is open, and Tab types a tab character into a message (slice 3a).
+4. Unsent text stays in the box across a sign-out into the next account
+   (slice 3a).
+5. Settings: Save closes the dialog before the write is confirmed and a
+   failed write is silent; "Clear list" clears before the save (rc.2).
+6. A chat picture that fails to load shows an empty circle, not the
+   initials (rc.21).
+7. AltGr characters do not start the quick filter, which matters on
+   keyboards that need AltGr for letters (rc.14).
+8. Conversation search reaches a far match by reading every page between,
+   and gives up beyond 5000 messages; the Electron app jumps (rc.16).
+9. The network badge has no tooltip with the network's name (rc.28).
+10. A second running copy of the app removes the first one's update
+    download (rc.40). The Electron app has no single-instance guard
+    either, but it has no folder that is emptied at start.
+11. Two sends in quick succession can interleave their messages; a send
+    that fails after a sign-out is reported as arrived (slices 3a, 3c).
+
+### Needs a look on a real Windows desktop
+
+Only Scott can do these. Each is one glance:
+
+- Notifications: that one appears, and that a click opens the chat.
+- The taskbar button: the unread badge and the flash; one button, not
+  two, for a pinned shortcut made by the installer.
+- Spellcheck: the underlines and the suggestions menu.
+- The window's place after a restart, on a second monitor and at 125% or
+  150% scale. Full screen (F11).
+- The installer's pages (a shown install was never run), and SmartScreen
+  on the unsigned files.
+- The updater from one build to the next: Download and install, Restart
+  and install, the toast after the restart. For a portable copy too.
+- The save dialog, the picture menu's Copy image, drag and drop of files,
+  pasting a picture.
+- Tooltips, the look of a text selection, the four hover glyphs, the
+  network marks at 100% scale.
+- Typing with an input method or dead keys, if one is in use.
+
+### The same in the Electron app
+
+Listed below with "as in the Electron app" or "the Electron app does the
+same". They are parity, so they stay: the failed-message queue, pending
+bubbles offering actions Beeper refuses, an edit overwriting unsent text,
+the archive that can come back, the filter matching titles, folded lines
+showing stored text, a GIF playing without end, sharing to a chat and the
+same person twice, the empty group title, and the others so marked.
+
+### Small differences in look or wording
+
+Toast durations, the scope button in place of a drop-down, row styles in
+the results window, paddings and sizes (the heading picture is 38 pixels,
+not 46), the order of the heading's buttons, wording of a few toasts. To
+be fixed on request; none changes what can be done.
+
+### Tests and measurements that are missing
+
+Each review lists what it could not test or did not see fail first. They
+do not change the app. The two that matter most: the flaky tools test
+(about 1 run in 12) and the open-chat test that timed out once under
+load; neither cause is known.
+
+### Not fixed and not planned
+
+- `wss` cannot connect: Beeper's local address is `ws`.
+- Memory limits inside gpui's picture element for animated WebP and for
+  chat pictures: needs a change in gpui.
+- The installer never asks for administrator rights; a per-user install
+  does not need them.
 
 ## Deferred findings
 
