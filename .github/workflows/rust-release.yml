@@ -4,6 +4,10 @@
 # The Electron app has its own tags (v<version>) and its own release script.
 # A Rust release is always a pre-release and never "latest", so the Electron
 # updater, which reads releases/latest, is never offered one.
+#
+# Only the three most recent Rust pre-releases are kept. Each publish removes
+# the older ones, and "prune_only" does that without building. The tags stay,
+# as they do for the Electron app's releases (tools/prune.js).
 name: Rust release
 
 on:
@@ -14,6 +18,10 @@ on:
     inputs:
       publish:
         description: "Publish: create the tag rust-v<version> on this commit and the pre-release (main only)"
+        type: boolean
+        default: false
+      prune_only:
+        description: "Build nothing: only remove Rust pre-releases older than the three most recent"
         type: boolean
         default: false
 
@@ -30,11 +38,16 @@ env:
   # The package that builds the application window.
   APP_PACKAGE: better-beeper-app
   PRODUCT: Better Beeper Rust
+  # How many Rust pre-releases are kept.
+  KEEP: "3"
 
 jobs:
   release:
     name: Windows x64
+    if: ${{ !inputs.prune_only }}
     runs-on: windows-latest
+    outputs:
+      published: ${{ steps.version.outputs.publish }}
     defaults:
       run:
         shell: bash
@@ -159,3 +172,26 @@ jobs:
             --title "$PRODUCT $VERSION" \
             --notes-file dist/notes.md \
             "dist/$ASSET" "dist/$ASSET.sha256"
+
+  prune:
+    name: Remove older pre-releases
+    needs: release
+    # After a publish that worked, or when asked for on its own.
+    if: ${{ always() && (inputs.prune_only || (needs.release.result == 'success' && needs.release.outputs.published == 'true')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the most recent pre-releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only the Rust version's pre-releases (rust-v...). The Electron
+          # app's releases are not counted and not touched.
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.tag_name | startswith("rust-v")) | select(.prerelease) | [.created_at, .id, .tag_name] | @tsv' \
+            | sort -r > all.tsv
+          echo "Rust pre-releases: $(wc -l < all.tsv)"
+          head -n "$KEEP" all.tsv | cut -f3 | sed 's/^/  kept    /'
+          tail -n "+$((KEEP + 1))" all.tsv | while IFS=$'\t' read -r _ id tag; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+            echo "  removed $tag"
+          done

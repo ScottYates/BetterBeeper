@@ -34,6 +34,11 @@ item that is not marked done.
 
 ## Published so far
 
+Only the three most recent pre-releases are kept on GitHub (Scott,
+2026-12-13). The release workflow removes the older ones after each
+publish; their tags stay.
+
+
 | Version | Contents |
 |---|---|
 | rc.1 | Stages 1 and 2: core, connect screen, chat list, read-only thread, live updates |
