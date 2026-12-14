@@ -80,6 +80,7 @@ publish; their tags stay.
 | rc.37 | Edit menu, search entries, full screen |
 | rc.38 | Emoji button and tooltips at the message box |
 | rc.39 | Installer (setup.exe) beside the portable zip; icon in the program |
+| rc.40 | The app downloads and installs a newer build itself, installed or portable |
 
 ## Stage 3: composer
 
@@ -311,8 +312,16 @@ file with a sha256 file. A portable copy downloads it, checks it, asks,
 and a helper swaps the program after the app has closed and starts it
 again. An installed copy uses the installer as answered.
 
-- [ ] 8.1 Updater that downloads and installs, with the asking step, for
+- [x] 8.1 Updater that downloads and installs, with the asking step, for
   the installed copy (installer) and the portable copy (bare program).
+  rc.40. The bar and Settings offer "Download and install"; the file is
+  checked against its sha256 file; then "Restart and install" hands over
+  to the helper, which is a copy of the app started with
+  `--apply-update`. Differences from the Electron app: the helper shows
+  no window while it works; a downloaded update is not installed when
+  the app is quit another way, and is downloaded again after a restart.
+  The first build that can update itself is rc.40, so the first update
+  anyone can watch is rc.40 to rc.41.
 - [x] 8.2 NSIS installer matching the Electron one; portable zip stays.
 - [x] 8.3 Release workflow builds both.
 

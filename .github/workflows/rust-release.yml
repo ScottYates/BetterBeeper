@@ -156,9 +156,14 @@ jobs:
             "-DOUTPUT=$(cygpath -w "$PWD/dist/$setup")" \
             tools/rust-installer/installer.nsi
           (cd dist && sha256sum "$setup" > "$setup.sha256")
+          # The bare program. A portable copy updates itself with it.
+          program="$PRODUCT-$VERSION-x64.exe"
+          cp "dist/app/$PRODUCT.exe" "dist/$program"
+          (cd dist && sha256sum "$program" > "$program.sha256")
           ls -l dist
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
           echo "setup=$setup" >> "$GITHUB_OUTPUT"
+          echo "program=$program" >> "$GITHUB_OUTPUT"
 
       - name: Try the installer
         shell: pwsh
@@ -175,6 +180,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*-setup.exe
+            dist/*-x64.exe
             dist/*.sha256
           if-no-files-found: error
 
@@ -187,12 +193,16 @@ jobs:
           CREATE_TAG: ${{ steps.version.outputs.create_tag }}
           ASSET: ${{ steps.package.outputs.asset }}
           SETUP: ${{ steps.package.outputs.setup }}
+          PROGRAM: ${{ steps.package.outputs.program }}
         run: |
           {
             echo "A build of the Rust version. It runs beside the Electron app and keeps its own data in the \"$PRODUCT\" folder."
             echo
             echo "- The setup.exe installs it for the current user, with shortcuts, and updates an installed copy in place."
             echo "- The portable zip installs nothing: unzip it and run the exe."
+            echo "- The x64.exe is the program alone. A portable copy downloads it to update itself; there is no need to fetch it by hand."
+            echo
+            echo "From this build on, the app can download and install a newer build itself: the bar that announces it has a button, and so does Settings."
             echo
             echo "Each .sha256 file is the checksum of the file it is named after. The files are not code-signed, so Windows may ask before running them."
           } > dist/notes.md
@@ -210,7 +220,8 @@ jobs:
             --title "$PRODUCT $VERSION" \
             --notes-file dist/notes.md \
             "dist/$ASSET" "dist/$ASSET.sha256" \
-            "dist/$SETUP" "dist/$SETUP.sha256"
+            "dist/$SETUP" "dist/$SETUP.sha256" \
+            "dist/$PROGRAM" "dist/$PROGRAM.sha256"
 
   prune:
     name: Remove older pre-releases

@@ -57,6 +57,8 @@ struct Data {
     /// Paths that are answered with a fixed body, for anything a test needs
     /// served that is not part of Beeper.
     fixed: HashMap<String, Value>,
+    /// As `fixed`, for bodies that are not JSON.
+    files: HashMap<String, Vec<u8>>,
     token: String,
     base_url: String,
     accounts: Vec<Value>,
@@ -272,6 +274,11 @@ impl FakeBeeper {
         self.shared.data().fixed.insert(path.to_owned(), body);
     }
 
+    /// Answers GET `path` with these bytes from now on, without a token.
+    pub fn serve_bytes(&self, path: &str, body: Vec<u8>) {
+        self.shared.data().files.insert(path.to_owned(), body);
+    }
+
     /// The chats the newest `subscriptions.set` frame asked for.
     pub fn subscribed(&self) -> Vec<String> {
         self.ws_subscriptions()
@@ -407,6 +414,16 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     if let Some(fixed) = fixed {
         shared.data().requests.push(recorded);
         return reply(200, fixed);
+    }
+    let file = shared.data().files.get(&path).cloned();
+    if let Some(file) = file {
+        shared.data().requests.push(recorded);
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            file,
+        )
+            .into_response();
     }
     let aimed = {
         let mut data = shared.data();

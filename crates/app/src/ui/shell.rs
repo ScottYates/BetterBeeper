@@ -132,6 +132,10 @@ impl Shell {
             if let Some(command) = session.update(cx, |session, _| session.take_window_command()) {
                 this.window_command(command, window, cx);
             }
+            // The helper has the update and waits for the app to go.
+            if session.update(cx, |session, _| session.take_quit()) {
+                crate::ui::menu_bar::run(&session, crate::model::menu::Command::Quit, cx);
+            }
             let settings = session.read(cx).settings().clone();
             crate::ui::theme::sync(&settings, false, cx);
             // The dialog is built when it opens, so it starts from the
@@ -407,11 +411,15 @@ impl Shell {
     fn update_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let t = tokens(cx);
         let session = self.session.read(cx);
-        let text = session.update_banner()?;
+        let mut text = session.update_banner()?;
+        if let Some(percent) = session.update_percent() {
+            text = format!("{text} {percent}%");
+        }
         let page = match session.update() {
             UpdateState::Available(release) => Some(release.page_url.clone()),
             _ => None,
         };
+        let (can_download, ready) = (session.can_install_update(), session.update_ready());
         let bar = div()
             .flex()
             .flex_none()
@@ -424,11 +432,45 @@ impl Shell {
             .border_color(color(t.border_soft))
             .text_size(px(t.scaled(12.5)))
             .child(div().flex_1().min_w_0().child(text))
+            .children(can_download.then(|| {
+                button(
+                    "update-download",
+                    "Download and install",
+                    Kind::Primary,
+                    false,
+                    &t,
+                )
+                .debug_selector(|| "update-download".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.download_update(cx));
+                }))
+            }))
+            .children(ready.then(|| {
+                button(
+                    "update-install",
+                    "Restart and install",
+                    Kind::Primary,
+                    false,
+                    &t,
+                )
+                .debug_selector(|| "update-install".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.install_update(cx));
+                }))
+            }))
             .children(page.map(|url| {
                 button(
                     "update-open",
                     "Open the download page",
-                    Kind::Primary,
+                    // The way to the update when this copy cannot fetch
+                    // it, and a second way when it can.
+                    if can_download {
+                        Kind::Ghost
+                    } else {
+                        Kind::Primary
+                    },
                     false,
                     &t,
                 )
@@ -781,6 +823,90 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(seen.0.borrow().last().is_some_and(|count| *count >= 9));
+    }
+
+    #[gpui::test]
+    fn the_update_bar_downloads_then_restarts_at_a_click(cx: &mut TestAppContext) {
+        use crate::store::updater::tests::FakeUpdater;
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.update(gpui_component::init);
+        let updater = FakeUpdater::new(Some(bb_core::update::Copy::Installed));
+        let base = format!("{}/dl/", f.fake.base_url());
+        let asset = |name: &str| serde_json::json!({"name": name, "browser_download_url": format!("{base}{name}")});
+        f.fake.serve_json(
+            "/releases",
+            serde_json::json!([{"tag_name": "rust-v99.0.0", "assets": [
+                asset("App-x64-setup.exe"), asset("App-x64-setup.exe.sha256")]}]),
+        );
+        // The checksum of "setup".
+        f.fake
+            .serve_bytes("/dl/App-x64-setup.exe", b"setup".to_vec());
+        f.fake.serve_bytes(
+            "/dl/App-x64-setup.exe.sha256",
+            b"782d2c6ed0e7c9d1cb7aaba5e1f9ba9e1c0fe2ad4bb4de9a2a2fc4a1bbf6a2a3".to_vec(),
+        );
+        session.update(cx, |s, cx| {
+            s.set_updater(updater.clone());
+            s.set_update_source(format!("{}/releases", f.fake.base_url()), base.clone());
+            s.start(cx);
+        });
+        until(cx, &session, |s| s.can_install_update());
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("update-install").is_none());
+        let download = vcx
+            .debug_bounds("update-download")
+            .expect("a download button");
+        vcx.simulate_click(download.center(), gpui::Modifiers::default());
+        until(&mut vcx, &session, |s| {
+            !matches!(
+                s.update(),
+                crate::store::session::UpdateState::Downloading(_)
+            )
+        });
+        draw(&mut vcx);
+        // A wrong checksum was served: nothing to install, and it says so.
+        assert!(vcx.debug_bounds("update-install").is_none());
+        assert!(
+            session
+                .read_with(&vcx, |s, _| s.update_banner())
+                .is_some_and(|text| text.contains("checksum"))
+        );
+
+        // Served right, checked again and downloaded.
+        f.fake.serve_bytes(
+            "/dl/App-x64-setup.exe.sha256",
+            b"8fb6d5f37e8055ce720bd0b1d56587f88c0071f285966ba17e72b2b12672aa73".to_vec(),
+        );
+        session.update(&mut vcx, |s, cx| s.check_for_updates(cx));
+        until(&mut vcx, &session, |s| s.can_install_update());
+        draw(&mut vcx);
+        let download = vcx
+            .debug_bounds("update-download")
+            .expect("a download button");
+        vcx.simulate_click(download.center(), gpui::Modifiers::default());
+        until(&mut vcx, &session, |s| s.update_ready());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("update-download").is_none());
+        assert!(updater.handed.borrow().is_empty());
+        let install = vcx
+            .debug_bounds("update-install")
+            .expect("a restart button");
+        vcx.simulate_click(install.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(updater.handed.borrow().len(), 1);
+        // The shell took the wish to quit and passed it on.
+        assert!(!session.update(&mut vcx, |s, _| s.take_quit()));
     }
 
     #[gpui::test]

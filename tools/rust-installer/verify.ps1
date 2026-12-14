@@ -103,6 +103,55 @@ Check (Test-Path $exe) 'update: the program is still in the same folder'
 Check (-not (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\$product\$product.exe"))) 'update: no second copy in the default folder'
 Check ((AppIdOf $startMenu) -eq $appId) 'update: the shortcut still carries the id'
 
+# The app's own updater, installed copy. The program started with
+# --apply-update is the helper: it runs the installer, writes down how it
+# went and starts the app. The program is given an old date first, so the
+# helper can see that the installer replaced it.
+function StopApp([string]$path) {
+    $running = $null
+    foreach ($try in 1..40) {
+        $running = Get-Process | Where-Object { $_.Path -eq $path }
+        if ($running) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($running) {
+        $running | Stop-Process -Force
+        $running | Wait-Process -Timeout 30
+    }
+    return ($null -ne $running)
+}
+$work = Join-Path $env:RUNNER_TEMP 'better-beeper-rust-update'
+New-Item -ItemType Directory -Force $work | Out-Null
+$helper = Join-Path $work 'update-helper.exe'
+Copy-Item $exe $helper
+$staged = Join-Path $work 'staged-setup.exe'
+Copy-Item $Setup $staged
+$note = Join-Path $work 'update-result.txt'
+(Get-Item $exe).LastWriteTime = Get-Date '2020-01-01'
+$code = Run $helper "--apply-update installed `"$staged`" `"$exe`" `"$note`""
+Check ($code -eq 0) "updater, installed: the helper ended with 0 (was $code)"
+$said = Get-Content $note -Raw
+Check ($said -eq "0`t") "updater, installed: the note says installed (was '$said')"
+Check ((Get-Item $exe).LastWriteTime -gt (Get-Date '2021-01-01')) 'updater, installed: the program was replaced'
+Check (-not (Test-Path $staged)) 'updater, installed: the downloaded installer was removed'
+Check (StopApp $exe) 'updater, installed: the app was started again'
+
+# The updater, portable copy: the helper swaps the program file itself.
+$portable = Join-Path $work 'portable'
+New-Item -ItemType Directory -Force $portable | Out-Null
+$portableExe = Join-Path $portable "$product.exe"
+Set-Content -Path $portableExe -Value 'an older program'
+$newProgram = Join-Path $work 'new-program.exe'
+Copy-Item $exe $newProgram
+Remove-Item $note
+$code = Run $helper "--apply-update portable `"$newProgram`" `"$portableExe`" `"$note`""
+Check ($code -eq 0) "updater, portable: the helper ended with 0 (was $code)"
+$said = Get-Content $note -Raw
+Check ($said -eq "0`t") "updater, portable: the note says installed (was '$said')"
+Check ((Get-Item $portableExe).Length -eq (Get-Item $exe).Length) 'updater, portable: the program is the new one'
+Check (-not (Test-Path "$portableExe.old")) 'updater, portable: the old program was removed'
+Check (StopApp $portableExe) 'updater, portable: the app was started again'
+
 # Removal. "_?=" keeps the uninstaller from copying itself away, so it can
 # be waited for.
 $gone = Run $uninstaller "/S _?=$dir"

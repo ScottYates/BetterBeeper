@@ -108,6 +108,10 @@ pub enum UpdateState {
     Checking,
     UpToDate,
     Available(Release),
+    /// The update is on its way to this machine.
+    Downloading(Release),
+    /// The update is here, checked, at this path.
+    Ready(Release, std::path::PathBuf),
     Failed(String),
 }
 
@@ -121,6 +125,14 @@ impl UpdateState {
             UpdateState::Available(release) => {
                 format!("{} {} is available.", crate::PRODUCT, release.version)
             }
+            UpdateState::Downloading(release) => {
+                format!("Downloading {} {}...", crate::PRODUCT, release.version)
+            }
+            UpdateState::Ready(release, _) => format!(
+                "{} {} is downloaded. Restart to install it.",
+                crate::PRODUCT,
+                release.version
+            ),
             UpdateState::Failed(reason) => reason.clone(),
         }
     }
@@ -161,6 +173,17 @@ pub struct Session {
     window_active: bool,
     /// Shows desktop notifications. None where there is no way to.
     toaster: Option<std::rc::Rc<dyn crate::store::notifier::Toaster>>,
+    /// Installs a newer build. Without one, updates are only announced.
+    updater: Option<std::rc::Rc<dyn crate::store::updater::Updater>>,
+    /// Addresses release files may come from.
+    update_downloads: String,
+    /// Bytes of the update written so far and expected.
+    update_progress: std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>,
+    /// Counts downloads, so that the end of one that was dismissed is
+    /// not taken for the end of the next.
+    update_download: u64,
+    /// The helper has the update; the app is to quit.
+    quit_wanted: bool,
     /// The message box should take the keyboard: now, and once more when
     /// the window comes to the front.
     composer_focus_asked: bool,
@@ -339,6 +362,11 @@ impl Session {
             live_detail: String::new(),
             window_active: true,
             toaster: None,
+            updater: None,
+            update_downloads: bb_core::update::DOWNLOADS.to_owned(),
+            update_progress: Default::default(),
+            update_download: 0,
+            quit_wanted: false,
             composer_focus_asked: false,
             composer_focus_on_return: false,
             taskbar: None,
@@ -433,10 +461,176 @@ impl Session {
         self.update_url = url;
     }
 
-    /// Hides the news of a newer build until the next check.
+    /// Reads the list of releases and the release files from other
+    /// addresses. For tests, which must not ask GitHub.
+    pub fn set_update_source(&mut self, url: String, downloads: String) {
+        self.update_url = url;
+        self.update_downloads = downloads;
+    }
+
+    pub fn set_updater(&mut self, updater: std::rc::Rc<dyn crate::store::updater::Updater>) {
+        self.updater = Some(updater);
+    }
+
+    /// Hides the news of a newer build until the next check. A download
+    /// on its way is given up.
     pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
         self.update = UpdateState::Idle;
+        self.update_download += 1;
         cx.notify();
+    }
+
+    /// The file that updates this copy, when a newer build was found and
+    /// this copy can update itself.
+    fn update_file(&self) -> Option<(Release, bb_core::update::Download)> {
+        let UpdateState::Available(release) = &self.update else {
+            return None;
+        };
+        let copy = self.updater.as_ref()?.copy()?;
+        let download = release.download(copy)?.clone();
+        Some((release.clone(), download))
+    }
+
+    /// Whether the newer build that was found can be downloaded and
+    /// installed from here.
+    pub fn can_install_update(&self) -> bool {
+        self.update_file().is_some()
+    }
+
+    /// Whether a downloaded update waits for the restart.
+    pub fn update_ready(&self) -> bool {
+        matches!(self.update, UpdateState::Ready(..))
+    }
+
+    /// How much of the update has arrived, in hundredths, while it is
+    /// downloading and its size is known.
+    pub fn update_percent(&self) -> Option<u8> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !matches!(self.update, UpdateState::Downloading(_)) {
+            return None;
+        }
+        let (done, total) = (
+            self.update_progress.0.load(Relaxed),
+            self.update_progress.1.load(Relaxed),
+        );
+        (total > 0).then(|| (done.min(total) * 100 / total) as u8)
+    }
+
+    /// Downloads the newer build and checks it. Nothing is installed yet.
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((release, download)) = self.update_file() else {
+            return;
+        };
+        self.update = UpdateState::Downloading(release.clone());
+        self.update_download += 1;
+        let mine = self.update_download;
+        let progress = std::sync::Arc::new((
+            std::sync::atomic::AtomicU64::new(0),
+            std::sync::atomic::AtomicU64::new(0),
+        ));
+        self.update_progress = progress.clone();
+        cx.notify();
+        let dir = self
+            .backend
+            .service()
+            .dirs()
+            .data
+            .join(crate::store::updater::UPDATE_DIR);
+        let work = self.backend.run(move |_| async move {
+            bb_core::update::fetch(&download, &dir, |done, total| {
+                progress.0.store(done, Relaxed);
+                progress.1.store(total, Relaxed);
+            })
+            .await
+        });
+        // The bar shows how far the download is.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let going = this.update(cx, |this, cx| {
+                    let going = this.update_download == mine
+                        && matches!(this.update, UpdateState::Downloading(_));
+                    if going {
+                        cx.notify();
+                    }
+                    going
+                });
+                if !matches!(going, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                if this.update_download != mine {
+                    // Dismissed meanwhile. The file is not kept.
+                    if let Some(Ok(file)) = answer {
+                        let _ = std::fs::remove_file(file);
+                    }
+                    return;
+                }
+                this.update = match answer {
+                    Some(Ok(file)) => UpdateState::Ready(release, file),
+                    Some(Err(error)) => UpdateState::Failed(error.to_string()),
+                    None => UpdateState::Failed("The update was not installed.".to_owned()),
+                };
+                // The user asked for this, so its end is shown.
+                this.update_asked = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Hands the downloaded update to the helper and asks the app to
+    /// quit. The helper installs it and starts the app again.
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Ready(_, file) = &self.update else {
+            return;
+        };
+        let Some((updater, copy)) = self
+            .updater
+            .clone()
+            .and_then(|updater| Some((updater.clone(), updater.copy()?)))
+        else {
+            return;
+        };
+        let result = self
+            .backend
+            .service()
+            .dirs()
+            .data
+            .join(crate::store::updater::RESULT_FILE);
+        match updater.hand_over(copy, file, &result) {
+            Ok(()) => self.quit_wanted = true,
+            Err(why) => {
+                self.update = UpdateState::Failed(why);
+                self.update_asked = true;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether the app is to quit for an update. Asked once.
+    pub fn take_quit(&mut self) -> bool {
+        std::mem::take(&mut self.quit_wanted)
+    }
+
+    /// Tells how the update before this start went, and removes what it
+    /// left behind.
+    fn report_last_update(&mut self, cx: &mut Context<Self>) {
+        let data = self.backend.service().dirs().data.clone();
+        let _ = std::fs::remove_dir_all(data.join(crate::store::updater::UPDATE_DIR));
+        let note = data.join(crate::store::updater::RESULT_FILE);
+        if let Some(outcome) = bb_core::update_apply::take_result(&note) {
+            self.say(outcome.message(), !outcome.ok(), cx);
+        }
     }
 
     /// Whether a menu of the menu bar is open.
@@ -923,7 +1117,9 @@ impl Session {
     pub fn update_banner(&self) -> Option<String> {
         match &self.update {
             UpdateState::Idle => None,
-            UpdateState::Available(_) => Some(self.update.text()),
+            UpdateState::Available(_) | UpdateState::Downloading(_) | UpdateState::Ready(..) => {
+                Some(self.update.text())
+            }
             _ if self.update_asked => Some(self.update.text()),
             _ => None,
         }
@@ -936,7 +1132,13 @@ impl Session {
     }
 
     fn check_updates(&mut self, asked: bool, cx: &mut Context<Self>) {
-        if self.update_running {
+        // A download is not disturbed by a check.
+        if self.update_running
+            || matches!(
+                self.update,
+                UpdateState::Downloading(_) | UpdateState::Ready(..)
+            )
+        {
             return;
         }
         self.update_running = true;
@@ -952,13 +1154,20 @@ impl Session {
         }
         cx.notify();
         let url = self.update_url.clone();
+        let downloads = self.update_downloads.clone();
         let work = self.backend.run(move |_| async move {
-            bb_core::update::check_at(&url, env!("CARGO_PKG_VERSION")).await
+            bb_core::update::check_from(&url, &downloads, env!("CARGO_PKG_VERSION")).await
         });
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 this.update_running = false;
+                if matches!(
+                    this.update,
+                    UpdateState::Downloading(_) | UpdateState::Ready(..)
+                ) {
+                    return;
+                }
                 this.update = match (answer, keep) {
                     (Some(Ok(Some(release))), _) => UpdateState::Available(release),
                     (Some(Ok(None)), _) => UpdateState::UpToDate,
@@ -1608,6 +1817,7 @@ impl Session {
     /// list or the connect screen. No chat is opened: nothing is open
     /// because the user has not opened anything.
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.report_last_update(cx);
         let work = self.backend.run(|s| async move { s.app_bootstrap().await });
         cx.spawn(async move |this, cx| {
             let bootstrap = work.await;

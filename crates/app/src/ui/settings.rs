@@ -231,6 +231,8 @@ impl Render for SettingsDialog {
             session.live_detail(),
         );
         let update = session.update().clone();
+        let (can_download, ready) = (session.can_install_update(), session.update_ready());
+        let percent = session.update_percent();
         let checking = update == UpdateState::Checking;
         let release_page = match &update {
             UpdateState::Available(release) => Some(release.page_url.clone()),
@@ -339,6 +341,37 @@ impl Render for SettingsDialog {
                     .update(cx, |session, cx| session.check_for_updates(cx));
             }));
         }
+        let update_step = if can_download {
+            Some(
+                button(
+                    "settings-update-download",
+                    "Download and install",
+                    Kind::Primary,
+                    false,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.download_update(cx));
+                })),
+            )
+        } else if ready {
+            Some(
+                button(
+                    "settings-update-install",
+                    "Restart and install",
+                    Kind::Primary,
+                    false,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.install_update(cx));
+                })),
+            )
+        } else {
+            None
+        };
         let about = div()
             .flex()
             .flex_wrap()
@@ -351,6 +384,7 @@ impl Render for SettingsDialog {
                     .child(version_label(env!("CARGO_PKG_VERSION"))),
             )
             .child(check_now)
+            .children(update_step)
             .child(
                 div()
                     .id("releases-link")
@@ -365,7 +399,10 @@ impl Render for SettingsDialog {
                             .update(cx, |session, cx| session.open_external(&url, cx));
                     })),
             );
-        let update_text = update.text();
+        let mut update_text = update.text();
+        if let Some(percent) = percent {
+            update_text = format!("{update_text} {percent}%");
+        }
 
         let body = div()
             .id("settings-body")

@@ -53,6 +53,13 @@ pub struct Launch {
 }
 
 pub fn run() {
+    // Started as the update helper: put the update in place, start the
+    // app again, and open no window.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(handover) = bb_core::update_apply::Handover::from_args(&args) {
+        bb_core::update_apply::apply(&handover, &bb_core::update_apply::ThisMachine);
+        return;
+    }
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
         Ok((backend, events)) => run_with(backend, events, Launch::default()),
         Err(error) => eprintln!("{PRODUCT}: could not start: {error}"),
@@ -109,6 +116,12 @@ pub fn run_with(
         cx.set_app_identity(store::notifier::APP_ID, PRODUCT);
         session.update(cx, |session, _| {
             session.set_toaster(std::rc::Rc::new(store::notifier::SystemToaster))
+        });
+        session.update(cx, |session, _| {
+            let data = session.backend().service().dirs().data.clone();
+            if let Some(updater) = store::updater::SelfUpdater::here(&data) {
+                session.set_updater(std::rc::Rc::new(updater));
+            }
         });
         cx.on_system_notification_response({
             let (session, thread, main_window) =
