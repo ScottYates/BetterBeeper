@@ -19,3 +19,4 @@ pub mod sidebar;
 pub mod theme;
 pub mod thread;
 pub mod viewer;
+pub mod window;

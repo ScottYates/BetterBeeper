@@ -8,7 +8,7 @@ pub mod model;
 pub mod store;
 pub mod ui;
 
-use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{AppContext, TitlebarOptions, WindowOptions, px, size};
 
 /// The name the side-by-side build goes by.
 pub const PRODUCT: &str = "Better Beeper Rust";
@@ -102,14 +102,16 @@ pub fn run_with(
         let settings = session.read(cx).settings().clone();
         ui::theme::sync(&settings, true, cx);
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(ui::window::opening_bounds(&settings, cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some(PRODUCT.into()),
                 ..Default::default()
             }),
-            window_min_size: Some(size(px(720.), px(480.))),
+            window_min_size: Some(size(
+                px(bb_core::window_bounds::MIN_WIDTH as f32),
+                px(bb_core::window_bounds::MIN_HEIGHT as f32),
+            )),
             ..Default::default()
         };
         let thread_for_menu = thread.clone();
@@ -120,7 +122,10 @@ pub fn run_with(
             move |window, cx| {
                 // The viewer and the results window do not outlive the main
                 // window.
-                window.on_window_should_close(cx, |_, cx| {
+                let session_for_close = session.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let state = ui::window::state_of(window);
+                    session_for_close.update(cx, |session, _| session.window_closing(state));
                     ui::viewer::close(cx);
                     ui::results::close(cx);
                     true

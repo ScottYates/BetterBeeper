@@ -163,6 +163,8 @@ pub struct Session {
     /// The sidebar width the user asked for.
     sidebar_width: f32,
     width_change: u64,
+    /// Counts the reports of the window moving, so only the last is saved.
+    window_change: u64,
     /// The settings dialog is showing.
     settings_open: bool,
     menu_open: bool,
@@ -259,6 +261,7 @@ impl Session {
         Session {
             sidebar_width: layout::preferred_from_setting(Some(settings.sidebar_width)),
             width_change: 0,
+            window_change: 0,
             settings_open: false,
             menu_open: false,
             toast: None,
@@ -1680,6 +1683,53 @@ impl Session {
         .detach();
     }
 
+    /// The window was moved, resized, maximized or restored. Its place is
+    /// saved once it has stayed still, since dragging reports every step.
+    pub fn window_moved(
+        &mut self,
+        state: bb_core::window_bounds::WindowState,
+        cx: &mut Context<Self>,
+    ) {
+        self.window_change += 1;
+        let change = self.window_change;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(
+                    crate::model::window::SAVE_DELAY_MS,
+                ))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.window_change != change {
+                    return;
+                }
+                let saved = this.settings.window_bounds.as_ref();
+                let maximized = this.settings.window_maximized;
+                if let Some(patch) = crate::model::window::remember(&state, saved, maximized) {
+                    this.save_settings(patch, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The window is closing. Its place is written before this returns: a
+    /// window closed straight after a move would otherwise open where it
+    /// was before the move, and the app may quit before a later write.
+    pub fn window_closing(&mut self, state: bb_core::window_bounds::WindowState) {
+        // A move still waiting to be saved is older than this.
+        self.window_change += 1;
+        let saved = self.settings.window_bounds.as_ref();
+        let maximized = self.settings.window_maximized;
+        let Some(patch) = crate::model::window::remember(&state, saved, maximized) else {
+            return;
+        };
+        // A failed write only means the default place next time.
+        if let Ok(settings) = self.backend.service().settings_set(patch) {
+            self.apply_settings(settings);
+        }
+    }
+
     /// Opens a link in the system's browser or mail program. Only web and
     /// mail addresses are opened; anything else in a message is left alone.
     pub fn open_external(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -2002,7 +2052,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::store::testing::{Fixture, until, until_true};
+    use crate::store::testing::{Fixture, settle, until, until_true};
 
     #[test]
     fn the_pill_says_what_discovery_found() {
@@ -2377,6 +2427,52 @@ mod tests {
         until_true(cx, "the width saved", || {
             service.settings_get().sidebar_width == 412.0
         });
+    }
+
+    #[gpui::test]
+    fn the_windows_place_is_saved_once_it_stays_still_and_at_once_on_closing(
+        cx: &mut TestAppContext,
+    ) {
+        use bb_core::window_bounds::{Rect, WindowState};
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let at = |x: i32| WindowState {
+            normal_bounds: Rect {
+                x,
+                y: 60,
+                width: 900,
+                height: 700,
+            },
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        let service = f.backend.service().clone();
+        let saved_x = move || {
+            service
+                .settings_get()
+                .window_bounds
+                .and_then(|bounds| bounds["x"].as_i64())
+        };
+        // Dragged: a report for every step, one save at the end.
+        for x in [10, 20, 30] {
+            session.update(cx, |s, cx| s.window_moved(at(x), cx));
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(399));
+        cx.run_until_parked();
+        assert_eq!(saved_x(), None, "saved while still moving");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1));
+        until_true(cx, "the place saved", || saved_x() == Some(30));
+        // Closed straight after a move: saved before the call returns.
+        session.update(cx, |s, cx| s.window_moved(at(70), cx));
+        session.update(cx, |s, _| s.window_closing(at(80)));
+        assert_eq!(saved_x(), Some(80));
+        // The move that was waiting does not undo it.
+        settle(cx, std::time::Duration::from_millis(800));
+        assert_eq!(saved_x(), Some(80));
+        assert!(!session.read_with(cx, |s, _| s.settings().window_maximized));
     }
 
     #[gpui::test]

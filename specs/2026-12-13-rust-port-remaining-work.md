@@ -69,6 +69,7 @@ publish; their tags stay.
 | rc.26 | MCP tools list, mark all read |
 | rc.27 | View menu and filter button |
 | rc.28 | Network marks |
+| rc.29 | Window place kept across runs |
 
 ## Stage 3: composer
 
@@ -270,7 +271,9 @@ Electron sources: `src/main/*.js` (notifications, badge, flash, spellcheck,
 window bounds, single instance, tray if any), `notification-click.js`,
 `focus-read.js`, `type-read.js`.
 
-- [ ] 7.1 Window bounds kept across runs; single instance.
+- [x] 7.1 Window bounds kept across runs. No single instance: the
+  Electron app has none (`main.js` never asks for the lock), so a
+  second copy opens a second window there too.
 - [ ] 7.2 Desktop notifications by the saved settings; click opens the chat.
 - [ ] 7.3 Taskbar badge and flash.
 - [ ] 7.4 Spellcheck in the message box.
@@ -697,3 +700,12 @@ From the rc.28 review (network marks):
   hard to read, as in the Electron app.
 - The chat heading's picture is 38 pixels; the Electron app's is 46.
 - Not tested: the badge in the chat heading.
+
+Window place (rc.29), not checked on a real desktop:
+- That Windows opens the window maximized when asked to.
+- The saved place on a desktop whose displays have different scales.
+  The Electron app sets the bounds a second time after the window
+  exists for this; the port does not.
+- That moving the window, and not only resizing it, is reported.
+- The settings are separate from the Electron app's after the first
+  launch, so the two apps keep their own window places.

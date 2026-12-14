@@ -23,3 +23,4 @@ pub mod theme;
 pub mod thread;
 pub mod thread_search;
 pub mod viewer;
+pub mod window;

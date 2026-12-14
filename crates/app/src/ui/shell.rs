@@ -140,6 +140,13 @@ impl Shell {
             });
         })
         .detach();
+        // Where the window is, kept for the next run.
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let state = crate::ui::window::state_of(window);
+            this.session
+                .update(cx, |session, cx| session.window_moved(state, cx));
+        })
+        .detach();
         let menu = cx.new(|cx| MenuBar::new(session.clone(), cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -603,7 +610,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::store::testing::{Fixture, until};
+    use crate::store::testing::{Fixture, until, until_true};
 
     #[gpui::test]
     fn the_shell_shows_the_connect_screen_until_signed_in(cx: &mut TestAppContext) {
@@ -629,6 +636,28 @@ mod tests {
             window.read_with(cx, |shell, cx| shell.showing(cx)).unwrap(),
             Showing::Main
         );
+    }
+
+    #[gpui::test]
+    fn resizing_the_window_saves_its_place(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.run_until_parked();
+        let vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(gpui::size(gpui::px(910.), gpui::px(640.)));
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        let service = f.backend.service().clone();
+        until_true(cx, "the size saved", || {
+            service
+                .settings_get()
+                .window_bounds
+                .is_some_and(|bounds| bounds["width"] == 910 && bounds["height"] == 640)
+        });
     }
 
     #[gpui::test]
