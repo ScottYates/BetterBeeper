@@ -21,6 +21,9 @@ pub struct Avatars {
     backend: Backend,
     resolved: HashMap<String, (PathBuf, u64)>,
     asked: HashSet<String>,
+    /// Chat pictures that are GIFs. They are not drawn: the plain picture
+    /// element unpacks a GIF with no limit on memory or time.
+    refused: HashSet<String>,
     clock: u64,
     opener: Opener,
     /// How often each file that was not found has been asked for.
@@ -64,12 +67,18 @@ impl Avatars {
             backend,
             resolved: HashMap::new(),
             asked: HashSet::new(),
+            refused: HashSet::new(),
             clock: 0,
             opener: Box::new(system_open),
             tries: HashMap::new(),
             opening: HashSet::new(),
             problem: None,
         }
+    }
+
+    /// How many chat pictures were refused for being GIFs.
+    pub fn refused(&self) -> usize {
+        self.refused.len()
     }
 
     pub fn len(&self) -> usize {
@@ -89,20 +98,21 @@ impl Avatars {
         }
         // The address is also the id: that is what Beeper is asked to
         // download when the picture is not a local file.
-        self.lookup(src_url, json!({"srcURL": src_url, "id": src_url}), cx)
+        self.lookup(src_url, json!({"srcURL": src_url, "id": src_url}), true, cx)
     }
 
     /// The file an attachment is in, if that is known. `source` is the
     /// attachment as Beeper sent it. Asked for and remembered as `get` does.
     pub fn attachment(&mut self, source: &str, cx: &mut Context<Self>) -> Option<PathBuf> {
         let attachment = serde_json::from_str(source).ok()?;
-        self.lookup(source, attachment, cx)
+        self.lookup(source, attachment, false, cx)
     }
 
     fn lookup(
         &mut self,
         key: &str,
         attachment: serde_json::Value,
+        chat_picture: bool,
         cx: &mut Context<Self>,
     ) -> Option<PathBuf> {
         self.clock += 1;
@@ -112,14 +122,28 @@ impl Avatars {
         }
         if self.asked.insert(key.to_owned()) {
             let key = key.to_owned();
-            let work = self.backend.run(|service| async move {
+            let work = self.backend.run(move |service| async move {
                 let attachment: Attachment = serde_json::from_value(attachment).ok()?;
-                service.assets_resolve(&attachment).await.path
+                let path = service.assets_resolve(&attachment).await.path?;
+                // A chat picture goes to the plain picture element, so it
+                // must not be a GIF. What the bytes are decides.
+                let gif = chat_picture && {
+                    use std::io::Read as _;
+                    let mut head = [0u8; 4];
+                    std::fs::File::open(&path)
+                        .and_then(|mut file| file.read_exact(&mut head))
+                        .is_ok()
+                        && &head == b"GIF8"
+                };
+                Some((path, gif))
             });
             cx.spawn(async move |this, cx| {
-                let path = work.await.flatten();
-                this.update(cx, |this, cx| match path {
-                    Some(path) => {
+                let found = work.await.flatten();
+                this.update(cx, |this, cx| match found {
+                    Some((_, true)) => {
+                        this.refused.insert(key);
+                    }
+                    Some((path, false)) => {
                         this.remember(key, path);
                         cx.notify();
                     }
@@ -494,5 +518,34 @@ mod tests {
             a.open(&source, OpenAction::Launch, cx);
         });
         until(cx, &avatars, |a| a.problem() == Some("No app opens this."));
+    }
+
+    #[gpui::test]
+    fn a_chat_picture_that_is_a_gif_is_never_handed_to_the_view(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let media = f.root.path().join("BeeperTexts").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        // Named as a PNG: what the bytes are decides.
+        let gif = media.join("face.png");
+        std::fs::write(&gif, b"GIF89a\x01\x00\x01\x00 and so on").unwrap();
+        let url = gif.to_string_lossy().into_owned();
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
+        until(cx, &avatars, |a| a.refused() == 1);
+        assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
+        assert_eq!(avatars.read_with(cx, |a, _| a.len()), 0);
+        // It is not asked for again.
+        let asked = f.fake.requests_to("/v1/assets/download").len();
+        for _ in 0..5 {
+            avatars.update(cx, |a, cx| a.get(&url, cx));
+        }
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(100));
+        assert_eq!(f.fake.requests_to("/v1/assets/download").len(), asked);
+        assert_eq!(avatars.read_with(cx, |a, _| a.refused()), 1);
+        // As an attachment in a thread the same file is found: there the
+        // app draws a GIF itself.
+        let source = serde_json::json!({"id": "a1", "srcURL": url}).to_string();
+        avatars.update(cx, |a, cx| a.attachment(&source, cx));
+        until(cx, &avatars, |a| a.len() == 1);
     }
 }
