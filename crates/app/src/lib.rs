@@ -102,8 +102,10 @@ pub fn run_with(
         let settings = session.read(cx).settings().clone();
         ui::theme::sync(&settings, true, cx);
 
+        let (window_bounds, display_id) = ui::window::opening_bounds(&settings, cx);
         let options = WindowOptions {
-            window_bounds: Some(ui::window::opening_bounds(&settings, cx)),
+            window_bounds: Some(window_bounds),
+            display_id,
             titlebar: Some(TitlebarOptions {
                 title: Some(PRODUCT.into()),
                 ..Default::default()
@@ -392,6 +394,16 @@ pub fn run_with(
                 session.open_settings(cx);
             }
         });
+        // The Quit command and the system shutting down do not close the
+        // window first, so its place is written here too.
+        cx.on_app_quit({
+            let session = session.clone();
+            move |cx| {
+                session.update(cx, |session, _| session.flush_window());
+                async {}
+            }
+        })
+        .detach();
         cx.on_window_closed({
             let session = session.clone();
             move |cx, _| {

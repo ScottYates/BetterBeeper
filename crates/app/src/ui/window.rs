@@ -4,9 +4,9 @@
 
 use bb_core::settings::Settings;
 use bb_core::window_bounds::{Display, Rect, WindowState};
-use gpui::{App, Bounds, Pixels, Window, WindowBounds, point, px, size};
+use gpui::{App, Bounds, DisplayId, Pixels, Window, WindowBounds, point, px, size};
 
-use crate::model::window::{DEFAULT_HEIGHT, DEFAULT_WIDTH, opening};
+use crate::model::window::{DEFAULT_HEIGHT, DEFAULT_WIDTH, looks_minimized, opening};
 
 fn rect_of(bounds: Bounds<Pixels>) -> Rect {
     let whole = |value: Pixels| f32::from(value).round() as i32;
@@ -39,38 +39,105 @@ pub fn displays(cx: &App) -> Vec<Display> {
 }
 
 /// Where the main window opens: where it was left, or the default size in
-/// the middle of the screen.
-pub fn opening_bounds(settings: &Settings, cx: &App) -> WindowBounds {
-    let (rect, maximized) = opening(
+/// the middle of the screen. With it, the display to open on; the window
+/// system needs to be told, or it takes the place for one on the primary
+/// display.
+pub fn opening_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let all = cx.displays();
+    let (placement, maximized) = opening(
         settings.window_bounds.as_ref(),
         settings.window_maximized,
         &displays(cx),
     );
-    let bounds = match rect {
-        Some(rect) => bounds_of(rect),
-        None => Bounds::centered(None, size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)), cx),
+    let (bounds, display) = match placement {
+        Some(placement) => (
+            bounds_of(placement.rect),
+            all.get(placement.display).map(|display| display.id()),
+        ),
+        None => (
+            Bounds::centered(None, size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)), cx),
+            None,
+        ),
     };
-    if maximized {
+    let bounds = if maximized {
         WindowBounds::Maximized(bounds)
     } else {
         WindowBounds::Windowed(bounds)
-    }
+    };
+    (bounds, display)
 }
 
 /// What the window says about itself. A maximized or full-screen window
-/// gives the rectangle it goes back to.
+/// gives the rectangle it goes back to, where the window system knows it.
 pub fn state_of(window: &Window) -> WindowState {
     let (bounds, maximized, fullscreen) = match window.window_bounds() {
         WindowBounds::Windowed(bounds) => (bounds, false, false),
         WindowBounds::Maximized(bounds) => (bounds, true, false),
         WindowBounds::Fullscreen(bounds) => (bounds, false, true),
     };
+    // The window does not say that it is minimized. On Windows it reads as
+    // a plain window then, also when it was maximized before.
+    let now = window.bounds();
+    let room = window.viewport_size();
+    let minimized = looks_minimized(
+        f32::from(now.origin.x),
+        f32::from(now.origin.y),
+        f32::from(room.width),
+        f32::from(room.height),
+    );
     WindowState {
         normal_bounds: rect_of(bounds),
         maximized,
-        // The window does not say. A minimized window on Windows still
-        // gives the rectangle it goes back to, so nothing wrong is saved.
-        minimized: false,
+        minimized,
         fullscreen,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_window_opens_on_a_display_that_is_there(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let first = cx.displays()[0].clone();
+            let on = first.bounds();
+            let mut settings = Settings::default();
+            // Nothing saved: the default size, on no display in particular.
+            let (bounds, display) = opening_bounds(&settings, cx);
+            let WindowBounds::Windowed(bounds) = bounds else {
+                panic!("not windowed");
+            };
+            assert_eq!(bounds.size, size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT)));
+            assert_eq!(display, None);
+            // A saved place: that place, maximized, on its display.
+            let x = f32::from(on.origin.x).round() as i32 + 40;
+            let y = f32::from(on.origin.y).round() as i32 + 60;
+            settings.window_bounds = Some(
+                Rect {
+                    x,
+                    y,
+                    width: 900,
+                    height: 700,
+                }
+                .to_value(),
+            );
+            settings.window_maximized = true;
+            let (bounds, display) = opening_bounds(&settings, cx);
+            let WindowBounds::Maximized(bounds) = bounds else {
+                panic!("not maximized");
+            };
+            assert_eq!(
+                rect_of(bounds),
+                Rect {
+                    x,
+                    y,
+                    width: 900,
+                    height: 700
+                }
+            );
+            assert_eq!(display, Some(first.id()));
+        });
     }
 }

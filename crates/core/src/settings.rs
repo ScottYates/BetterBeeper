@@ -148,12 +148,16 @@ impl Settings {
 /// `settings.json` in a data folder.
 pub struct SettingsStore {
     file: PathBuf,
+    /// Held across a write, so two writers cannot lose each other's change
+    /// or share the temporary file.
+    writing: std::sync::Mutex<()>,
 }
 
 impl SettingsStore {
     pub fn new(dir: &Path) -> Self {
         SettingsStore {
             file: dir.join("settings.json"),
+            writing: std::sync::Mutex::new(()),
         }
     }
 
@@ -192,6 +196,10 @@ impl SettingsStore {
     /// Applies `patch` and writes the whole file, through a temporary file
     /// and a rename so a crash cannot leave half a file behind.
     pub fn write(&self, patch: Map<String, Value>) -> Result<Settings> {
+        let _writing = self
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut payload = self.merged();
         for (key, value) in patch {
             payload.insert(key, value);

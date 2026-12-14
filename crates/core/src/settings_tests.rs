@@ -201,3 +201,30 @@ fn pins_and_lists_are_read() {
     assert_eq!(read.archived_chats, ["n1"]);
     assert_eq!(read.hidden_messages, ["m1", "m2"]);
 }
+
+#[test]
+fn writes_from_two_threads_do_not_lose_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(SettingsStore::new(dir.path()));
+    let writers: Vec<_> = (0..4)
+        .map(|writer| {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                for step in 0..40 {
+                    let key = format!("key{writer}_{step}");
+                    store.write(patch(json!({ key: step }))).unwrap();
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let raw = store.raw();
+    for writer in 0..4 {
+        for step in 0..40 {
+            let key = format!("key{writer}_{step}");
+            assert_eq!(raw.get(&key), Some(&json!(step)), "{key} was lost");
+        }
+    }
+}

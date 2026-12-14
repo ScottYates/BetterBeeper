@@ -79,7 +79,13 @@ impl MenuBar {
 /// Does a menu command, from the menu or from its key.
 pub fn run(session: &Entity<Session>, command: Command, cx: &mut gpui::App) {
     match command {
-        Command::Quit => cx.quit(),
+        Command::Quit => {
+            // Quitting does not close the window first, so what closing
+            // does is done here.
+            session.update(cx, |session, _| session.flush_window());
+            session.read(cx).backend().service().shutdown();
+            cx.quit();
+        }
         Command::Settings => session.update(cx, |session, cx| session.open_settings(cx)),
         other => {
             session.update(cx, |session, cx| session.run_command(other, cx));

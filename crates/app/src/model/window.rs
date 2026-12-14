@@ -4,7 +4,7 @@
 //! app's `main.js`.
 
 use bb_core::window_bounds::{
-    Display, Minimum, Rect, WindowState, bounds_to_remember, resolve_window_bounds,
+    Display, Minimum, Rect, WindowState, bounds_to_remember, overlap, resolve_window_bounds,
 };
 use serde_json::{Map, Value};
 
@@ -12,37 +12,115 @@ use serde_json::{Map, Value};
 pub const SAVE_DELAY_MS: u64 = 400;
 
 /// The size the window opens at when nothing is saved.
-pub const DEFAULT_WIDTH: f32 = 1100.0;
-pub const DEFAULT_HEIGHT: f32 = 720.0;
+pub const DEFAULT_WIDTH: f32 = 1360.0;
+pub const DEFAULT_HEIGHT: f32 = 900.0;
+
+/// Where the window opens: the rectangle, and which of the displays it
+/// is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub rect: Rect,
+    /// An index into the displays that were given.
+    pub display: usize,
+}
+
+fn middle(rect: &Rect) -> (i32, i32) {
+    (rect.x + rect.width / 2, rect.y + rect.height / 2)
+}
+
+fn holds(display: &Display, (x, y): (i32, i32)) -> bool {
+    let b = display.bounds;
+    x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+}
 
 /// Where to open the window and whether to maximize it, from what was
-/// saved. No rectangle means the default size, centred.
+/// saved. No placement means the default size, centred.
+///
+/// The rectangle is the core's: where the window was left, or the middle
+/// of the primary display when its own display is gone. One thing is
+/// added. The window system opens a window at a size and place of its own
+/// when the middle of the rectangle asked for is not on the display asked
+/// for. So the display is the one the middle is on, and a rectangle whose
+/// middle is on none is moved just far enough to put it on one.
 pub fn opening(
     saved: Option<&Value>,
     maximized: bool,
     displays: &[Display],
-) -> (Option<Rect>, bool) {
-    (
-        resolve_window_bounds(saved, displays, Minimum::default()),
-        maximized,
-    )
+) -> (Option<Placement>, bool) {
+    let Some(mut rect) = resolve_window_bounds(saved, displays, Minimum::default()) else {
+        return (None, maximized);
+    };
+    let covered = |display: &Display| {
+        let (width, height) = overlap(&rect, &display.bounds);
+        i64::from(width) * i64::from(height)
+    };
+    let centre = middle(&rect);
+    let on = displays
+        .iter()
+        .enumerate()
+        .filter(|(_, display)| holds(display, centre))
+        .max_by_key(|(_, display)| covered(display))
+        .map(|(index, _)| index);
+    let display = match on {
+        Some(index) => index,
+        None => {
+            let Some((index, home)) = displays
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, display)| covered(display))
+            else {
+                return (None, maximized);
+            };
+            let b = home.bounds;
+            let x = centre.0.clamp(b.x, b.x + b.width - 1);
+            let y = centre.1.clamp(b.y, b.y + b.height - 1);
+            rect.x += x - centre.0;
+            rect.y += y - centre.1;
+            index
+        }
+    };
+    (Some(Placement { rect, display }), maximized)
 }
 
-/// What to write about the window as it is now. Nothing when it is
-/// minimized or full screen, or when this is what is saved already.
-pub fn remember(
+/// What to keep about the window as it is now: its rectangle and whether
+/// it is maximized. Nothing when it is minimized or full screen.
+///
+/// A maximized window is kept with the place it goes back to. Not every
+/// window system reports that place, so it is the last one the window had
+/// while it was not maximized, or else the place already saved.
+pub fn place(
     state: &WindowState,
+    last_windowed: Option<Rect>,
     saved: Option<&Value>,
-    saved_maximized: bool,
-) -> Option<Map<String, Value>> {
+) -> Option<(Rect, bool)> {
     let (rect, maximized) = bounds_to_remember(Some(state))?;
-    if saved.and_then(Rect::from_value) == Some(rect) && saved_maximized == maximized {
-        return None;
+    if !maximized {
+        return Some((rect, false));
     }
+    let before = last_windowed
+        .or_else(|| saved.and_then(Rect::from_value))
+        .unwrap_or(rect);
+    Some((before, true))
+}
+
+/// Whether this place is what the settings hold already.
+pub fn is_saved(place: (Rect, bool), saved: Option<&Value>, saved_maximized: bool) -> bool {
+    saved.and_then(Rect::from_value) == Some(place.0) && saved_maximized == place.1
+}
+
+/// The settings to write for a place.
+pub fn patch((rect, maximized): (Rect, bool)) -> Map<String, Value> {
     let mut patch = Map::new();
     patch.insert("windowBounds".to_owned(), rect.to_value());
     patch.insert("windowMaximized".to_owned(), Value::Bool(maximized));
-    Some(patch)
+    patch
+}
+
+/// Whether a window with this origin and this much room to draw in is
+/// minimized. Windows moves a minimized window to -32000, -32000, which
+/// is still below -10000 on a display scaled to 300%.
+pub fn looks_minimized(x: f32, y: f32, width: f32, height: f32) -> bool {
+    (x < -10000.0 && y < -10000.0) || width <= 0.0 || height <= 0.0
 }
 
 #[cfg(test)]
@@ -50,9 +128,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn display() -> Display {
+    fn display_at(x: i32, primary: bool) -> Display {
         let bounds = Rect {
-            x: 0,
+            x,
             y: 0,
             width: 1920,
             height: 1080,
@@ -63,11 +141,26 @@ mod tests {
                 height: 1040,
                 ..bounds
             },
-            primary: true,
+            primary,
         }
     }
 
-    const PLACE: fn() -> Value = || json!({"x": 40, "y": 60, "width": 900, "height": 700});
+    fn display() -> Display {
+        display_at(0, true)
+    }
+
+    fn rect(x: i32, y: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width: 900,
+            height: 700,
+        }
+    }
+
+    fn saved(x: i32, y: i32) -> Value {
+        rect(x, y).to_value()
+    }
 
     fn windowed(rect: Rect) -> WindowState {
         WindowState {
@@ -85,68 +178,104 @@ mod tests {
 
     #[test]
     fn the_window_opens_where_it_was_left() {
-        let saved = PLACE();
-        let rect = Rect {
-            x: 40,
-            y: 60,
-            width: 900,
-            height: 700,
+        let place = Placement {
+            rect: rect(40, 60),
+            display: 0,
         };
         assert_eq!(
-            opening(Some(&saved), true, &[display()]),
-            (Some(rect), true)
+            opening(Some(&saved(40, 60)), true, &[display()]),
+            (Some(place), true)
         );
         // Its display is gone: it comes onto the primary one.
-        let gone = json!({"x": 5000, "y": 60, "width": 900, "height": 700});
-        let (placed, maximized) = opening(Some(&gone), false, &[display()]);
-        assert_eq!(
-            placed,
-            Some(Rect {
-                x: 510,
-                y: 170,
-                width: 900,
-                height: 700
-            })
-        );
+        let (placed, maximized) = opening(Some(&saved(5000, 60)), false, &[display()]);
+        assert_eq!(placed.unwrap().rect, rect(510, 170));
         assert!(!maximized);
     }
 
     #[test]
-    fn a_moved_window_is_remembered_and_an_unmoved_one_is_not_written() {
-        let rect = Rect {
-            x: 40,
-            y: 60,
-            width: 900,
-            height: 700,
-        };
-        let patch = remember(&windowed(rect), None, false).unwrap();
+    fn the_window_opens_on_the_display_it_was_left_on() {
+        let two = [display_at(0, true), display_at(1920, false)];
+        let (placed, _) = opening(Some(&saved(2100, 60)), false, &two);
         assert_eq!(
-            Value::Object(patch.clone()),
-            json!({
-                "windowBounds": {"x": 40, "y": 60, "width": 900, "height": 700},
-                "windowMaximized": false,
+            placed,
+            Some(Placement {
+                rect: rect(2100, 60),
+                display: 1
             })
         );
-        // The same again: nothing to write.
-        let saved = PLACE();
-        assert!(remember(&windowed(rect), Some(&saved), false).is_none());
-        // Maximized: the place from before is kept with the flag.
-        let maximized = WindowState {
+        // Over the seam: the display its middle is on.
+        let (placed, _) = opening(Some(&saved(1400, 60)), false, &two);
+        assert_eq!(placed.unwrap().display, 0);
+        let (placed, _) = opening(Some(&saved(1500, 60)), false, &two);
+        assert_eq!(placed.unwrap().display, 1);
+    }
+
+    #[test]
+    fn a_window_mostly_off_the_screen_is_brought_in_until_its_middle_shows() {
+        // The window would be opened at another size and place otherwise.
+        let (placed, _) = opening(Some(&saved(-600, 800)), false, &[display()]);
+        let placed = placed.unwrap();
+        assert_eq!(placed.display, 0);
+        assert_eq!(placed.rect, rect(-450, 729));
+        // Half or less over the edge: left where it was.
+        let (placed, _) = opening(Some(&saved(-300, 500)), false, &[display()]);
+        assert_eq!(placed.unwrap().rect, rect(-300, 500));
+    }
+
+    #[test]
+    fn what_is_kept_about_a_window() {
+        let here = rect(40, 60);
+        assert_eq!(place(&windowed(here), None, None), Some((here, false)));
+        // Maximized: the place it had before, which is the last one it
+        // reported while it was not maximized.
+        let big = WindowState {
             maximized: true,
-            ..windowed(rect)
+            ..windowed(rect(0, 0))
         };
-        let patch = remember(&maximized, Some(&saved), false).unwrap();
-        assert_eq!(patch["windowMaximized"], json!(true));
+        assert_eq!(place(&big, Some(here), None), Some((here, true)));
+        // None reported in this run: the place that is saved.
+        assert_eq!(
+            place(&big, None, Some(&saved(7, 8))),
+            Some((rect(7, 8), true))
+        );
+        // Nothing known: what the window says.
+        assert_eq!(place(&big, None, None), Some((rect(0, 0), true)));
         // Full screen or minimized: what is saved stays.
         let full = WindowState {
             fullscreen: true,
-            ..windowed(Rect::default())
+            ..windowed(here)
         };
-        assert!(remember(&full, Some(&saved), false).is_none());
+        assert_eq!(place(&full, None, None), None);
         let small = WindowState {
             minimized: true,
-            ..windowed(Rect::default())
+            ..windowed(here)
         };
-        assert!(remember(&small, Some(&saved), false).is_none());
+        assert_eq!(place(&small, None, None), None);
+    }
+
+    #[test]
+    fn a_place_is_written_as_the_electron_app_writes_it() {
+        assert_eq!(
+            Value::Object(patch((rect(40, 60), true))),
+            json!({
+                "windowBounds": {"x": 40, "y": 60, "width": 900, "height": 700},
+                "windowMaximized": true,
+            })
+        );
+        assert!(is_saved((rect(40, 60), true), Some(&saved(40, 60)), true));
+        assert!(!is_saved((rect(40, 60), true), Some(&saved(40, 60)), false));
+        assert!(!is_saved((rect(41, 60), true), Some(&saved(40, 60)), true));
+        assert!(!is_saved((rect(40, 60), false), None, false));
+    }
+
+    #[test]
+    fn a_minimized_window_is_known_by_where_windows_puts_it() {
+        // Windows parks a minimized window far off the screen; at 300% the
+        // -32000 it uses comes out as -10667.
+        assert!(looks_minimized(-32000.0, -32000.0, 160.0, 28.0));
+        assert!(looks_minimized(-10667.0, -10667.0, 160.0, 28.0));
+        assert!(looks_minimized(0.0, 0.0, 0.0, 0.0));
+        assert!(!looks_minimized(-600.0, 40.0, 900.0, 700.0));
+        assert!(!looks_minimized(-3840.0, -2160.0, 900.0, 700.0));
     }
 }

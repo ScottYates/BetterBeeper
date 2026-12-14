@@ -701,11 +701,28 @@ From the rc.28 review (network marks):
 - The chat heading's picture is 38 pixels; the Electron app's is 46.
 - Not tested: the badge in the chat heading.
 
-Window place (rc.29), not checked on a real desktop:
-- That Windows opens the window maximized when asked to.
-- The saved place on a desktop whose displays have different scales.
-  The Electron app sets the bounds a second time after the window
-  exists for this; the port does not.
-- That moving the window, and not only resizing it, is reported.
+Window place (rc.29), from its review. Nothing here was run on Windows:
+- A window more than half over a screen edge opens moved in until its
+  middle is on the display. The window system opens a window at a size
+  and place of its own otherwise. The Electron app leaves it where it
+  was.
+- Displays with different scales: each display and each window is
+  measured in its own scale, so the displays' rectangles can overlap or
+  leave gaps, and a window near the seam can open on the other display.
+  The place can also shift by a pixel at 125% or 150%, and by a few when
+  the window opens on a display with another scale.
+- A taskbar on the top or left edge: the place is kept, but the first
+  run opens lower or further right by the taskbar's thickness.
+- A maximized window keeps the last place it had while it was not
+  maximized, since X11 reports the whole maximized rectangle. On Wayland
+  only the size comes back; the compositor places the window.
+- A minimized window is known by the far-off place Windows gives it.
+  Not checked: that this is what the window reports there.
+- A save that finishes after the one made on closing can leave the
+  older place in memory. The file is right, and the app is quitting.
+- The default size is now the Electron app's 1360 by 900.
+- Not tested: the wiring in `lib.rs` (closing, quitting, the display
+  asked for), a maximized report through the views, more than one
+  display through gpui.
 - The settings are separate from the Electron app's after the first
   launch, so the two apps keep their own window places.
