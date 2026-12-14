@@ -13,16 +13,16 @@ use bb_core::share::{
     share_text, shareable_chats,
 };
 use bb_core::share_queue::{
-    Outcome, OutcomeState, PlanEntry, ShareIo, Target, build_plan, chat_target, deliver_plan,
-    ordered_targets, plan_send_count, retryable_targets, run_summary, selection_summary,
-    sent_summary, target_key, toggle_selection, unsent_targets,
+    Outcome, OutcomeState, PlanEntry, ShareIo, Target, TargetKind, build_plan, chat_target,
+    contact_target, deliver_plan, ordered_targets, plan_send_count, retryable_targets, run_summary,
+    selection_summary, sent_summary, target_key, toggle_selection, unsent_targets,
 };
 use gpui::{Context, Entity};
 use serde_json::Value;
 
 use crate::model::share::{
-    NOTHING_TO_SEND, SOME_DID_NOT_GO, STOPPING_TEXT, files_line, from_line, list_summary,
-    merge_outcomes, send_label, state_text,
+    CONTACT_LIMIT, CONTACT_REST_MS, NOTHING_TO_SEND, SOME_DID_NOT_GO, STOPPING_TEXT, contact_sub,
+    files_line, from_line, list_summary, merge_outcomes, send_label, state_text,
 };
 use crate::store::session::Session;
 
@@ -47,6 +47,8 @@ pub struct RunRow {
 struct Io {
     service: Service,
     stop: Arc<AtomicBool>,
+    /// The account a chat with a contact is started in.
+    account: String,
 }
 
 impl ShareIo for Io {
@@ -54,10 +56,26 @@ impl ShareIo for Io {
         self.stop.load(Ordering::SeqCst)
     }
 
-    async fn resolve_chat(&self, _entry: &PlanEntry) -> Result<String, String> {
-        // Only chats can be picked so far. Contacts come with the people
-        // stage.
-        Err("Sharing with a contact is not available yet.".to_owned())
+    async fn resolve_chat(&self, entry: &PlanEntry) -> Result<String, String> {
+        if entry.kind != TargetKind::Contact {
+            return Err(String::new());
+        }
+        // The chat is started empty and the message is sent into it like
+        // into any other. Beeper takes an opening message with a new chat,
+        // but with an attachment first the text would then go out twice.
+        let request = bb_core::client::CreateChat {
+            account_id: self.account.clone(),
+            chat_type: "single".to_owned(),
+            participant_ids: vec![entry.id.clone()],
+            title: None,
+            message_text: None,
+        };
+        let created = self
+            .service
+            .chats_create(&request)
+            .await
+            .map_err(|error| error.to_string())?;
+        crate::model::new_chat::created_id(&created).ok_or_else(String::new)
     }
 
     async fn reupload(&self, attachment: &Attachment) -> Result<Value, String> {
@@ -94,6 +112,15 @@ pub struct ShareStore {
     text: String,
     query: String,
     selected: Vec<String>,
+    /// The contacts the search found, each with the line under its name.
+    contacts: Vec<(Target, String)>,
+    /// Every contact found so far: one that was ticked stays a
+    /// destination when the search moves on.
+    known_contacts: Vec<Target>,
+    contacts_searching: bool,
+    /// Counts the contact searches. An answer to an earlier one is not
+    /// shown.
+    contacts_asked: u64,
     /// The destinations of the run so far, in the order they were shown.
     run: Vec<(String, String)>,
     outcomes: Vec<Outcome>,
@@ -113,6 +140,10 @@ impl ShareStore {
             text,
             query: String::new(),
             selected: Vec::new(),
+            contacts: Vec::new(),
+            known_contacts: Vec::new(),
+            contacts_searching: false,
+            contacts_asked: 0,
             run: Vec::new(),
             outcomes: Vec::new(),
             running: false,
@@ -139,10 +170,92 @@ impl ShareStore {
     }
 
     pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        if !self.busy && self.query != query {
-            self.query = query.to_owned();
-            cx.notify();
+        if self.busy || self.query == query {
+            return;
         }
+        self.query = query.to_owned();
+        cx.notify();
+        // Contacts only once there is something to search for: everyone
+        // Beeper has synced is a long list nobody asked to scroll.
+        self.contacts_asked += 1;
+        let asked = self.contacts_asked;
+        self.contacts.clear();
+        let wanted = self.query.trim().to_owned();
+        let account =
+            crate::model::new_chat::first_account(self.session.read(cx).state().accounts());
+        let Some(account) = account.filter(|_| !wanted.is_empty()) else {
+            self.contacts_searching = false;
+            return;
+        };
+        self.contacts_searching = true;
+        let rest = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(CONTACT_REST_MS));
+        let backend = self.session.read(cx).backend().clone();
+        cx.spawn(async move |this, cx| {
+            rest.await;
+            // Typed on in the meantime: that typing asks for itself.
+            if this
+                .read_with(cx, |this, _| this.contacts_asked != asked)
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let answer = backend
+                .run(move |service| async move {
+                    let paging = bb_core::client::Paging {
+                        limit: Some(CONTACT_LIMIT),
+                        ..Default::default()
+                    };
+                    service
+                        .contacts_list(&account, Some(&wanted), &paging)
+                        .await
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.contacts_asked != asked {
+                    return;
+                }
+                this.contacts_searching = false;
+                let items = match &answer {
+                    Some(Ok(answer)) => answer.get("items").and_then(Value::as_array).cloned(),
+                    _ => None,
+                }
+                .unwrap_or_default();
+                for item in items {
+                    let Ok(contact) = serde_json::from_value::<bb_core::model::Participant>(item)
+                    else {
+                        continue;
+                    };
+                    let filled =
+                        |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+                    let label = filled(&contact.full_name)
+                        .or_else(|| filled(&contact.username))
+                        .or_else(|| filled(&contact.phone_number))
+                        .unwrap_or_else(|| "Contact".to_owned());
+                    let target = contact_target(&contact, Some(&label));
+                    if target.id.is_empty() {
+                        continue;
+                    }
+                    let detail = filled(&contact.username)
+                        .or_else(|| filled(&contact.phone_number))
+                        .or_else(|| filled(&contact.email))
+                        .unwrap_or_default();
+                    let key = target_key(&target);
+                    if !this
+                        .known_contacts
+                        .iter()
+                        .any(|known| target_key(known) == key)
+                    {
+                        this.known_contacts.push(target.clone());
+                    }
+                    this.contacts.push((target, contact_sub(&detail)));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Who the message is from and where.
@@ -216,6 +329,7 @@ impl ShareStore {
             .chat_list()
             .iter()
             .map(|chat| chat_target(chat, Some(&chat_display_name(chat))))
+            .chain(self.known_contacts.iter().cloned())
             .collect()
     }
 
@@ -243,10 +357,37 @@ impl ShareStore {
             .collect()
     }
 
+    /// The contacts the search found. Ticking one starts a chat with it
+    /// when the run reaches it.
+    pub fn contact_rows(&self) -> Vec<ShareRow> {
+        self.contacts
+            .iter()
+            .map(|(target, sub)| {
+                let key = target_key(target);
+                ShareRow {
+                    selected: self.selected.contains(&key),
+                    key,
+                    title: target.label.clone(),
+                    sub: sub.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether contacts are being searched for.
+    pub fn contacts_searching(&self) -> bool {
+        self.contacts_searching
+    }
+
     /// The line under the list.
     pub fn list_summary(&self, cx: &gpui::App) -> String {
         let (chats, read_only) = self.candidates(cx);
-        list_summary(chats.len(), read_only, self.query.trim())
+        list_summary(
+            chats.len(),
+            self.contact_rows().len(),
+            read_only,
+            self.query.trim(),
+        )
     }
 
     pub fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -411,11 +552,33 @@ impl ShareStore {
         }
         cx.notify();
         let stop = self.stop.clone();
+        // A chat with a contact is started in the account of the chat the
+        // message is from, else in the first connected one.
+        let account = self
+            .source
+            .as_ref()
+            .and_then(|chat| chat.account_id.clone())
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                crate::model::new_chat::first_account(self.session.read(cx).state().accounts())
+            })
+            .unwrap_or_default();
+        let started_chats = plan.iter().any(|entry| entry.kind == TargetKind::Contact);
         let work = self
             .session
             .read(cx)
             .backend()
-            .run(move |service| async move { deliver_plan(&plan, &Io { service, stop }).await });
+            .run(move |service| async move {
+                deliver_plan(
+                    &plan,
+                    &Io {
+                        service,
+                        stop,
+                        account,
+                    },
+                )
+                .await
+            });
         cx.spawn(async move |this, cx| {
             let outcomes = work.await.unwrap_or_default();
             this.update(cx, |this, cx| {
@@ -425,6 +588,10 @@ impl ShareStore {
                 let (failed, stopped) = (this.failed(), this.stopped());
                 let outcomes = this.outcomes.clone();
                 this.session.update(cx, |session, cx| {
+                    // Chats that were started are fetched into the list.
+                    if started_chats {
+                        session.load_chats(cx);
+                    }
                     if failed == 0 && stopped == 0 {
                         // All of it went: the dialog closes and a toast
                         // says where to.
@@ -670,5 +837,155 @@ mod tests {
         until_true(cx, "both arrived", || {
             posts(&f, "c3").len() == 1 && posts(&f, "c1").len() == 1
         });
+    }
+
+    /// The chats Beeper was asked to create.
+    fn creates(f: &Fixture) -> Vec<Value> {
+        f.fake
+            .requests_to("/v1/chats")
+            .into_iter()
+            .filter(|r| r.method == "POST")
+            .map(|r| r.body)
+            .collect()
+    }
+
+    /// Lets the rest after typing pass, on the test's clock.
+    fn rest(cx: &mut TestAppContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+
+    fn with_contacts(cx: &mut TestAppContext) -> (Fixture, Entity<Session>, Entity<ShareStore>) {
+        let (f, session, share) = sharing(cx);
+        f.fake
+            .seed_contact(json!({"id": "@ana:x", "fullName": "Ana Keller", "username": "ana.k"}));
+        f.fake
+            .seed_contact(json!({"userID": "@andre:x", "fullName": "Andre Silva"}));
+        f.fake.seed_contact(json!({"fullName": "Anonymous, no id"}));
+        (f, session, share)
+    }
+
+    #[gpui::test]
+    fn a_search_also_finds_contacts_once_the_typing_has_rested(cx: &mut TestAppContext) {
+        let (f, _session, share) = with_contacts(cx);
+        let searches = |f: &Fixture| {
+            f.fake
+                .requests()
+                .into_iter()
+                .filter(|r| r.path.ends_with("/contacts/list"))
+                .collect::<Vec<_>>()
+        };
+        // With nothing typed no contacts are asked for.
+        assert!(share.read_with(cx, |s, _| s.contact_rows().is_empty()));
+        share.update(cx, |s, cx| s.set_query("an", cx));
+        rest(cx);
+        until(cx, &share, |s| !s.contact_rows().is_empty());
+        let rows = share.read_with(cx, |s, _| s.contact_rows());
+        let shown: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .map(|r| (r.key.as_str(), r.title.as_str(), r.sub.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("contact:@ana:x", "Ana Keller", "Start a new chat - ana.k"),
+                (
+                    "contact:@andre:x",
+                    "Andre Silva",
+                    "Start a new chat - contact"
+                ),
+            ]
+        );
+        assert!(!share.read_with(cx, |s, _| s.contacts_searching()));
+        assert_eq!(
+            share.read_with(cx, |s, cx| s.list_summary(cx)),
+            "1 chat, 2 contacts. 1 read-only chat left out - they cannot receive messages."
+        );
+        let asked = searches(&f);
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0]
+                .query
+                .contains(&("limit".to_owned(), "20".to_owned()))
+        );
+        assert!(
+            asked[0]
+                .query
+                .contains(&("query".to_owned(), "an".to_owned()))
+        );
+        // An emptied box drops the contacts and asks nothing.
+        share.update(cx, |s, cx| s.set_query("", cx));
+        assert!(share.read_with(cx, |s, _| s.contact_rows().is_empty()));
+        rest(cx);
+        assert_eq!(searches(&f).len(), 1);
+    }
+
+    #[gpui::test]
+    fn sharing_with_a_contact_starts_a_chat_and_sends_into_it(cx: &mut TestAppContext) {
+        let (f, session, share) = with_contacts(cx);
+        share.update(cx, |s, cx| s.set_query("an", cx));
+        rest(cx);
+        until(cx, &share, |s| !s.contact_rows().is_empty());
+        share.update(cx, |s, cx| {
+            s.toggle("contact:@ana:x", cx);
+            // The tick stays when the search moves on.
+            s.set_query("zzz", cx);
+        });
+        rest(cx);
+        until(cx, &share, |s| !s.contacts_searching());
+        share.update(cx, |s, cx| {
+            assert!(s.contact_rows().is_empty());
+            assert!(s.can_send(cx));
+            assert!(
+                s.selection_line(cx).starts_with("1 selected"),
+                "{}",
+                s.selection_line(cx)
+            );
+            s.start(cx);
+        });
+        until(cx, &session, |s| s.share().is_none());
+        let made = creates(&f);
+        assert_eq!(made.len(), 1, "{made:?}");
+        assert_eq!(made[0]["type"], "single");
+        assert_eq!(made[0]["participantIDs"], json!(["@ana:x"]));
+        // The chat is made empty: the text goes as a message of its own.
+        assert!(made[0].get("messageText").is_none(), "{}", made[0]);
+        let id = f
+            .fake
+            .requests()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.path.starts_with("/v1/chats/!created-"))
+            .expect("a message into the new chat");
+        assert_eq!(id.body["text"], "Tom & Ana: here is the map");
+        // The new chat is in the list afterwards.
+        until(cx, &session, |s| {
+            s.state()
+                .chat_list()
+                .iter()
+                .any(|chat| chat.id.starts_with("!created-"))
+        });
+    }
+
+    #[gpui::test]
+    fn a_chat_that_could_not_be_started_is_a_failure_and_a_retry_starts_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, share) = with_contacts(cx);
+        share.update(cx, |s, cx| s.set_query("an", cx));
+        rest(cx);
+        until(cx, &share, |s| !s.contact_rows().is_empty());
+        f.fake
+            .fail_next_on("POST", "/v1/chats", 500, json!({"message": "no bridge"}));
+        share.update(cx, |s, cx| {
+            s.toggle("contact:@ana:x", cx);
+            s.start(cx);
+        });
+        until(cx, &share, |s| !s.busy());
+        assert_eq!(share.read_with(cx, |s, _| s.failed()), 1);
+        assert!(session.read_with(cx, |s, _| s.share().is_some()));
+        share.update(cx, |s, cx| s.retry(cx));
+        until(cx, &session, |s| s.share().is_none());
+        assert_eq!(creates(&f).len(), 2);
     }
 }

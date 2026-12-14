@@ -59,6 +59,7 @@ item that is not marked done.
 | rc.21 | A chat picture that is a GIF is not drawn |
 | rc.22 | The list of the people in a chat |
 | rc.23 | New chat |
+| rc.24 | Contacts in the share dialog |
 
 ## Stage 3: composer
 
@@ -140,8 +141,9 @@ Slice 3e (rc.9): sharing.
 - [x] 3e.1 "Share with..." in the message menu and the share dialog: text
   to edit, search, chats to tick, the run with stop, retry and "send the
   rest", the toast (`openSharePicker`, `share.js`, `share-queue.js`).
-- [ ] 3e.2 Contacts in the share dialog (search contacts, start a chat to
-  share into). Goes with stage 6.2, new chat.
+- [x] 3e.2 Contacts in the share dialog: a search also finds contacts of
+  the first connected account; ticking one starts a chat with it when
+  the run reaches it, in the account of the chat the message is from.
 
 Also still to port from the header and sidebar (stage 6 unless noted):
 members button, re-sync button, thread search button (stage 4), filters,
@@ -223,7 +225,6 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   (after the typing has rested), the contacts picked, and Start chat.
   One contact makes a single chat; more make a group named after them.
   Accounts are a row of buttons, not a drop-down list.
-  Contacts in the share dialog (3e.2) are still to do.
 - [ ] 6.3 Jobs panel (history sync and the rest).
 - [ ] 6.4 MCP tools list.
 - [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.

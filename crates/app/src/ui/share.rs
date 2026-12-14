@@ -164,6 +164,10 @@ impl Render for ShareDialog {
             let selection = store.selection_line(cx);
             let complaint = store.complaint();
             let rows = store.rows(cx);
+            // Chats first, then the contacts the search found.
+            let chat_rows = rows.len();
+            let searching = store.contacts_searching();
+            let rows: Vec<_> = rows.into_iter().chain(store.contact_rows()).collect();
             let summary = store.list_summary(cx);
             div()
                 .flex()
@@ -193,9 +197,13 @@ impl Render for ShareDialog {
                         .flex()
                         .flex_col()
                         .children(rows.into_iter().enumerate().map(|(n, row)| {
-                            let key = row.key.clone();
+                            let (key, selector) = (row.key.clone(), row.key.clone());
                             div()
                                 .id(("share-row", n))
+                                .debug_selector(move || format!("share-{selector}"))
+                                .when(n == chat_rows && n > 0, |this| {
+                                    this.mt(px(4.)).border_t_1().border_color(color(t.border))
+                                })
                                 .flex()
                                 .items_center()
                                 .gap_3()
@@ -227,7 +235,11 @@ impl Render for ShareDialog {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.update(cx, |store, cx| store.toggle(&key, cx));
                                 }))
-                        })),
+                        }))
+                        .children(
+                            searching
+                                .then(|| line(crate::model::share::CONTACTS_SEARCHING.to_owned())),
+                        ),
                 )
                 .child(line(summary))
         };

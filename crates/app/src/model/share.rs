@@ -8,7 +8,23 @@ use serde_json::Value;
 pub const TITLE: &str = "Share with...";
 pub const MENU_LABEL: &str = "Share with...";
 pub const TEXT_PLACEHOLDER: &str = "Add a message...";
-pub const SEARCH_PLACEHOLDER: &str = "Search chats...";
+pub const SEARCH_PLACEHOLDER: &str = "Search chats and contacts...";
+pub const CONTACTS_SEARCHING: &str = "Searching contacts...";
+
+/// How many contacts one search asks for.
+pub const CONTACT_LIMIT: u32 = 20;
+
+/// How long typing rests before contacts are searched, in milliseconds.
+pub const CONTACT_REST_MS: u64 = 200;
+
+/// The line under a contact's name: `detail` is its user name, phone
+/// number or email, whichever it has first.
+pub fn contact_sub(detail: &str) -> String {
+    format!(
+        "Start a new chat - {}",
+        if detail.is_empty() { "contact" } else { detail }
+    )
+}
 pub const NOTHING_TO_SEND: &str = "There is nothing to send - add some text, or keep a file.";
 pub const STOPPING_TEXT: &str = "Stopping after this one...";
 pub const SOME_DID_NOT_GO: &str = "Some of it did not go.";
@@ -70,7 +86,7 @@ pub fn again_label(stopped: usize) -> String {
 }
 
 /// The line under the list of chats.
-pub fn list_summary(matches: usize, read_only: usize, query: &str) -> String {
+pub fn list_summary(matches: usize, contacts: usize, read_only: usize, query: &str) -> String {
     let hidden = if read_only > 0 {
         format!(
             " {read_only} read-only chat{} left out - they cannot receive messages.",
@@ -79,17 +95,21 @@ pub fn list_summary(matches: usize, read_only: usize, query: &str) -> String {
     } else {
         String::new()
     };
-    if matches == 0 {
+    let counted = |count: usize, what: &str| {
+        (count > 0).then(|| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+    };
+    let parts: Vec<String> = [counted(matches, "chat"), counted(contacts, "contact")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.is_empty() {
         return if query.is_empty() {
             format!("No chats to share into yet.{hidden}")
         } else {
             format!("Nothing matched \"{query}\".{hidden}")
         };
     }
-    format!(
-        "{matches} chat{}.{hidden}",
-        if matches == 1 { "" } else { "s" }
-    )
+    format!("{}.{hidden}", parts.join(", "))
 }
 
 /// What a destination's row says while and after the run.
@@ -197,15 +217,24 @@ mod tests {
 
     #[test]
     fn the_line_under_the_list_counts_and_explains() {
-        assert_eq!(list_summary(3, 0, ""), "3 chats.");
-        assert_eq!(list_summary(1, 0, "an"), "1 chat.");
+        assert_eq!(list_summary(3, 0, 0, ""), "3 chats.");
+        assert_eq!(list_summary(1, 0, 0, "an"), "1 chat.");
         assert_eq!(
-            list_summary(2, 1, ""),
+            list_summary(2, 0, 1, ""),
             "2 chats. 1 read-only chat left out - they cannot receive messages."
         );
-        assert_eq!(list_summary(0, 0, ""), "No chats to share into yet.");
+        assert_eq!(list_summary(0, 0, 0, ""), "No chats to share into yet.");
+        // Contacts found by the search are counted too.
+        assert_eq!(list_summary(2, 1, 0, "an"), "2 chats, 1 contact.");
+        assert_eq!(list_summary(0, 3, 0, "an"), "3 contacts.");
         assert_eq!(
-            list_summary(0, 2, "zz"),
+            list_summary(0, 1, 2, "an"),
+            "1 contact. 2 read-only chats left out - they cannot receive messages."
+        );
+        assert_eq!(contact_sub("ana.k"), "Start a new chat - ana.k");
+        assert_eq!(contact_sub(""), "Start a new chat - contact");
+        assert_eq!(
+            list_summary(0, 0, 2, "zz"),
             "Nothing matched \"zz\". 2 read-only chats left out - they cannot receive messages."
         );
     }
