@@ -192,6 +192,14 @@ impl ThreadView {
                 .auto_grow(1, 8)
                 .placeholder(PLACEHOLDER)
         });
+        // Misspelled words are underlined, and the box's menu offers what
+        // the system's checker suggests for one.
+        #[cfg(windows)]
+        if let Some(checker) = crate::platform::spell_windows::WindowsSpellChecker::for_user() {
+            composer.update(cx, |input, cx| {
+                input.set_spell_checker(Some(std::rc::Rc::new(checker)), cx)
+            });
+        }
         // With the setting on, the box keeps a plain Enter for sending and
         // does not add a line for it.
         let by_setting = session.read(cx).settings().send_on_enter;

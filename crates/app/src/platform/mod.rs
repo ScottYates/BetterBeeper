@@ -1,4 +1,6 @@
 //! The parts that talk to one window system and have no test here.
 
 #[cfg(windows)]
+pub mod spell_windows;
+#[cfg(windows)]
 pub mod taskbar_windows;

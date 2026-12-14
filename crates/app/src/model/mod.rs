@@ -20,6 +20,7 @@ pub mod search;
 pub mod settings;
 pub mod share;
 pub mod sidebar;
+pub mod spelling;
 pub mod taskbar;
 pub mod theme;
 pub mod thread;

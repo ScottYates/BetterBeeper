@@ -72,6 +72,7 @@ publish; their tags stay.
 | rc.29 | Window place kept across runs |
 | rc.30 | Desktop notifications |
 | rc.31 | Taskbar badge and flash |
+| rc.32 | Spellcheck in the message box |
 
 ## Stage 3: composer
 
@@ -279,7 +280,7 @@ window bounds, single instance, tray if any), `notification-click.js`,
 - [x] 7.2 Desktop notifications by the saved settings; click opens the chat.
 - [x] 7.3 Taskbar badge and flash. Windows only, as the flash is in the
   Electron app.
-- [ ] 7.4 Spellcheck in the message box.
+- [x] 7.4 Spellcheck in the message box. Windows only.
 - [ ] 7.5 Mark read on focus and on typing, by the Electron rules.
 
 ## Stage 8: updater and installer
@@ -771,3 +772,18 @@ not run; only the build on Windows checks it:
 - The overlay's description is a fixed "Unread messages".
 - The window counts as in front until it first reports otherwise, so an
   app started in the background does not flash or notify until then.
+
+Spellcheck (rc.32). It uses Windows' own checker in the user's language,
+through the input component's support for one. The Windows part has no
+test and was not run; only the build on Windows checks it:
+- That misspelled words are underlined and the box's menu offers guesses
+  and "learn spelling", which adds the word to the user's Windows
+  dictionary.
+- One language: the user's, else its language without the region, else
+  en-US. Chromium checks every language set in Windows.
+- The whole text is checked again on each change, on the main thread.
+- The menu's wording is the component's, not the Electron app's
+  (`Add "word" to dictionary`), and a word without guesses says so.
+- No spellcheck on Linux or macOS.
+- The find box and the other boxes are not checked; in the Electron app
+  only the message box asks for it too.
