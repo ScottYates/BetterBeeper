@@ -81,19 +81,19 @@ $medians = @()
 foreach ($app in $apps) {
     # One run that is not counted, so that neither app pays for a cold disk.
     Measure-App $app.Name $app.File $app.Arguments | Out-Null
-    $runs = @()
+    $results = @()
     foreach ($run in 1..$Runs) {
         $r = Measure-App $app.Name $app.File $app.Arguments
-        $runs += $r
+        $results += $r
         $lines += "| $($r.Name) | $run | $($r.WindowMs) | $($r.Processes) | $($r.WorkingMb) | $($r.PrivateMb) |"
         Write-Host "$($r.Name) run ${run}: window $($r.WindowMs) ms, $($r.Processes) processes, working $($r.WorkingMb) MB, private $($r.PrivateMb) MB"
     }
     $medians += [pscustomobject]@{
         Name      = $app.Name
-        WindowMs  = Median ($runs | ForEach-Object WindowMs)
-        Processes = Median ($runs | ForEach-Object Processes)
-        WorkingMb = Median ($runs | ForEach-Object WorkingMb)
-        PrivateMb = Median ($runs | ForEach-Object PrivateMb)
+        WindowMs  = Median ($results | ForEach-Object WindowMs)
+        Processes = Median ($results | ForEach-Object Processes)
+        WorkingMb = Median ($results | ForEach-Object WorkingMb)
+        PrivateMb = Median ($results | ForEach-Object PrivateMb)
     }
 }
 $lines += ''
