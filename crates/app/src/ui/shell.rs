@@ -31,6 +31,8 @@ pub struct Shell {
     connect: Entity<ConnectScreen>,
     main: Entity<MainLayout>,
     was_covered: bool,
+    /// The filter box had the keyboard when a menu opened over it.
+    filter_box_held: bool,
     menu: Entity<MenuBar>,
     /// The settings dialog, while it is open.
     settings: Option<Entity<SettingsDialog>>,
@@ -65,10 +67,6 @@ impl Shell {
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
-            // A menu command that needs the window.
-            if let Some(command) = session.update(cx, |session, _| session.take_window_command()) {
-                this.window_command(command, window, cx);
-            }
             // The unread count on the taskbar button follows the chats.
             session.update(cx, |session, cx| session.sync_taskbar(cx));
             // A clicked notification asks for the message box.
@@ -118,10 +116,22 @@ impl Shell {
                     sidebar.close_view_menu(cx);
                 });
                 if sidebar.read(cx).filter_box_focused(window, cx) {
+                    // Under a menu the box gets the keyboard back when
+                    // the menu closes; under a dialog it does not.
+                    this.filter_box_held = session.read(cx).menu_open();
                     window.focus(&this.focus, cx);
                 }
             }
+            if !covered && std::mem::take(&mut this.filter_box_held) {
+                let sidebar = this.main.read(cx).sidebar().clone();
+                sidebar.update(cx, |sidebar, cx| sidebar.focus_filter_box(window, cx));
+            }
             this.was_covered = covered;
+            // A menu command that needs the window. After the keyboard is
+            // back where it was: the Edit menu works on the box it is in.
+            if let Some(command) = session.update(cx, |session, _| session.take_window_command()) {
+                this.window_command(command, window, cx);
+            }
             let settings = session.read(cx).settings().clone();
             crate::ui::theme::sync(&settings, false, cx);
             // The dialog is built when it opens, so it starts from the
@@ -177,6 +187,7 @@ impl Shell {
             connect,
             main,
             was_covered: false,
+            filter_box_held: false,
             menu,
             settings: None,
             share: None,
@@ -962,6 +973,71 @@ mod tests {
         vcx.simulate_keystrokes("f11");
         vcx.run_until_parked();
         assert!(!full(&mut vcx));
+    }
+
+    #[gpui::test]
+    fn the_edit_menu_used_with_the_mouse_works_on_the_box_the_keyboard_was_in(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let pick = |vcx: &mut gpui::VisualTestContext, menu: &'static str, entry: &'static str| {
+            for name in [menu, entry] {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                let at = vcx
+                    .debug_bounds(name)
+                    .unwrap_or_else(|| panic!("no {name}"));
+                vcx.simulate_click(at.center(), gpui::Modifiers::default());
+            }
+            vcx.run_until_parked();
+        };
+        // The box that narrows the chat list, which a menu opening takes
+        // the keyboard out of.
+        let sidebar = shell.read_with(&vcx, |shell, cx| shell.main().read(cx).sidebar().clone());
+        sidebar.update_in(&mut vcx, |sidebar, window, cx| {
+            sidebar.start_filter("sam", window, cx)
+        });
+        vcx.run_until_parked();
+        pick(&mut vcx, "menu-Edit", "menu-item-Select All");
+        pick(&mut vcx, "menu-Edit", "menu-item-Cut");
+        assert_eq!(sidebar.read_with(&vcx, |s, _| s.filter().to_owned()), "");
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some("sam".to_owned())
+        );
+        // The message box.
+        thread.update(&mut vcx, |t, cx| t.open("c1", cx));
+        vcx.run_until_parked();
+        let view = shell.read_with(&vcx, |shell, _| shell.thread_view().clone());
+        view.update_in(&mut vcx, |view, window, cx| {
+            view.set_composer_text("hello ", window, cx);
+            view.focus_box(window, cx);
+        });
+        vcx.run_until_parked();
+        pick(&mut vcx, "menu-Edit", "menu-item-Paste");
+        assert_eq!(
+            view.read_with(&vcx, |view, cx| view.composer_text(cx)),
+            "hello sam"
+        );
     }
 
     #[gpui::test]

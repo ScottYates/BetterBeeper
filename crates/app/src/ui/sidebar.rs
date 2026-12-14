@@ -442,6 +442,13 @@ impl Sidebar {
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Puts the keyboard in the filter's box, if the box is there.
+    pub fn focus_filter_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.filter_input.clone() {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
     /// "2 of 3" beside the filter box.
     pub fn filter_count(&self) -> String {
         filter_count(self.rows.len(), self.total)

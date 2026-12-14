@@ -98,6 +98,7 @@ pub const MENUS: [Menu; 4] = [
             item("Cut", "Ctrl+X", Command::Cut),
             item("Copy", "Ctrl+C", Command::Copy),
             item("Paste", "Ctrl+V", Command::Paste),
+            Entry::Separator,
             item("Select All", "Ctrl+A", Command::SelectAll),
         ],
     },
@@ -201,7 +202,16 @@ mod tests {
         );
         assert_eq!(
             labels(&MENUS[1]),
-            ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]
+            [
+                "Undo",
+                "Redo",
+                "-",
+                "Cut",
+                "Copy",
+                "Paste",
+                "-",
+                "Select All"
+            ]
         );
         assert_eq!(
             labels(&MENUS[2]),

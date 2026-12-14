@@ -893,10 +893,15 @@ Divider (rc.36), from its review:
 - Not checked on a real desktop: the double click's timing, and the
   order Tab goes through the window now.
 
-Menus (rc.37):
-- Not tested: that a press on the menu bar leaves the keyboard in the
-  box, which the Edit menu depends on. The test runs the commands
-  without the mouse.
+Menus (rc.37), with its review:
+- The Edit menu is tested with real clicks for the message box and the
+  chat-list filter box. A menu opening takes the keyboard out of the
+  filter box and gives it back when the menu closes.
+- Not tested: Edit > Copy for text selected in a message. The bar and
+  its lists are marked to keep that selection.
+- The menu bar is under an open dialog, so the Edit menu cannot serve a
+  dialog's box. The Electron app's menu can.
+- No "Delete" entry; the Electron app's Edit menu has one.
 - The Edit menu's entries are never greyed out. With the keyboard in no
   text box they do nothing.
 - Not checked on a real desktop: full screen on Windows.

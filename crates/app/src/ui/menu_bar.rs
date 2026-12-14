@@ -4,6 +4,7 @@ use gpui::{
     Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, deferred, div, px,
 };
+use gpui_base::ElementExt as _;
 
 use crate::model::menu::{Command, Entry, MENUS};
 use crate::store::session::Session;
@@ -107,6 +108,8 @@ impl Render for MenuBar {
             .flex_none()
             .items_center()
             .h(px(t.scaled(28.)))
+            // Text selected in a message stays selected, so Copy finds it.
+            .keep_text_selection("menu-bar")
             .px(px(6.))
             .gap(px(2.))
             .bg(color(t.bg_elev))
@@ -117,6 +120,7 @@ impl Render for MenuBar {
                 let is_open = open == Some(ix);
                 let label = div()
                     .id(("menu", ix))
+                    .debug_selector(|| format!("menu-{}", menu.label))
                     .px(px(9.))
                     .py(px(3.))
                     .rounded(px(5.))
@@ -147,6 +151,7 @@ impl Render for MenuBar {
                                 command,
                             } => div()
                                 .id(("menu-item", ix * 100 + n))
+                                .debug_selector(|| format!("menu-item-{label}"))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -176,6 +181,12 @@ impl Render for MenuBar {
                             .border_color(color(t.border))
                             .text_color(color(t.text))
                             .occlude()
+                            // As on the bar: a press here does not move
+                            // the keyboard or drop selected text.
+                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .keep_text_selection(("menu-list", ix))
                             .on_mouse_down_out(
                                 cx.listener(|this, _, _, cx| this.pressed_outside(cx)),
                             )
