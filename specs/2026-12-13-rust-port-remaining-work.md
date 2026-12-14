@@ -68,6 +68,7 @@ publish; their tags stay.
 | rc.25 | Jobs panel |
 | rc.26 | MCP tools list, mark all read |
 | rc.27 | View menu and filter button |
+| rc.28 | Network marks |
 
 ## Stage 3: composer
 
@@ -245,7 +246,13 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   a list of the tools Beeper's MCP server names, in place of the
   settings dialog. A reading that fails shows as no tools, as in the
   Electron app.
-- [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.
+- [x] 6.5 Network marks: the badge on a chat's picture, in the list and in
+  the chat's heading, shows the network's mark on its brand colour, or
+  letters when there is no mark for it (24 marks and their names, made
+  from the Electron app's `network-icons.js`). Not done: the badge on a
+  message that came over another network than its chat. Tooltips are on
+  every button that has one in the Electron app. The line above the
+  message box stays a line where the Electron app shows a toast.
 - [x] 6.6 The sidebar's heading: a mark-all-read button that is only there
   when a chat has something unread. It marks four chats at a time and
   says once how it went. The Electron app also fills a badge an account

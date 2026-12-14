@@ -500,35 +500,29 @@ impl Sidebar {
             .as_deref()
             .and_then(|url| self.avatars.update(cx, |avatars, cx| avatars.get(url, cx)));
         let id = row.id.clone();
-        let network_letter: String = row
-            .network
-            .chars()
-            .take(1)
-            .collect::<String>()
-            .to_uppercase();
-
+        // The network's badge sits on the picture's lower left corner.
+        let badge = crate::ui::network_badge::network_badge(
+            &row.network,
+            &row.network_abbr,
+            &row.network_color,
+            11.0,
+            cx,
+        );
         let avatar_wrap = div()
             .relative()
             .flex_none()
             .child(avatar(&row.initials, row.hue, picture, 38.0))
-            .children((!network_letter.is_empty()).then(|| {
+            .child(
                 div()
                     .absolute()
-                    .right(px(-2.))
-                    .bottom(px(-2.))
-                    .size(px(14.))
-                    .rounded(px(7.))
-                    .bg(color(t.bg_elev_2))
-                    .border_1()
-                    .border_color(color(t.bg_elev))
-                    .text_size(px(t.scaled(8.5)))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(color(t.text_dim))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(network_letter)
-            }));
+                    .left(px(-4.))
+                    .bottom(px(-4.))
+                    .debug_selector({
+                        let id = row.id.clone();
+                        move || format!("net-badge-{id}")
+                    })
+                    .child(badge),
+            );
 
         let top = div()
             .flex()
@@ -1518,6 +1512,8 @@ mod tests {
             });
         };
         draw(&mut vcx);
+        // Each chat's picture carries its network's badge.
+        assert!(vcx.debug_bounds("net-badge-c1").is_some());
         // Nothing unread: no button.
         assert!(vcx.debug_bounds("mark-all-read").is_none());
         session.update(&mut vcx, |s, cx| {

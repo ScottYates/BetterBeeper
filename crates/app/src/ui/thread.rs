@@ -1660,6 +1660,11 @@ impl Render for ThreadView {
                 .get("imgURL")
                 .and_then(|v| v.as_str())
                 .and_then(|url| self.avatars.update(cx, |avatars, cx| avatars.get(url, cx)));
+            let network = self
+                .session
+                .read(cx)
+                .state()
+                .network_meta(chat.network.as_deref(), chat.account_id.as_deref());
             div()
                 .flex()
                 .flex_none()
@@ -1670,7 +1675,27 @@ impl Render for ThreadView {
                 .bg(color(t.bg_elev))
                 .border_b_1()
                 .border_color(color(t.border))
-                .child(avatar(&initials(&label), hue_for(&seed), picture, 38.0))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(avatar(&initials(&label), hue_for(&seed), picture, 38.0))
+                        // Which network the chat is on.
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-4.))
+                                .bottom(px(-4.))
+                                .debug_selector(|| "thread-net-badge".to_owned())
+                                .child(crate::ui::network_badge::network_badge(
+                                    &network.name,
+                                    &network.abbr,
+                                    &network.color,
+                                    12.0,
+                                    cx,
+                                )),
+                        ),
+                )
                 .child(
                     div()
                         .flex_1()

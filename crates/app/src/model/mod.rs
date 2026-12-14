@@ -11,6 +11,7 @@ pub mod layout;
 pub mod mcp_tools;
 pub mod menu;
 pub mod message_menu;
+pub mod network_icons;
 pub mod new_chat;
 pub mod participants;
 pub mod picture_menu;

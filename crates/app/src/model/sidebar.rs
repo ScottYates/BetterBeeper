@@ -86,6 +86,10 @@ pub struct ChatRow {
     /// Where Beeper says the chat's picture is.
     pub avatar_url: Option<String>,
     pub network: String,
+    /// The letters of the network's badge, when it has no mark.
+    pub network_abbr: String,
+    /// The brand colour of the network's badge.
+    pub network_color: String,
 }
 
 fn draft_text(chat: &Chat) -> Option<&str> {
@@ -213,6 +217,7 @@ fn row(state: &State, chat: &Chat, active: Option<&str>, now: DateTime<FixedOffs
     } else {
         chat.id.as_str()
     };
+    let meta = state.network_meta(chat.network.as_deref(), chat.account_id.as_deref());
     ChatRow {
         id: chat.id.clone(),
         title,
@@ -234,7 +239,9 @@ fn row(state: &State, chat: &Chat, active: Option<&str>, now: DateTime<FixedOffs
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty())
             .map(str::to_owned),
-        network: state.network_name_for(chat.network.as_deref(), chat.account_id.as_deref()),
+        network: meta.name,
+        network_abbr: meta.abbr,
+        network_color: meta.color,
     }
 }
 

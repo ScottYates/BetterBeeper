@@ -8,6 +8,7 @@ pub mod main_layout;
 pub mod mcp_tools;
 pub mod members;
 pub mod menu_bar;
+pub mod network_badge;
 pub mod new_chat;
 pub mod results;
 pub mod rich_text;
