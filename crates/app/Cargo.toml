@@ -27,7 +27,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 dirs = "6"
 open = "5"
-image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]
 better-beeper-core = { path = "../core", features = ["test-support"] }

@@ -86,6 +86,7 @@ mod tests {
             image::ImageFormat::Jpeg,
             image::ImageFormat::Gif,
             image::ImageFormat::Bmp,
+            image::ImageFormat::WebP,
         ] {
             let png = clipboard_png(&encoded(format)).unwrap_or_else(|| panic!("{format:?}"));
             assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
