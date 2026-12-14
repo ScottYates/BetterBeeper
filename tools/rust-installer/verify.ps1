@@ -56,10 +56,34 @@ Check ($entry.DisplayVersion -eq $Version) "Installed apps: version $Version (wa
 Check ($entry.InstallLocation -eq $dir) 'Installed apps: the folder'
 Check ($entry.EstimatedSize -gt 1000) "Installed apps: a size ($($entry.EstimatedSize) KB)"
 
+# While the program's file is held, as it is while the app runs, a silent
+# install waits and then gives up with 2. The updater relies on that code.
+$held = [IO.File]::Open($exe, 'Open', 'Read', 'None')
+try {
+    $blocked = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+} finally {
+    $held.Close()
+}
+Check ($blocked.ExitCode -eq 2) "app running: the installer gave up with 2 (was $($blocked.ExitCode))"
+Check (Test-Path $exe) 'app running: the program was left as it was'
+
 # An update: the same installer again, with no folder named. It must find
-# the folder itself and leave one copy of everything.
-$again = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+# the folder itself and leave one copy of everything. The desktop shortcut
+# was deleted first, and an update must not bring it back. /RUN starts the
+# app when the install is done, as the updater asks.
+Remove-Item $desktop
+$again = Start-Process -FilePath $Setup -ArgumentList '/S', '/RUN' -Wait -PassThru
 Check ($again.ExitCode -eq 0) "update: the installer ended with 0 (was $($again.ExitCode))"
+$started = $null
+foreach ($try in 1..40) {
+    $started = Get-Process | Where-Object { $_.Path -eq $exe }
+    if ($started) { break }
+    Start-Sleep -Milliseconds 250
+}
+Check ($null -ne $started) 'update: /RUN started the app'
+$started | Stop-Process -Force
+$started | Wait-Process -Timeout 30
+Check (-not (Test-Path $desktop)) 'update: the deleted desktop shortcut stayed deleted'
 Check (Test-Path $exe) 'update: the program is still in the same folder'
 Check (-not (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\$product\$product.exe"))) 'update: no second copy in the default folder'
 Check ((AppIdOf $startMenu) -eq $appId) 'update: the shortcut still carries the id'
@@ -70,6 +94,5 @@ $gone = Start-Process -FilePath $uninstaller -ArgumentList '/S', "_?=$dir" -Wait
 Check ($gone.ExitCode -eq 0) "uninstall: ended with 0 (was $($gone.ExitCode))"
 Check (-not (Test-Path $exe)) 'uninstall: the program is gone'
 Check (-not (Test-Path $startMenu)) 'uninstall: the Start menu shortcut is gone'
-Check (-not (Test-Path $desktop)) 'uninstall: the desktop shortcut is gone'
 Check (-not (Test-Path $key)) 'uninstall: the entry in Installed apps is gone'
 Write-Host 'The installer does what it should.'

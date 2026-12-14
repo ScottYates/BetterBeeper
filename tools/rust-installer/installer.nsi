@@ -68,8 +68,8 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 ${PUBLISHER}"
 ; ---------------------------------------------------------------------------
 ; Waits until the app's file can be written, which is when the app is not
 ; running. The updater starts the installer while the app is closing. $0 is
-; the file. After about thirty seconds a silent install gives up with exit
-; code 2; a shown one asks.
+; the file. A silent install waits about thirty seconds and then gives up
+; with exit code 2. A shown one asks at once.
 ; ---------------------------------------------------------------------------
 !macro WaitUntilFree un
 Function ${un}WaitUntilFree
@@ -84,20 +84,20 @@ Function ${un}WaitUntilFree
       FileClose $R0
       ${ExitDo}
     ${EndIf}
-    IntOp $R1 $R1 + 1
-    ${If} $R1 > 60
-      ${If} ${Silent}
+    ${If} ${Silent}
+      IntOp $R1 $R1 + 1
+      ${If} $R1 > 60
         SetErrorLevel 2
         Abort "${PRODUCT} is still running."
       ${EndIf}
+      Sleep 500
+    ${Else}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
-        "${PRODUCT} is still running. Close it, then choose Retry." \
+        "${PRODUCT} is running. Close it, then choose Retry." \
         IDRETRY again
       Abort "${PRODUCT} is still running."
       again:
-      StrCpy $R1 0
     ${EndIf}
-    Sleep 500
   ${Loop}
 FunctionEnd
 !macroend
@@ -161,20 +161,29 @@ FunctionEnd
 Section "Install"
   SetShellVarContext current
   StrCpy $0 "$INSTDIR\${EXE}"
+  ; An update is an install into a folder that has the app already.
+  StrCpy $R7 0
+  ${If} ${FileExists} "$0"
+    StrCpy $R7 1
+  ${EndIf}
   Call WaitUntilFree
 
   SetOutPath "$INSTDIR"
   File "/oname=${EXE}" "${SOURCE_EXE}"
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
 
-  ; The same two shortcuts every time, written over the ones that are
-  ; there, so a pin made from one stays good.
+  ; The Start menu shortcut is written over the one that is there, so a
+  ; pin made from it stays good. An update leaves the desktop alone when
+  ; the shortcut there was deleted.
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
   StrCpy $0 "$SMPROGRAMS\${PRODUCT}.lnk"
   Call SetShortcutAppId
-  CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
-  StrCpy $0 "$DESKTOP\${PRODUCT}.lnk"
-  Call SetShortcutAppId
+  ${If} $R7 = 0
+  ${OrIf} ${FileExists} "$DESKTOP\${PRODUCT}.lnk"
+    CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
+    StrCpy $0 "$DESKTOP\${PRODUCT}.lnk"
+    Call SetShortcutAppId
+  ${EndIf}
 
   ; "Installed apps".
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
@@ -186,7 +195,9 @@ Section "Install"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\${UNINSTALLER}" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  ${GetSize} "$INSTDIR" "/S=0K" $R2 $R3 $R4
+  ; The program alone: the folder may be one the person chose, with other
+  ; things in it.
+  ${GetSize} "$INSTDIR" "/M=${EXE} /S=0K /G=0" $R2 $R3 $R4
   IntFmt $R2 "0x%08X" $R2
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$R2"
 SectionEnd

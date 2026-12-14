@@ -79,6 +79,7 @@ publish; their tags stay.
 | rc.36 | Divider: double click and arrow keys |
 | rc.37 | Edit menu, search entries, full screen |
 | rc.38 | Emoji button and tooltips at the message box |
+| rc.39 | Installer (setup.exe) beside the portable zip; icon in the program |
 
 ## Stage 3: composer
 
@@ -312,8 +313,8 @@ again. An installed copy uses the installer as answered.
 
 - [ ] 8.1 Updater that downloads and installs, with the asking step, for
   the installed copy (installer) and the portable copy (bare program).
-- [ ] 8.2 NSIS installer matching the Electron one; portable zip stays.
-- [ ] 8.3 Release workflow builds both.
+- [x] 8.2 NSIS installer matching the Electron one; portable zip stays.
+- [x] 8.3 Release workflow builds both.
 
 ## Stage 9: parity audit
 
@@ -939,3 +940,24 @@ Message box buttons (rc.38):
 - The "Update available" dialog title and "Hide this message" were the
   other texts not found; the first belongs to stage 8, the second is
   "Hide message" here.
+
+Installer (rc.39), from the review, not fixed:
+- The folder can be changed but the installer never asks for administrator
+  rights. Choosing Program Files gives NSIS's plain "Error opening file
+  for writing" box.
+- Installing a second copy into another folder leaves the first copy's
+  program behind, and the first copy's uninstaller then removes the
+  second copy's shortcuts and entry.
+- What a silent install returns when the program cannot be written after
+  the wait passed was not found. The updater must check the installed
+  version and not trust exit code 0 alone.
+- The uninstaller run from Installed apps copies itself to a temporary
+  folder, so its exit code says nothing.
+- The program's numeric file version is 2.0.0.0 for every build; the text
+  version is whole. The installer's numeric version carries the build.
+- A version such as 2.0.0-rc39 (no dot) makes makensis fail. It fails
+  before anything is published.
+- Every release needs the Chocolatey community feed to install NSIS
+  3.13.0; the package is pinned by version, not by hash.
+- A shown install was never run. CI runs silent installs only. Whether
+  taskbar pins survive an update needs a real desktop.
