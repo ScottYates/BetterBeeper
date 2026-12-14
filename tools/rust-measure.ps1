@@ -27,16 +27,17 @@ function Measure-App([string]$name, [string]$file, [string]$arguments) {
     $info.FileName = $file
     $info.Arguments = $arguments
     $info.UseShellExecute = $false
+    $processName = [IO.Path]::GetFileNameWithoutExtension($file)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $first = [Diagnostics.Process]::Start($info)
     $window = $null
     while ($clock.ElapsedMilliseconds -lt 60000) {
-        # Only the process that was started is asked: it owns the window in
-        # both apps, and listing every process takes longer than the start
-        # that is being measured.
-        $first.Refresh()
-        if ($first.HasExited) { break }
-        if ($first.MainWindowHandle -ne 0) { $window = $clock.ElapsedMilliseconds; break }
+        # The processes are found by name. Asking every process on the
+        # machine for its program file takes longer than the start that is
+        # being measured.
+        $shown = [Diagnostics.Process]::GetProcessesByName($processName) |
+            Where-Object { $_.MainWindowHandle -ne 0 }
+        if ($shown) { $window = $clock.ElapsedMilliseconds; break }
         Start-Sleep -Milliseconds 5
     }
     if ($null -eq $window) {
