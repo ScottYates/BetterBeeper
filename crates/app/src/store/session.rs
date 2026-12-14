@@ -1454,10 +1454,15 @@ impl Session {
             let chat_id = chat_id.clone();
             |s| async move { s.chats_mark_read(&chat_id, None).await }
         });
+        let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 this.marks_in_flight.remove(&chat_id);
+                // Signed out meanwhile: the answer is another session's.
+                if this.epoch != epoch {
+                    return;
+                }
                 if matches!(answer, Some(Ok(_))) {
                     this.failed_marks.remove(&chat_id);
                 } else {
@@ -1523,12 +1528,17 @@ impl Session {
                 if this.epoch != epoch {
                     return;
                 }
-                let merged = merge_chat_summary(
-                    this.state.chat(&chat_id),
-                    &fresh,
-                    preview.as_ref(),
-                    &chat_id,
-                );
+                let existing = this.state.chat(&chat_id);
+                let mut merged = merge_chat_summary(existing, &fresh, preview.as_ref(), &chat_id);
+                // An answer may carry fewer people than the chat has, or
+                // none. Those it leaves out have not left.
+                let fresh_people = fresh
+                    .get("participants")
+                    .and_then(|people| serde_json::from_value(people.clone()).ok());
+                merged.participants = Some(bb_core::contact_refresh::merge_participants(
+                    existing.and_then(|chat| chat.participants.as_ref()),
+                    fresh_people.as_ref(),
+                ));
                 this.state.put_chat(merged);
                 if opened {
                     this.opened_chat = Some((chat_id.clone(), fresh.clone()));
@@ -1769,6 +1779,7 @@ impl Session {
         self.epoch += 1;
         self.chat_load += 1;
         self.state = State::new();
+        self.opened_chat = None;
         let settings = self.settings.clone();
         self.apply_settings(settings);
         self.active_chat = None;
@@ -2828,6 +2839,47 @@ mod tests {
         // window was minimized, not where it was parked.
         session.update(cx, |s, _| s.window_closing(big));
         assert_eq!(saved_window(&f), (Some(30), true));
+    }
+
+    #[gpui::test]
+    fn reading_a_chat_again_keeps_the_people_a_shortened_answer_leaves_out(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&json!({"id": "c2", "participants": {"items": [
+                    {"id": "a", "fullName": "Ana"},
+                    {"id": "b", "fullName": "Ben"},
+                    {"id": "c", "fullName": "Cy"},
+                ]}}));
+        });
+        // Beeper sends one person, renamed, and says there are more.
+        f.fake
+            .seed_chat(json!({"id": "c2", "title": "Team chat", "participants": {
+            "hasMore": true, "items": [{"id": "a", "fullName": "Anna"}]}}));
+        session.update(cx, |s, cx| s.refresh_chat_summary("c2", None, cx));
+        let names = |s: &Session| -> Vec<String> {
+            s.state()
+                .chat("c2")
+                .and_then(|chat| chat.participants.as_ref())
+                .map(|people| {
+                    people
+                        .items
+                        .iter()
+                        .filter_map(|person| person.full_name.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        until(cx, &session, |s| names(s).contains(&"Anna".to_owned()));
+        assert_eq!(
+            session.read_with(cx, |s, _| names(s)),
+            ["Anna", "Ben", "Cy"]
+        );
     }
 
     #[gpui::test]

@@ -852,3 +852,19 @@ Re-sync button and message network badge (rc.34), from the review:
 - `tools_that_cannot_be_read_leave_an_empty_list_and_a_late_answer_is_dropped`
   failed once in a full local run and passed five times alone. Not
   looked into.
+
+One request on opening (rc.35), from its review:
+- Reading a chat again now keeps the people a shortened answer leaves
+  out, on every path. Before, only the thread's check merged them, and
+  the session had already replaced the list. The Electron app replaces
+  the list when a message event reads the chat again.
+- Not known: whether Beeper shortens the list of a large group when no
+  limit is asked for.
+- The check of the people on opening is tested through `after_open`,
+  not through a whole open; the fake's messages keep the old name and a
+  sync writes them back.
+- The test that opening reads the chat once waits 300 ms before it
+  counts.
+- `opening_a_chat_loads_its_newest_messages_and_marks_it_read` timed out
+  once in a full local run that took 42 seconds instead of 30, and passed
+  in 22 runs after. Cause not found; the machine was probably loaded.
