@@ -99,6 +99,21 @@ pub fn badge_pixels(label: &str) -> Vec<u8> {
     pixels
 }
 
+/// The badge's mask for a window system that draws an icon without its
+/// alpha: one bit a dot, set where the picture is clear, rows from the
+/// top, each row padded to a whole number of 16-bit words.
+pub fn badge_mask(pixels: &[u8]) -> Vec<u8> {
+    let row_bytes = BADGE_SIZE.div_ceil(16) * 2;
+    let mut mask = vec![0u8; row_bytes * BADGE_SIZE];
+    for (index, dot) in pixels.chunks(4).enumerate().take(BADGE_SIZE * BADGE_SIZE) {
+        if dot[3] == 0 {
+            let (x, y) = (index % BADGE_SIZE, index / BADGE_SIZE);
+            mask[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
+        }
+    }
+    mask
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,14 +176,14 @@ mod tests {
                 rows[16].starts_with('o') && rows[16].ends_with('o'),
                 "{label}"
             );
-            // Some white, none of it outside the disc: every row and every
-            // column that has white starts and ends in red or clear.
+            // Some white, none of it outside the disc: in every row that
+            // has white there is red before the first and after the last.
             let white: usize = rows.iter().map(|row| row.matches('#').count()).sum();
             assert!(white > 0, "{label} drew nothing");
             for row in &rows {
                 if let (Some(first), Some(last)) = (row.find('#'), row.rfind('#')) {
                     assert!(
-                        row[..first].contains('o') && row[last..].contains('o'),
+                        row[..first].ends_with('o') && row[last + 1..].starts_with('o'),
                         "{label}: {row}"
                     );
                 }
@@ -177,6 +192,21 @@ mod tests {
         // Different labels are different pictures.
         assert_ne!(badge_pixels("1"), badge_pixels("7"));
         assert_ne!(badge_pixels("99"), badge_pixels("99+"));
+    }
+
+    #[test]
+    fn the_mask_is_set_where_the_picture_is_clear() {
+        let pixels = badge_pixels("7");
+        let mask = badge_mask(&pixels);
+        assert_eq!(mask.len(), 4 * BADGE_SIZE);
+        let masked = |x: usize, y: usize| mask[y * 4 + x / 8] & (0x80 >> (x % 8)) != 0;
+        for y in 0..BADGE_SIZE {
+            for x in 0..BADGE_SIZE {
+                let clear = pixels[(y * BADGE_SIZE + x) * 4 + 3] == 0;
+                assert_eq!(masked(x, y), clear, "at {x}, {y}");
+            }
+        }
+        assert!(masked(0, 0) && !masked(16, 16));
     }
 
     #[test]

@@ -764,3 +764,10 @@ not run; only the build on Windows checks it:
 - That the overlay icon shows, with the right colours and clear corners.
 - That the button flashes until the window is in front and then stops.
 - No badge on Linux or macOS; the Electron app has one there.
+- From the review: the badge is drawn at 32 dots and Windows shows it at
+  16 at 100% scale, so two digits get uneven strokes and "99+" is three
+  dots wide a digit. Drawing at the size Windows asks for would fix it.
+- After Explorer restarts the badge is gone until the count changes.
+- The overlay's description is a fixed "Unread messages".
+- The window counts as in front until it first reports otherwise, so an
+  app started in the background does not flash or notify until then.

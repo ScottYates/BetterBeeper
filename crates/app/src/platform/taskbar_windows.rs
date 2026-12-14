@@ -14,12 +14,12 @@ use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HGDIOBJ};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyIcon, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
-    FlashWindowEx, HICON, ICONINFO,
+    CreateIconIndirect, DestroyIcon, FLASHW_ALL, FLASHW_STOP, FLASHWINFO, FlashWindowEx, HICON,
+    ICONINFO,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::model::taskbar::{BADGE_SIZE, badge_label, badge_pixels};
+use crate::model::taskbar::{BADGE_SIZE, badge_label, badge_mask, badge_pixels};
 use crate::store::taskbar::Taskbar;
 
 /// The main window's button.
@@ -51,8 +51,10 @@ fn set_badge(hwnd: HWND, count: u32) -> windows::core::Result<()> {
         let pixels = badge_pixels(&label);
         let size = BADGE_SIZE as i32;
         let colour = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr() as *const c_void));
-        // All of the picture is used; its own alpha says what shows.
-        let mask = CreateBitmap(size, size, 1, 1, None);
+        // The picture's own alpha says what shows. The mask says the same
+        // for anything that draws the icon without alpha.
+        let mask_bits = badge_mask(&pixels);
+        let mask = CreateBitmap(size, size, 1, 1, Some(mask_bits.as_ptr() as *const c_void));
         let info = ICONINFO {
             fIcon: true.into(),
             xHotspot: 0,
@@ -74,13 +76,10 @@ fn set_flash(hwnd: HWND, on: bool) {
     let info = FLASHWINFO {
         cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
         hwnd,
-        // The button only, until the window comes to the front.
-        dwFlags: if on {
-            FLASHW_TRAY | FLASHW_TIMERNOFG
-        } else {
-            FLASHW_STOP
-        },
-        uCount: 0,
+        // As Electron's flashFrame: four flashes, after which the button
+        // stays lit until the window comes to the front.
+        dwFlags: if on { FLASHW_ALL } else { FLASHW_STOP },
+        uCount: if on { 4 } else { 0 },
         dwTimeout: 0,
     };
     unsafe {
