@@ -126,6 +126,9 @@ fn seed(fake: &FakeBeeper, picture: &std::path::Path) {
     family[3]["attachments"] = json!([{"id": "a1", "fileName": "list.pdf", "fileSize": 48_213, "mimeType": "application/pdf"}]);
     family[1]["attachments"] = json!([{"id": "a2", "type": "img", "fileName": "garden.png", "mimeType": "image/png",
         "srcURL": picture.to_string_lossy(), "size": {"width": 480, "height": 300}}]);
+    // An animated GIF, which the app plays itself.
+    family[9]["attachments"] = json!([{"id": "a3", "type": "img", "fileName": "wave.gif", "mimeType": "image/gif",
+        "srcURL": picture.with_file_name("wave.gif").to_string_lossy(), "size": {"width": 240, "height": 150}}]);
     family[8]["isDeleted"] = json!(true);
     fake.seed_messages("family", family);
 
@@ -182,6 +185,32 @@ fn main() {
     })
     .save(&picture)
     .expect("the demo's picture could not be written");
+    // A made-up animation of four frames: a bar that moves across.
+    {
+        let file = std::fs::File::create(picture.with_file_name("wave.gif"))
+            .expect("the demo's animation could not be made");
+        let mut encoder = image::codecs::gif::GifEncoder::new(file);
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Infinite)
+            .expect("the demo's animation could not be written");
+        for n in 0..4u32 {
+            let frame = image::RgbaImage::from_fn(240, 150, |x, _| {
+                if x / 60 == n {
+                    image::Rgba([250, 214, 90, 255])
+                } else {
+                    image::Rgba([40, 90, 160, 255])
+                }
+            });
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    frame,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(400, 1),
+                ))
+                .expect("the demo's animation could not be written");
+        }
+    }
     seed(&fake, &picture);
     // A newer build to find, so the update bar can be seen.
     fake.serve_json(

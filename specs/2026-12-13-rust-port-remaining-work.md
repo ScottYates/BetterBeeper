@@ -55,6 +55,7 @@ item that is not marked done.
 | rc.17 | The results window of the conversation search |
 | rc.18 | Save attachments: menu entry and row button |
 | rc.19 | Picture menu: open, save, copy image, copy address |
+| rc.20 | Animated GIFs: three loops, pause and play from the menu |
 
 ## Stage 3: composer
 
@@ -173,8 +174,12 @@ Electron sources: `sidebar.js` (search box, chat filter), `search-results.js`,
 Electron sources: `gif-player.js`, `download.js`, `media-kind.js`, the media
 parts of `thread.js`.
 
-- [ ] 5.1 Animated GIFs play inline, with the Electron app's play and pause
-  rules.
+- [x] 5.1 Animated GIFs play inline, with the Electron app's play and pause
+  rules: three loops, then the last frame; the picture menu pauses or plays
+  without end; a GIF that is not drawn does not run; the frames are let go
+  when the chat is left. A GIF over 16 MB, or one that unpacks to more
+  than 192 MB, is left to the plain picture element, which plays without
+  end. The viewer still plays a GIF without end.
 - [ ] 5.2 Video and audio rows: thumbnail or icon, duration, open in the
   system player.
 - [x] 5.3 Save an attachment to a place the user chooses: "Download

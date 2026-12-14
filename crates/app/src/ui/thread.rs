@@ -69,6 +69,7 @@ pub struct ThreadView {
     /// The menu or the reaction picker that is open on a message.
     popup: Option<Popup>,
     picture_menu: Option<PictureMenu>,
+    gifs: Entity<crate::ui::gif::GifPlayers>,
     /// The message whose deletion is being asked about.
     asking_delete: Option<String>,
     /// Whether the question's Delete button counts yet, and which asking
@@ -184,6 +185,8 @@ impl ThreadView {
         })
         .detach();
         cx.observe(&avatars, |_, _, cx| cx.notify()).detach();
+        let gifs = cx.new(|_| crate::ui::gif::GifPlayers::new());
+        cx.observe(&gifs, |_, _, cx| cx.notify()).detach();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -225,6 +228,7 @@ impl ThreadView {
             by_setting,
             popup: None,
             picture_menu: None,
+            gifs,
             asking_delete: None,
             delete_armed: false,
             removal_rest: false,
@@ -264,6 +268,15 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Whether the GIF at `path` is played here, and if so whether it is
+    /// paused.
+    pub fn animation(&self, path: &std::path::Path, cx: &gpui::App) -> Option<bool> {
+        self.gifs
+            .read(cx)
+            .player(path)
+            .map(|player| player.playback.borrow().paused())
+    }
+
     pub fn picture_menu(&self) -> Option<&PictureMenu> {
         self.picture_menu.as_ref()
     }
@@ -295,6 +308,9 @@ impl ThreadView {
                     self.avatars
                         .update(cx, |avatars, cx| avatars.open(&menu.source, menu.open, cx));
                 }
+            }
+            PictureAction::ToggleAnimation => {
+                self.gifs.update(cx, |gifs, cx| gifs.toggle(&menu.path, cx))
             }
             PictureAction::Save => self.save_attachment(&menu.source, cx),
             PictureAction::CopyAddress => cx.write_to_clipboard(ClipboardItem::new_string(
@@ -935,6 +951,8 @@ impl ThreadView {
         if chat != self.listed_chat {
             self.popup = None;
             self.picture_menu = None;
+            // The frames of the chat that was left are let go.
+            self.gifs.update(cx, |gifs, cx| gifs.clear(cx));
             self.asking_delete = None;
             self.drop_search_box();
         }
@@ -1198,24 +1216,39 @@ impl ThreadView {
                         .cursor_pointer()
                         .bg(color(t.bg_hover))
                         .child({
-                            // A file that cannot be drawn is named instead.
-                            let name = attachment.name.clone();
-                            let dim = color(t.text_dim);
-                            gpui::img(path)
-                                .w(px(w))
-                                .h(px(h))
-                                .object_fit(gpui::ObjectFit::Cover)
-                                .with_fallback(move || {
-                                    div()
-                                        .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .p_2()
-                                        .text_color(dim)
-                                        .child(name.clone())
+                            // An animated GIF is played here, so that it
+                            // stops after three loops and can be paused.
+                            // While its frames are read the box is empty.
+                            let gif = crate::model::gif::named_gif(&path)
+                                .then(|| self.gifs.update(cx, |gifs, cx| gifs.get(&path, cx)));
+                            match gif {
+                                Some(crate::ui::gif::State::Playing(player)) => {
+                                    let started = self.gifs.read(cx).started();
+                                    crate::ui::gif::element(player, started, 11.).into_any_element()
+                                }
+                                Some(crate::ui::gif::State::Loading) => div().into_any_element(),
+                                _ => {
+                                    // A file that cannot be drawn is named instead.
+                                    let name = attachment.name.clone();
+                                    let dim = color(t.text_dim);
+                                    gpui::img(path)
+                                        .w(px(w))
+                                        .h(px(h))
+                                        .object_fit(gpui::ObjectFit::Cover)
+                                        .with_fallback(move || {
+                                            div()
+                                                .size_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .p_2()
+                                                .text_color(dim)
+                                                .child(name.clone())
+                                                .into_any_element()
+                                        })
                                         .into_any_element()
-                                })
+                                }
+                            }
                         });
                     let menu = PictureMenu {
                         message_id: row.id.clone(),
@@ -1939,22 +1972,25 @@ impl Render for ThreadView {
                 .min_w(px(t.scaled(190.)))
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_popup(cx)))
-                .children(picture_menu::items().into_iter().enumerate().map(
-                    |(n, (label, action))| {
-                        div()
-                            .id(("picture-menu", n))
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(t.bg_hover)))
-                            .debug_selector(move || format!("picture-menu-{n}"))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.choose_picture(action, window, cx)
-                            }))
-                    },
-                ));
+                .children(
+                    picture_menu::items(self.animation(&menu.path, cx))
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, (label, action))| {
+                            div()
+                                .id(("picture-menu", n))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color(t.bg_hover)))
+                                .debug_selector(move || format!("picture-menu-{n}"))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose_picture(action, window, cx)
+                                }))
+                        }),
+                );
             gpui::deferred(
                 gpui::anchored()
                     .position(gpui::point(px(menu.at.0), px(menu.at.1)))
@@ -3844,5 +3880,118 @@ mod tests {
                 assert_eq!(view.picture_menu(), None);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_animated_gif_is_played_here_and_its_menu_stops_and_starts_it(cx: &mut TestAppContext) {
+        use crate::model::picture_menu::PictureAction;
+        let (f, session, thread, window) = view_with_own(cx);
+        let media = f.root.path().join("BeeperTexts").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let (moving, still) = (media.join("dance.gif"), media.join("one.gif"));
+        std::fs::write(&moving, crate::ui::gif::gif_bytes(3)).unwrap();
+        std::fs::write(&still, crate::ui::gif::gif_bytes(1)).unwrap();
+        let attachment = |id: &str, file: &std::path::Path| {
+            json!({"id": id, "type": "img", "srcURL": file.to_string_lossy(),
+                "fileName": file.file_name().unwrap().to_string_lossy(), "mimeType": "image/gif"})
+        };
+        session.update(cx, |s, cx| {
+            s.state_mut(cx).upsert_messages(
+                "c2",
+                &[
+                    json!({"id": "gifs", "chatID": "c2", "senderID": "ana", "text": "look",
+                    "sortKey": "95", "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "attachments": [attachment("g1", &moving), attachment("g2", &still)]}),
+                ],
+                chrono::Utc::now().timestamp_millis(),
+            );
+        });
+        until(cx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:gifs")
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // Drawn until both files have been read.
+        let mut places = None;
+        for _ in 0..400 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            let known = window
+                .update(&mut vcx, |view, _, cx| view.animation(&moving, cx))
+                .unwrap();
+            places = vcx
+                .debug_bounds("picture-gifs-0")
+                .zip(vcx.debug_bounds("picture-gifs-1"));
+            if known.is_some() && places.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (first, second) = places.expect("both pictures are drawn");
+        let state = |vcx: &mut gpui::VisualTestContext, file: &std::path::Path| {
+            window
+                .update(vcx, |view, _, cx| view.animation(file, cx))
+                .unwrap()
+        };
+        assert_eq!(state(&mut vcx, &moving), Some(false), "it plays");
+        assert_eq!(state(&mut vcx, &still), None, "one frame is a picture");
+
+        // The menu of the playing GIF offers to pause it, and then to play.
+        vcx.simulate_mouse_down(
+            first.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(vcx.debug_bounds("picture-menu-4").is_some(), "five entries");
+        let entry = vcx.debug_bounds("picture-menu-0").unwrap();
+        vcx.simulate_click(entry.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(state(&mut vcx, &moving), Some(true), "paused");
+        window
+            .update(&mut vcx, |view, window, cx| {
+                assert_eq!(view.picture_menu(), None);
+                let menu = PictureMenu {
+                    message_id: "gifs".into(),
+                    source: String::new(),
+                    path: moving.clone(),
+                    name: "dance.gif".into(),
+                    pixels: None,
+                    open: crate::model::thread::OpenAction::Launch,
+                    at: (1.0, 1.0),
+                };
+                view.open_picture_menu(menu, cx);
+                view.choose_picture(PictureAction::ToggleAnimation, window, cx);
+            })
+            .unwrap();
+        assert_eq!(state(&mut vcx, &moving), Some(false), "playing again");
+
+        // The still one has the plain menu.
+        vcx.simulate_mouse_down(
+            second.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(vcx.debug_bounds("picture-menu-3").is_some());
+        assert!(vcx.debug_bounds("picture-menu-4").is_none());
+
+        // Leaving the chat forgets the frames.
+        thread.update(&mut vcx, |t, cx| t.open("c1", cx));
+        for _ in 0..200 {
+            vcx.run_until_parked();
+            if state(&mut vcx, &moving).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(state(&mut vcx, &moving), None);
     }
 }

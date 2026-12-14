@@ -3,6 +3,7 @@
 pub mod avatar;
 pub mod button;
 pub mod connect;
+pub mod gif;
 pub mod main_layout;
 pub mod menu_bar;
 pub mod results;

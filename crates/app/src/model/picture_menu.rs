@@ -10,20 +10,32 @@ pub enum PictureAction {
     Save,
     Copy,
     CopyAddress,
+    /// Pause a playing GIF, or play a paused one without end.
+    ToggleAnimation,
 }
 
 pub const COPIED: &str = "Image copied";
 pub const COPY_FAILED: &str = "Could not copy the image.";
 pub const NOT_AN_IMAGE: &str = "That file is not an image the clipboard can hold.";
 
-/// The entries, in the Electron order.
-pub fn items() -> [(&'static str, PictureAction); 4] {
-    [
+/// The entries, in the Electron order. `animation` is given for a GIF
+/// that is played here, and says whether it is paused: its entry comes
+/// first, as the only one about the picture and not about the file.
+pub fn items(animation: Option<bool>) -> Vec<(&'static str, PictureAction)> {
+    let mut entries = Vec::with_capacity(5);
+    if let Some(paused) = animation {
+        entries.push((
+            crate::model::gif::menu_label(paused),
+            PictureAction::ToggleAnimation,
+        ));
+    }
+    entries.extend([
         ("Open image", PictureAction::Open),
         ("Save image...", PictureAction::Save),
         ("Copy image", PictureAction::Copy),
         ("Copy image address", PictureAction::CopyAddress),
-    ]
+    ]);
+    entries
 }
 
 /// The picture in `bytes` as a PNG for the clipboard, or nothing when the
@@ -61,13 +73,28 @@ mod tests {
     #[test]
     fn the_entries_of_the_picture_menu() {
         assert_eq!(
-            items(),
+            items(None),
             [
                 ("Open image", PictureAction::Open),
                 ("Save image...", PictureAction::Save),
                 ("Copy image", PictureAction::Copy),
                 ("Copy image address", PictureAction::CopyAddress),
             ]
+        );
+    }
+
+    #[test]
+    fn a_gif_that_is_played_here_gets_an_entry_to_stop_or_start_it() {
+        let playing = items(Some(false));
+        assert_eq!(playing.len(), 5);
+        assert_eq!(
+            playing[0],
+            ("Pause animation", PictureAction::ToggleAnimation)
+        );
+        assert_eq!(playing[1].0, "Open image");
+        assert_eq!(
+            items(Some(true))[0],
+            ("Play animation", PictureAction::ToggleAnimation)
         );
     }
 
