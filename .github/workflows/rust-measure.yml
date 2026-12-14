@@ -1,0 +1,59 @@
+# Measures start-up time and memory of the Rust app and the Electron app on
+# a Windows runner, on the connect screen. Started by hand, or by a push to
+# a rust-measure branch. Nothing is published.
+name: Rust measurements
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "rust-measure*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  measure:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the Rust app
+        run: cargo build --release --locked -p better-beeper-app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the Electron app
+        run: npm ci
+
+      - name: Measure
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          ./tools/rust-measure.ps1 `
+            -Rust target\release\better-beeper-rust.exe `
+            -Electron node_modules\electron\dist\electron.exe `
+            -ElectronApp . `
+            -Out measurements.md
+          Get-Content measurements.md | Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - name: Keep the numbers with the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: measurements
+          path: measurements.md
+          if-no-files-found: ignore
