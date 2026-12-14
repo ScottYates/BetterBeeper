@@ -176,10 +176,18 @@ parts of `thread.js`.
 
 - [x] 5.1 Animated GIFs play inline, with the Electron app's play and pause
   rules: three loops, then the last frame; the picture menu pauses or plays
-  without end; a GIF that is not drawn does not run; the frames are let go
-  when the chat is left. A GIF over 16 MB, or one that unpacks to more
-  than 192 MB, is left to the plain picture element, which plays without
-  end. The viewer still plays a GIF without end.
+  without end; a GIF that is not drawn does not run. The redraw comes when
+  the next frame is due. The frames are let go when the chat is left, and
+  a paused GIF is still paused on return.
+  Every picture file in a thread is checked first, and a GIF is unpacked
+  by the app within limits: 64 MB of frames and 1200 frames for one GIF
+  (past that, or for a file over 16 MB, the first frame is shown), 256 MB
+  for all of them (the ones drawn longest ago are read again when needed),
+  one file read at a time. A GIF that cannot be read within the limits is
+  named, not drawn, and is not given to the viewer.
+- [ ] 5.1b Chat and sender pictures, and the viewer, get the same check as
+  pictures in a thread: a GIF is not given to gpui's picture element
+  unchecked (see the rc.20 review).
 - [ ] 5.2 Video and audio rows: thumbnail or icon, duration, open in the
   system player.
 - [x] 5.3 Save an attachment to a place the user chooses: "Download
@@ -495,3 +503,19 @@ From the rc.19 review (picture menu):
   chat switch or when the message goes.
 - Not checked: the menu drawn over the settings and share dialogs, and
   where the keyboard is after the menu closes.
+
+From the rc.20 review (animated GIFs):
+- Chat and sender pictures still go to gpui's picture element unchecked.
+  It unpacks a GIF with no limit on memory, and does not stop on a file
+  that breaks off. The same holds for the viewer when it is opened on a
+  GIF the thread accepted as whole. This was so before rc.20.
+- The viewer plays a GIF without end, as the Electron viewer does.
+- A picture's box is empty for a moment while its file is checked.
+- Not seen fail first: the playback tests after the rules changed (the
+  code did not build between), and the limits in `decode`. The reviewer
+  saw the process stop on a frame claiming 60000 by 60000 before the fix.
+- Not tested: that a frame moves on in a real window, that redraws stop
+  when a GIF stops, the 16 MB rule, and the texture size a very wide
+  frame needs on a given graphics card.
+- The first-frame-only decode of a GIF over 16 MB still reads the whole
+  file, up to 64 MB.

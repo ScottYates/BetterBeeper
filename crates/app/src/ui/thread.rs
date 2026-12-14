@@ -301,7 +301,7 @@ impl ThreadView {
         cx.notify();
         match action {
             PictureAction::Open => {
-                if shown_in_viewer(&menu.path) {
+                if shown_in_viewer(&menu.path) && self.gifs.read(cx).safe_for_viewer(&menu.path) {
                     let display = window.display(cx);
                     crate::ui::viewer::open(menu.path, menu.name, menu.pixels, display, cx);
                 } else {
@@ -1193,7 +1193,16 @@ impl ThreadView {
                     let view = shown_in_viewer(&path).then(|| {
                         let (path, name, pixels) =
                             (path.clone(), attachment.name.clone(), attachment.pixels);
-                        cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
+                        let (source, action) = (attachment.source.clone(), attachment.open);
+                        cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                            // A GIF that was refused or cut short goes to
+                            // the system's app: the viewer would unpack
+                            // it without a limit.
+                            if !this.gifs.read(cx).safe_for_viewer(&path) {
+                                this.avatars
+                                    .update(cx, |avatars, cx| avatars.open(&source, action, cx));
+                                return;
+                            }
                             let display = window.display(cx);
                             crate::ui::viewer::open(
                                 path.clone(),
@@ -1216,38 +1225,42 @@ impl ThreadView {
                         .cursor_pointer()
                         .bg(color(t.bg_hover))
                         .child({
-                            // An animated GIF is played here, so that it
-                            // stops after three loops and can be paused.
-                            // While its frames are read the box is empty.
-                            let gif = crate::model::gif::named_gif(&path)
-                                .then(|| self.gifs.update(cx, |gifs, cx| gifs.get(&path, cx)));
-                            match gif {
-                                Some(crate::ui::gif::State::Playing(player)) => {
-                                    let started = self.gifs.read(cx).started();
-                                    crate::ui::gif::element(player, started, 11.).into_any_element()
-                                }
-                                Some(crate::ui::gif::State::Loading) => div().into_any_element(),
-                                _ => {
-                                    // A file that cannot be drawn is named instead.
-                                    let name = attachment.name.clone();
-                                    let dim = color(t.text_dim);
-                                    gpui::img(path)
-                                        .w(px(w))
-                                        .h(px(h))
-                                        .object_fit(gpui::ObjectFit::Cover)
-                                        .with_fallback(move || {
-                                            div()
-                                                .size_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .p_2()
-                                                .text_color(dim)
-                                                .child(name.clone())
-                                                .into_any_element()
-                                        })
+                            // Every picture file is asked about first. A
+                            // GIF is drawn by the app itself, within its
+                            // limits: it stops after three loops and can
+                            // be paused. While a file is read the box is
+                            // empty.
+                            use crate::ui::gif::State;
+                            let name = attachment.name.clone();
+                            let dim = color(t.text_dim);
+                            // A file that cannot be drawn is named instead.
+                            let named = move || {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .p_2()
+                                    .text_color(dim)
+                                    .child(name.clone())
+                                    .into_any_element()
+                            };
+                            match self.gifs.update(cx, |gifs, cx| gifs.get(&path, cx)) {
+                                State::Playing { player, .. } => {
+                                    crate::ui::gif::element(player, self.gifs.clone(), 11.)
                                         .into_any_element()
                                 }
+                                State::Single { image, .. } => {
+                                    crate::ui::gif::still(image, 11.).into_any_element()
+                                }
+                                State::Loading => div().into_any_element(),
+                                State::Refused => named(),
+                                State::NotGif => gpui::img(path)
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                                    .with_fallback(named)
+                                    .into_any_element(),
                             }
                         });
                     let menu = PictureMenu {
@@ -3889,8 +3902,8 @@ mod tests {
         let media = f.root.path().join("BeeperTexts").join("media");
         std::fs::create_dir_all(&media).unwrap();
         let (moving, still) = (media.join("dance.gif"), media.join("one.gif"));
-        std::fs::write(&moving, crate::ui::gif::gif_bytes(3)).unwrap();
-        std::fs::write(&still, crate::ui::gif::gif_bytes(1)).unwrap();
+        std::fs::write(&moving, crate::ui::gif::gif_bytes(3, 2000)).unwrap();
+        std::fs::write(&still, crate::ui::gif::gif_bytes(1, 2000)).unwrap();
         let attachment = |id: &str, file: &std::path::Path| {
             json!({"id": id, "type": "img", "srcURL": file.to_string_lossy(),
                 "fileName": file.file_name().unwrap().to_string_lossy(), "mimeType": "image/gif"})
@@ -3993,5 +4006,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(state(&mut vcx, &moving), None);
+        // Back in the chat it is read again, and it is as the reader left
+        // it: playing without end, not three loops from the start.
+        thread.update(&mut vcx, |t, cx| t.open("c2", cx));
+        for _ in 0..400 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            if state(&mut vcx, &moving).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(state(&mut vcx, &moving), Some(false));
     }
 }
