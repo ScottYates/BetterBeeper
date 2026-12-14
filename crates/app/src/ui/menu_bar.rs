@@ -98,6 +98,11 @@ impl Render for MenuBar {
         let t = tokens(cx);
         let open = self.open;
         div()
+            // A press on the menus leaves the keyboard where it is: the
+            // Edit menu works on the box it is in.
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
             .flex()
             .flex_none()
             .items_center()

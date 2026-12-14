@@ -65,6 +65,10 @@ impl Shell {
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
+            // A menu command that needs the window.
+            if let Some(command) = session.update(cx, |session, _| session.take_window_command()) {
+                this.window_command(command, window, cx);
+            }
             // The unread count on the taskbar button follows the chats.
             session.update(cx, |session, cx| session.sync_taskbar(cx));
             // A clicked notification asks for the message box.
@@ -290,27 +294,59 @@ impl Shell {
         } else {
             mods.control && !mods.platform
         };
-        let session = self.session.read(cx);
-        let in_chat = session.active_chat().is_some();
         let wanted = matches!(key, "k" | "f");
         if !wanted
             || !primary
             || mods.alt
             || mods.shift
             || self.showing(cx) != Showing::Main
-            || session.covered()
+            || self.session.read(cx).covered()
         {
             return false;
         }
-        if key == "f" && in_chat {
+        self.find(key == "f", window, cx);
+        true
+    }
+
+    /// Does a menu command that needs the window.
+    fn window_command(
+        &mut self,
+        command: crate::model::menu::Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::menu::Command;
+        use gpui_component::input as text;
+        match command {
+            Command::FullScreen => window.toggle_fullscreen(),
+            Command::Find | Command::Search => self.find(command == Command::Find, window, cx),
+            // To the box the keyboard is in. With the keyboard anywhere
+            // else these do nothing, as in any other app.
+            Command::Undo => window.dispatch_action(Box::new(text::Undo), cx),
+            Command::Redo => window.dispatch_action(Box::new(text::Redo), cx),
+            Command::Cut => window.dispatch_action(Box::new(text::Cut), cx),
+            Command::Copy => window.dispatch_action(Box::new(text::Copy), cx),
+            Command::Paste => window.dispatch_action(Box::new(text::Paste), cx),
+            Command::SelectAll => window.dispatch_action(Box::new(text::SelectAll), cx),
+            _ => {}
+        }
+    }
+
+    /// Opens a search: of the open chat when `on_screen` and a chat is
+    /// open, else of chats and messages, in the list's box.
+    fn find(&mut self, on_screen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        if self.showing(cx) != Showing::Main || session.covered() {
+            return;
+        }
+        if on_screen && session.active_chat().is_some() {
             // With a chat open, Ctrl+F searches that conversation.
             self.thread_view
                 .update(cx, |view, cx| view.open_search(window, cx));
-            return true;
+            return;
         }
         let sidebar = self.main.read(cx).sidebar().clone();
         sidebar.update(cx, |sidebar, cx| sidebar.open_search(window, cx));
-        true
     }
 
     /// A character typed with no chat open and the keyboard in no text
@@ -856,6 +892,76 @@ mod tests {
         vcx.simulate_keystrokes("right");
         draw(&mut vcx);
         assert_eq!(width(&mut vcx), crate::model::layout::DEFAULT + 40.0);
+    }
+
+    #[gpui::test]
+    fn the_menus_commands_that_need_the_window_are_done_by_the_views(cx: &mut TestAppContext) {
+        use crate::model::menu::Command;
+        let mut f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let events = f.events.take().unwrap();
+        cx.update(|cx| crate::store::live::pump(events, session.clone(), thread.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == crate::store::thread::ThreadStatus::Ready
+        });
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(400));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let view = shell.read_with(&vcx, |shell, _| shell.thread_view().clone());
+        let choose = |vcx: &mut gpui::VisualTestContext, command: Command| {
+            vcx.update(|_, cx| crate::ui::menu_bar::run(&session, command, cx));
+            vcx.run_until_parked();
+        };
+        let text = |vcx: &mut gpui::VisualTestContext| {
+            view.read_with(vcx, |view, cx| view.composer_text(cx))
+        };
+        // The Edit menu works on the box the keyboard is in.
+        view.update_in(&mut vcx, |view, window, cx| {
+            view.set_composer_text("hello", window, cx);
+            view.focus_box(window, cx);
+        });
+        vcx.run_until_parked();
+        choose(&mut vcx, Command::SelectAll);
+        choose(&mut vcx, Command::Cut);
+        assert_eq!(text(&mut vcx), "");
+        choose(&mut vcx, Command::Paste);
+        assert_eq!(text(&mut vcx), "hello");
+        choose(&mut vcx, Command::Undo);
+        assert_eq!(text(&mut vcx), "");
+        choose(&mut vcx, Command::Redo);
+        assert_eq!(text(&mut vcx), "hello");
+        // Search: the open chat. Search Chats and Messages: the list's box.
+        let search = view.read_with(&vcx, |view, _| view.search().clone());
+        let sidebar = shell.read_with(&vcx, |shell, cx| shell.main().read(cx).sidebar().clone());
+        choose(&mut vcx, Command::Find);
+        assert!(search.read_with(&vcx, |s, _| s.is_open()));
+        assert!(!sidebar.read_with(&vcx, |s, cx| s.search().read(cx).active()));
+        choose(&mut vcx, Command::Search);
+        assert!(sidebar.read_with(&vcx, |s, cx| s.search().read(cx).active()));
+        // Full screen, and back.
+        let full =
+            |vcx: &mut gpui::VisualTestContext| vcx.update(|window, _| window.is_fullscreen());
+        assert!(!full(&mut vcx));
+        choose(&mut vcx, Command::FullScreen);
+        assert!(full(&mut vcx));
+        vcx.simulate_keystrokes("f11");
+        vcx.run_until_parked();
+        assert!(!full(&mut vcx));
     }
 
     #[gpui::test]

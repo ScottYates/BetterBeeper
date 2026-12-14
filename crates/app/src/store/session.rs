@@ -169,6 +169,8 @@ pub struct Session {
     /// on it, and whether it is flashing.
     taskbar: Option<std::rc::Rc<dyn crate::store::taskbar::Taskbar>>,
     badge_applied: Option<u32>,
+    /// A menu command waiting for the views to do it.
+    window_command: Option<Command>,
     /// Beeper's answer about the chat that was just opened, until the
     /// thread takes it.
     opened_chat: Option<(String, Value)>,
@@ -341,6 +343,7 @@ impl Session {
             composer_focus_on_return: false,
             taskbar: None,
             badge_applied: None,
+            window_command: None,
             opened_chat: None,
             flashing: false,
             epoch: 0,
@@ -1204,8 +1207,19 @@ impl Session {
             Command::ApiDocs => self.open_external(API_DOCS_URL, cx),
             Command::Releases => self.open_external(bb_core::update::RELEASES_PAGE, cx),
             Command::Settings | Command::Quit => return false,
+            // Done by the views, which have the window.
+            other if other.needs_window() => {
+                self.window_command = Some(other);
+                cx.notify();
+            }
+            _ => return false,
         }
         true
+    }
+
+    /// A command that needs the window, handed over once to the views.
+    pub fn take_window_command(&mut self) -> Option<Command> {
+        self.window_command.take()
     }
 
     /// Saves a change to the settings and takes the saved settings into use.

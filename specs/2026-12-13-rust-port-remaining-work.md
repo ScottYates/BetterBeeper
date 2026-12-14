@@ -77,6 +77,7 @@ publish; their tags stay.
 | rc.34 | Re-sync button, message network badge |
 | rc.35 | One request for a chat on opening |
 | rc.36 | Divider: double click and arrow keys |
+| rc.37 | Edit menu, search entries, full screen |
 
 ## Stage 3: composer
 
@@ -317,8 +318,12 @@ answers, work on stage 9.1. The questions:
   another network than its chat (`messageAvatar`). Second pass, rc.36:
   `layout.js` (the divider's double click and arrow keys were missing,
   now ported), the settings dialog (every row of the Electron dialog
-  has its row here), the "Check for new chats" button (present). Still
-  to walk, file by file: `main.js` of both sides (menus, shortcuts),
+  has its row here), the "Check for new chats" button (present). Third
+  pass, rc.37: the menus and shortcuts of both `main.js` files. Missing
+  and now ported: Search and Search Chats and Messages in the Chat
+  menu, the Edit menu, Toggle Full Screen with F11. Left out on
+  purpose: Reload and the developer tools. Still to walk, file by
+  file:
   `ui.js` (tooltip dwell and flip), `sidebar.js`, `thread.js`,
   `viewer.js`, `proxy-config.js`, and the README's Configuration and
   "Behaviours that are easy to break" sections.
@@ -887,3 +892,11 @@ Divider (rc.36), from its review:
   drag.
 - Not checked on a real desktop: the double click's timing, and the
   order Tab goes through the window now.
+
+Menus (rc.37):
+- Not tested: that a press on the menu bar leaves the keyboard in the
+  box, which the Edit menu depends on. The test runs the commands
+  without the mouse.
+- The Edit menu's entries are never greyed out. With the keyboard in no
+  text box they do nothing.
+- Not checked on a real desktop: full screen on Windows.

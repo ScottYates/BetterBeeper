@@ -1,5 +1,5 @@
-//! The menu bar. The Electron app has Chat, Edit, View and Help; this has
-//! the entries whose features exist in this build.
+//! The menu bar: Chat, Edit, View and Help, as in the Electron app. Left
+//! out are Reload and the developer tools, which belong to a web page.
 
 /// Something a menu entry or a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +15,38 @@ pub enum Command {
     TextDefault,
     ApiDocs,
     Releases,
+    /// Search what is on screen: the open chat, or the chat list.
+    Find,
+    /// Search chats and messages.
+    Search,
+    FullScreen,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl Command {
+    /// Whether the command acts on the text box the keyboard is in.
+    pub fn is_edit(self) -> bool {
+        matches!(
+            self,
+            Command::Undo
+                | Command::Redo
+                | Command::Cut
+                | Command::Copy
+                | Command::Paste
+                | Command::SelectAll
+        )
+    }
+
+    /// Whether the command needs the window: it is done by the views and
+    /// not by the session.
+    pub fn needs_window(self) -> bool {
+        self.is_edit() || matches!(self, Command::Find | Command::Search | Command::FullScreen)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,11 +74,14 @@ const fn item(label: &'static str, keys: &'static str, command: Command) -> Entr
     }
 }
 
-pub const MENUS: [Menu; 3] = [
+pub const MENUS: [Menu; 4] = [
     Menu {
         label: "Chat",
         entries: &[
             item("New Chat", "Ctrl+N", Command::NewChat),
+            item("Search", "Ctrl+F", Command::Find),
+            item("Search Chats and Messages", "Ctrl+K", Command::Search),
+            Entry::Separator,
             item("Check for new chats", "F5", Command::RefreshChats),
             item("Settings", "Ctrl+,", Command::Settings),
             Entry::Separator,
@@ -55,11 +90,25 @@ pub const MENUS: [Menu; 3] = [
         ],
     },
     Menu {
+        label: "Edit",
+        entries: &[
+            item("Undo", "Ctrl+Z", Command::Undo),
+            item("Redo", "Ctrl+Y", Command::Redo),
+            Entry::Separator,
+            item("Cut", "Ctrl+X", Command::Cut),
+            item("Copy", "Ctrl+C", Command::Copy),
+            item("Paste", "Ctrl+V", Command::Paste),
+            item("Select All", "Ctrl+A", Command::SelectAll),
+        ],
+    },
+    Menu {
         label: "View",
         entries: &[
             item("Actual Size", "Ctrl+0", Command::TextDefault),
             item("Zoom In", "Ctrl+=", Command::TextLarger),
             item("Zoom Out", "Ctrl+-", Command::TextSmaller),
+            Entry::Separator,
+            item("Toggle Full Screen", "F11", Command::FullScreen),
         ],
     },
     Menu {
@@ -80,6 +129,7 @@ pub const API_DOCS_URL: &str = "https://developers.beeper.com/desktop-api/";
 pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
     match (ctrl, key) {
         (false, "f5") => Some(Command::RefreshChats),
+        (false, "f11") => Some(Command::FullScreen),
         (true, "n") => Some(Command::NewChat),
         (true, ",") => Some(Command::Settings),
         (true, "q") => Some(Command::Quit),
@@ -121,8 +171,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_menu_bar_has_chat_view_and_help() {
-        assert_eq!(MENUS.map(|menu| menu.label), ["Chat", "View", "Help"]);
+    fn the_menu_bar_has_chat_edit_view_and_help() {
+        assert_eq!(
+            MENUS.map(|menu| menu.label),
+            ["Chat", "Edit", "View", "Help"]
+        );
         let labels = |menu: &Menu| -> Vec<&str> {
             menu.entries
                 .iter()
@@ -136,6 +189,9 @@ mod tests {
             labels(&MENUS[0]),
             [
                 "New Chat",
+                "Search",
+                "Search Chats and Messages",
+                "-",
                 "Check for new chats",
                 "Settings",
                 "-",
@@ -143,9 +199,22 @@ mod tests {
                 "Quit"
             ]
         );
-        assert_eq!(labels(&MENUS[1]), ["Actual Size", "Zoom In", "Zoom Out"]);
+        assert_eq!(
+            labels(&MENUS[1]),
+            ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]
+        );
         assert_eq!(
             labels(&MENUS[2]),
+            [
+                "Actual Size",
+                "Zoom In",
+                "Zoom Out",
+                "-",
+                "Toggle Full Screen"
+            ]
+        );
+        assert_eq!(
+            labels(&MENUS[3]),
             [
                 "Beeper Desktop API Docs",
                 "-",
@@ -167,7 +236,13 @@ mod tests {
                 else {
                     continue;
                 };
-                if keys.is_empty() {
+                // The keys of the Edit menu are the text box's own, and
+                // Ctrl+F and Ctrl+K are the shell's, which knows what is
+                // on screen. They are written in the menu and done there.
+                if keys.is_empty()
+                    || command.is_edit()
+                    || matches!(command, Command::Find | Command::Search)
+                {
                     continue;
                 }
                 let (ctrl, key) = match keys.strip_prefix("Ctrl+") {
@@ -178,6 +253,10 @@ mod tests {
             }
         }
         assert_eq!(command_for_key("q", false), None);
+        assert_eq!(command_for_key("f11", true), None);
+        assert!(Command::Cut.needs_window() && Command::Find.needs_window());
+        assert!(Command::FullScreen.needs_window() && !Command::FullScreen.is_edit());
+        assert!(!Command::NewChat.needs_window());
         assert_eq!(command_for_key("f5", true), None);
         assert_eq!(command_for_key("+", true), Some(Command::TextLarger));
     }
