@@ -76,6 +76,7 @@ publish; their tags stay.
 | rc.33 | Typing marks the chat read |
 | rc.34 | Re-sync button, message network badge |
 | rc.35 | One request for a chat on opening |
+| rc.36 | Divider: double click and arrow keys |
 
 ## Stage 3: composer
 
@@ -313,12 +314,13 @@ answers, work on stage 9.1. The questions:
   renderer and main modules are walked. Found and ported in rc.34: the
   re-sync button in the chat heading with its contact refresh
   (`refreshThisChat`), and the network badge on a message that came by
-  another network than its chat (`messageAvatar`). Still to walk, file
-  by file: `modals.js` (settings sections), `main.js` of both sides
-  (menus, shortcuts, the tray), `ui.js` (tooltip dwell and flip),
-  `layout.js` (divider double-click and arrow keys), `sidebar.js`,
-  `thread.js`, `viewer.js`, `proxy-config.js`, `chat-list-refresh.js`
-  ("Check for new chats" button), and the README's Configuration and
+  another network than its chat (`messageAvatar`). Second pass, rc.36:
+  `layout.js` (the divider's double click and arrow keys were missing,
+  now ported), the settings dialog (every row of the Electron dialog
+  has its row here), the "Check for new chats" button (present). Still
+  to walk, file by file: `main.js` of both sides (menus, shortcuts),
+  `ui.js` (tooltip dwell and flip), `sidebar.js`, `thread.js`,
+  `viewer.js`, `proxy-config.js`, and the README's Configuration and
   "Behaviours that are easy to break" sections.
 - [ ] 9.2 Memory and start-up measurements against the Electron app.
 - [ ] 9.3 Deferred findings below are closed or reported.

@@ -19,6 +19,8 @@ pub struct MainLayout {
     /// What is drawn right of the splitter once a chat is open.
     thread: Option<AnyView>,
     dragging: bool,
+    /// The splitter's own focus, for the arrow keys.
+    focus: gpui::FocusHandle,
 }
 
 impl MainLayout {
@@ -30,6 +32,7 @@ impl MainLayout {
             sidebar,
             thread: None,
             dragging: false,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -50,6 +53,33 @@ impl MainLayout {
     pub fn start_drag(&mut self, cx: &mut Context<Self>) {
         self.dragging = true;
         cx.notify();
+    }
+
+    /// The splitter was pressed. A double click puts it back where it is
+    /// by default; anything else takes hold of it.
+    pub fn press(&mut self, clicks: usize, cx: &mut Context<Self>) {
+        if clicks >= 2 {
+            self.dragging = false;
+            self.session.update(cx, |session, cx| {
+                session.set_sidebar_width(layout::DEFAULT, cx)
+            });
+            cx.notify();
+        } else {
+            self.start_drag(cx);
+        }
+    }
+
+    /// An arrow key on the splitter moves it a little, more with Shift.
+    pub fn nudge(&mut self, left: bool, fast: bool, cx: &mut Context<Self>) {
+        let step = if fast {
+            layout::NUDGE_FAST
+        } else {
+            layout::NUDGE
+        };
+        self.session.update(cx, |session, cx| {
+            let width = session.sidebar_width();
+            session.set_sidebar_width(if left { width - step } else { width + step }, cx);
+        });
     }
 
     /// Moves the splitter to `x` pixels from the window's left edge.
@@ -120,10 +150,25 @@ impl Render for MainLayout {
             .cursor(CursorStyle::ResizeLeftRight)
             .bg(color(if self.dragging { t.accent } else { t.bg }))
             .hover(|style| style.bg(color(t.accent)))
+            // Reached with Tab, so the arrow keys can move it.
+            .track_focus(&self.focus)
+            .tab_index(0)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.start_drag(cx)),
-            );
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.press(event.click_count, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                let left = match event.keystroke.key.as_str() {
+                    "left" => true,
+                    "right" => false,
+                    _ => return,
+                };
+                this.nudge(left, event.keystroke.modifiers.shift, cx);
+                cx.stop_propagation();
+            }));
 
         let thread_area = div().flex_1().min_w_0().h_full().bg(color(t.bg));
         let thread_area = match (&self.thread, has_chat) {
@@ -199,5 +244,63 @@ mod tests {
             .unwrap();
         assert_eq!(session.read_with(cx, |s, _| s.sidebar_width()), 200.0);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_puts_the_splitter_back_and_the_arrows_nudge_it(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let session = session.clone();
+            move |_, cx| MainLayout::new(session, avatars, cx)
+        });
+        cx.run_until_parked();
+        let width = |cx: &mut TestAppContext| session.read_with(cx, |s, _| s.sidebar_width());
+        window
+            .update(cx, |layout, _, cx| {
+                layout.press(1, cx);
+                layout.drag_to(420.0, cx);
+                layout.end_drag(cx);
+            })
+            .unwrap();
+        assert_eq!(width(cx), 420.0);
+        // The arrows: twelve at a time, forty with Shift.
+        window
+            .update(cx, |layout, _, cx| {
+                layout.nudge(false, false, cx);
+                layout.nudge(false, true, cx);
+            })
+            .unwrap();
+        assert_eq!(width(cx), 472.0);
+        window
+            .update(cx, |layout, _, cx| layout.nudge(true, false, cx))
+            .unwrap();
+        assert_eq!(width(cx), 460.0);
+        // Not past the limits.
+        window
+            .update(cx, |layout, _, cx| {
+                for _ in 0..10 {
+                    layout.nudge(false, true, cx);
+                }
+            })
+            .unwrap();
+        assert_eq!(width(cx), layout::MAX);
+        // The second press of a double click puts it back and holds
+        // nothing: moving the pointer after it changes nothing.
+        window
+            .update(cx, |layout, _, cx| {
+                layout.press(2, cx);
+                layout.drag_to(500.0, cx);
+            })
+            .unwrap();
+        assert_eq!(width(cx), layout::DEFAULT);
+        // The place is saved like one that was dragged to.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(layout::SAVE_DELAY_MS));
+        let service = f.backend.service().clone();
+        crate::store::testing::until_true(cx, "the width saved", || {
+            service.settings_get().sidebar_width == f64::from(layout::DEFAULT)
+        });
     }
 }

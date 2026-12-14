@@ -5,6 +5,9 @@ pub const MAX: f32 = 620.0;
 /// The thread always keeps at least this much width.
 pub const MIN_THREAD: f32 = 360.0;
 pub const DEFAULT: f32 = 300.0;
+/// How far an arrow key moves the splitter, and how far with Shift.
+pub const NUDGE: f32 = 12.0;
+pub const NUDGE_FAST: f32 = 40.0;
 /// How long after the last change the width is saved.
 pub const SAVE_DELAY_MS: u64 = 320;
 
