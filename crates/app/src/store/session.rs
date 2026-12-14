@@ -160,6 +160,11 @@ pub struct Session {
     /// the window comes to the front.
     composer_focus_asked: bool,
     composer_focus_on_return: bool,
+    /// The taskbar button, where there is one to reach; the count last put
+    /// on it, and whether it is flashing.
+    taskbar: Option<std::rc::Rc<dyn crate::store::taskbar::Taskbar>>,
+    badge_applied: Option<u32>,
+    flashing: bool,
     /// Counts sign-ins and sign-outs, so an answer that belongs to an
     /// earlier session is dropped.
     epoch: u64,
@@ -323,6 +328,9 @@ impl Session {
             toaster: None,
             composer_focus_asked: false,
             composer_focus_on_return: false,
+            taskbar: None,
+            badge_applied: None,
+            flashing: false,
             epoch: 0,
             chat_load: 0,
             discovery_load: 0,
@@ -1226,8 +1234,65 @@ impl Session {
                 if std::mem::take(&mut self.composer_focus_on_return) {
                     self.composer_focus_asked = true;
                 }
+                // The user is back: the button stops flashing.
+                if std::mem::take(&mut self.flashing)
+                    && let Some(taskbar) = self.taskbar.clone()
+                {
+                    taskbar.flash(false, cx);
+                }
             }
             cx.notify();
+        }
+    }
+
+    /// Gives the session the taskbar button and puts the count on it.
+    pub fn set_taskbar(
+        &mut self,
+        taskbar: std::rc::Rc<dyn crate::store::taskbar::Taskbar>,
+        cx: &mut Context<Self>,
+    ) {
+        self.taskbar = Some(taskbar);
+        self.badge_applied = None;
+        self.sync_taskbar(cx);
+    }
+
+    /// Puts the unread total on the taskbar button when it has changed.
+    /// Asked for after every change to the chats; the button is only
+    /// touched for a new number.
+    pub fn sync_taskbar(&mut self, cx: &mut Context<Self>) {
+        let Some(taskbar) = self.taskbar.clone() else {
+            return;
+        };
+        let total = bb_core::unread::total_unread(self.state.chat_list(), |chat| {
+            self.state.is_archived(chat)
+        });
+        if crate::model::taskbar::should_apply(self.badge_applied, total) {
+            self.badge_applied = Some(total);
+            taskbar.badge(total, cx);
+        }
+    }
+
+    /// Starts the taskbar button flashing for a message Beeper reported
+    /// while the window is in the background. Not held to the notification
+    /// settings: a flash is not a notification.
+    pub fn flash_for(&mut self, frame: &Value, cx: &mut Context<Self>) {
+        let Some(taskbar) = self.taskbar.clone() else {
+            return;
+        };
+        let has_chat = frame
+            .get("chatID")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty());
+        if !has_chat || self.flashing {
+            return;
+        }
+        let own = crate::model::notify::entry_of(frame)
+            .and_then(|entry| entry.get("isSender"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if crate::model::taskbar::should_start_flash(self.window_active, own) {
+            self.flashing = true;
+            taskbar.flash(true, cx);
         }
     }
 

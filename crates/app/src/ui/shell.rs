@@ -65,6 +65,8 @@ impl Shell {
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
+            // The unread count on the taskbar button follows the chats.
+            session.update(cx, |session, cx| session.sync_taskbar(cx));
             // A clicked notification asks for the message box.
             // Not under an open dialog: the keyboard stays in it.
             if session.update(cx, |session, _| session.take_composer_focus())
@@ -693,6 +695,39 @@ mod tests {
             session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
             Some("c2".to_owned())
         );
+    }
+
+    #[gpui::test]
+    fn the_taskbar_badge_follows_the_chats(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        struct Seen(RefCell<Vec<u32>>);
+        impl crate::store::taskbar::Taskbar for Seen {
+            fn badge(&self, count: u32, _: &mut gpui::App) {
+                self.0.borrow_mut().push(count);
+            }
+            fn flash(&self, _: bool, _: &mut gpui::App) {}
+        }
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let _window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        let seen = Rc::new(Seen(RefCell::new(Vec::new())));
+        session.update(cx, |s, cx| s.set_taskbar(seen.clone(), cx));
+        // Before the chats are read: nothing unread.
+        assert_eq!(seen.0.borrow().as_slice(), [0]);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        cx.run_until_parked();
+        assert_eq!(seen.0.borrow().last(), Some(&2));
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&serde_json::json!({"id": "c1", "unreadCount": 9}));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(seen.0.borrow().last().is_some_and(|count| *count >= 9));
     }
 
     #[gpui::test]

@@ -5,6 +5,7 @@
 //! `ui` draws.
 
 pub mod model;
+pub mod platform;
 pub mod store;
 pub mod ui;
 
@@ -145,6 +146,14 @@ pub fn run_with(
                 // The viewer and the results window do not outlive the main
                 // window.
                 main_window.set(Some(window.window_handle()));
+                // The unread count on the taskbar button, and its flashing.
+                #[cfg(windows)]
+                if let Some(taskbar) = platform::taskbar_windows::WindowsTaskbar::for_window(window)
+                {
+                    session.update(cx, |session, cx| {
+                        session.set_taskbar(std::rc::Rc::new(taskbar), cx)
+                    });
+                }
                 let session_for_close = session.clone();
                 window.on_window_should_close(cx, move |window, cx| {
                     let state = ui::window::state_of(window);

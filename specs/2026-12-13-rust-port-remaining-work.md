@@ -71,6 +71,7 @@ publish; their tags stay.
 | rc.28 | Network marks |
 | rc.29 | Window place kept across runs |
 | rc.30 | Desktop notifications |
+| rc.31 | Taskbar badge and flash |
 
 ## Stage 3: composer
 
@@ -276,7 +277,8 @@ window bounds, single instance, tray if any), `notification-click.js`,
   Electron app has none (`main.js` never asks for the lock), so a
   second copy opens a second window there too.
 - [x] 7.2 Desktop notifications by the saved settings; click opens the chat.
-- [ ] 7.3 Taskbar badge and flash.
+- [x] 7.3 Taskbar badge and flash. Windows only, as the flash is in the
+  Electron app.
 - [ ] 7.4 Spellcheck in the message box.
 - [ ] 7.5 Mark read on focus and on typing, by the Electron rules.
 
@@ -753,3 +755,12 @@ own system notifications. None of this was run on a real desktop:
   for the notification and once for the list, as in the Electron app.
 - Not tested: a muted chat and changed settings through the session,
   a click with a dialog open, the wiring in `lib.rs`.
+
+Taskbar badge and flash (rc.31). The Windows part has no test and was
+not run; only the build on Windows checks it:
+- The badge is drawn by the app (a red disc, the count up to 99, then
+  99+) and set as the button's overlay icon. The Electron app hands the
+  number to Electron. How the two look side by side is not compared.
+- That the overlay icon shows, with the right colours and clear corners.
+- That the button flashes until the window is in front and then stops.
+- No badge on Linux or macOS; the Electron app has one there.
