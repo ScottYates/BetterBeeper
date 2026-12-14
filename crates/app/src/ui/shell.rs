@@ -140,6 +140,10 @@ impl Shell {
         .detach();
         // Coming back to the window marks the open chat read and reads a
         // stale chat list again.
+        // The window may open without coming to the front; activation is
+        // only reported when it changes.
+        let active = window.is_window_active();
+        session.update(cx, |session, cx| session.set_window_active(active, cx));
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             this.session.update(cx, |session, cx| {

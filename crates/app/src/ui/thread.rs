@@ -904,7 +904,9 @@ impl ThreadView {
     }
 
     pub fn set_composer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Remembered, so the change this makes is not taken for typing.
+        // Remembered, so a change this makes is not taken for typing. The
+        // box reports no change for text set this way today; this holds
+        // if it ever does.
         self.composer_set = Some(text.to_owned());
         self.composer.update(cx, |input, cx| {
             input.set_value(text.to_owned(), window, cx);
@@ -3260,7 +3262,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn typing_in_the_box_marks_the_chat_read_and_a_restored_draft_does_not(
+    fn typing_in_the_box_marks_the_chat_read_and_text_set_by_the_app_does_not(
         cx: &mut TestAppContext,
     ) {
         let (f, session, _thread, window) = view_with_own(cx);

@@ -1872,6 +1872,29 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_mark_that_failed_is_not_asked_again_at_every_key(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        f.fake
+            .fail_next_on("POST", "/v1/chats/c1/read", 500, json!({"message": "no"}));
+        session.update(cx, |s, cx| s.mark_read_on_typing(cx));
+        until_true(cx, "the mark asked for", || f.marked_read("c1"));
+        until(cx, &session, |s| s.mark_failed_lately("c1"));
+        for _ in 0..5 {
+            session.update(cx, |s, cx| s.mark_read_on_typing(cx));
+        }
+        settle(cx, Duration::from_millis(300));
+        assert_eq!(f.fake.requests_to("/v1/chats/c1/read").len(), 1);
+        assert!(session.read_with(cx, |s, _| {
+            s.state().chat("c1").is_some_and(|chat| chat.unread() > 0)
+        }));
+    }
+
+    #[gpui::test]
     fn typing_marks_nothing_read_with_the_setting_off(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_app(cx);
         let mut patch = serde_json::Map::new();

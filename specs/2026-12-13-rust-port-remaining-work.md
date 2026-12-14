@@ -793,3 +793,13 @@ test and was not run; only the build on Windows checks it:
 - No spellcheck on Linux or macOS.
 - The find box and the other boxes are not checked; in the Electron app
   only the message box asks for it too.
+
+Typing marks the chat read (rc.33), from its review:
+- With an input method the chat is marked when the text is committed,
+  not at the first key of composing it.
+- A paste with Ctrl+V while the message list has the keyboard goes to
+  the box and counts as typing.
+- A failed mark is left alone for a minute, for typing, returning and
+  opening alike, as in the Electron app.
+- The session now asks the window whether it is in front when the views
+  are built, instead of taking it to be.

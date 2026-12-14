@@ -15,6 +15,10 @@ use bb_core::chat_preview::merge_chat_summary;
 use bb_core::client::Paging;
 use bb_core::events::EventStatus;
 use bb_core::focus_read::{FocusRead, should_mark_on_return};
+
+/// How long a failed mark is left alone, as in the Electron app.
+const MARK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
 use bb_core::model::Message;
 use bb_core::model::{Account, Attachment, Chat};
 use bb_core::service::{Bootstrap, Discovery};
@@ -221,6 +225,8 @@ pub struct Session {
     discovery: Option<Discovery>,
     /// Chats Beeper is being told have been read.
     marks_in_flight: HashSet<String>,
+    /// When marking a chat read last failed.
+    failed_marks: HashMap<String, std::time::Instant>,
     /// When the chat list was last read again for a returning user.
     last_inbox_refresh_ms: i64,
 }
@@ -309,6 +315,7 @@ impl Session {
             update_timer: false,
             discovery: None,
             marks_in_flight: HashSet::new(),
+            failed_marks: HashMap::new(),
             last_inbox_refresh_ms: 0,
             backend,
             state: State::new(),
@@ -1374,6 +1381,13 @@ impl Session {
         self.mark_active_read_then(false, false, cx);
     }
 
+    /// Whether marking this chat read failed within the last minute.
+    pub fn mark_failed_lately(&self, chat_id: &str) -> bool {
+        self.failed_marks
+            .get(chat_id)
+            .is_some_and(|at| at.elapsed() < MARK_RETRY_AFTER)
+    }
+
     /// The user typed in the message box. Typing a reply is reading the
     /// message replied to, so the open chat is marked read if it is unread
     /// and the setting is on. Whether the window is in front is not asked:
@@ -1409,7 +1423,10 @@ impl Session {
                 mark_read_enabled: self.settings.mark_read_on_open,
             })
         };
-        if !should || !self.marks_in_flight.insert(chat_id.clone()) {
+        // A mark that failed is not tried again for a minute, whatever
+        // the failure was: typing asks at every key.
+        let failed_lately = self.mark_failed_lately(&chat_id);
+        if !should || failed_lately || !self.marks_in_flight.insert(chat_id.clone()) {
             if refresh {
                 self.refresh_chat_summary(&chat_id, None, cx);
             }
@@ -1423,6 +1440,12 @@ impl Session {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 this.marks_in_flight.remove(&chat_id);
+                if matches!(answer, Some(Ok(_))) {
+                    this.failed_marks.remove(&chat_id);
+                } else {
+                    this.failed_marks
+                        .insert(chat_id.clone(), std::time::Instant::now());
+                }
                 if matches!(answer, Some(Ok(_))) && this.state.chat(&chat_id).is_some() {
                     this.state
                         .upsert_chat(&serde_json::json!({"id": chat_id, "unreadCount": 0}));
