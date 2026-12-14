@@ -680,6 +680,13 @@ impl Service {
         result
     }
 
+    /// Marks a chat read on the reader's own asking, as "mark all read"
+    /// does. It always asks Beeper: a refusal is neither kept nor answered
+    /// from memory, so a second press is a second try.
+    pub async fn chats_mark_read_now(&self, chat_id: &str) -> Result<Value> {
+        self.inner.client.mark_chat_read(chat_id, None).await
+    }
+
     pub async fn chats_mark_unread(&self, chat_id: &str) -> Result<Value> {
         self.inner.client.mark_chat_unread(chat_id).await
     }

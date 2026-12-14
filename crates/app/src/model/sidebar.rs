@@ -276,39 +276,6 @@ pub fn mark_all_text(marked: usize, failed: usize) -> (String, bool) {
     }
 }
 
-/// The badge of an account in the sidebar's heading: the first ten
-/// letters of its network, and what hovering it says.
-pub fn account_badge(account: &bb_core::model::Account) -> (String, String) {
-    use serde_json::Value;
-    let filled = |text: Option<&str>| text.filter(|text| !text.is_empty()).map(str::to_owned);
-    let network = filled(account.network.as_deref())
-        .or_else(|| {
-            filled(
-                account
-                    .extra
-                    .get("bridge")
-                    .and_then(|bridge| bridge.get("id"))
-                    .and_then(Value::as_str),
-            )
-        })
-        .unwrap_or_else(|| account.account_id.clone());
-    let who = account
-        .user
-        .as_ref()
-        .and_then(|user| filled(user.full_name.as_deref()))
-        .unwrap_or_else(|| account.account_id.clone());
-    // What the Electron app shows for an account without a status.
-    let status = account
-        .extra
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("undefined");
-    (
-        network.chars().take(10).collect(),
-        format!("{who} \u{b7} {status}"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -504,34 +471,6 @@ mod tests {
         assert_eq!(
             mark_all_text(0, 5),
             ("Could not mark 5 chats read".to_owned(), true)
-        );
-    }
-
-    #[test]
-    fn an_account_badge_names_the_network_in_ten_letters() {
-        let account = |value: serde_json::Value| -> bb_core::model::Account {
-            serde_json::from_value(value).unwrap()
-        };
-        assert_eq!(
-            account_badge(&account(
-                serde_json::json!({"accountID": "wa-1", "network": "WhatsApp Business",
-                "status": "connected", "user": {"id": "u", "fullName": "Scott"}})
-            )),
-            ("WhatsApp B".to_owned(), "Scott \u{b7} connected".to_owned())
-        );
-        // No network: the bridge, then the account's id. No name: the id.
-        assert_eq!(
-            account_badge(&account(
-                serde_json::json!({"accountID": "sig-1", "bridge": {"id": "signal"}})
-            )),
-            ("signal".to_owned(), "sig-1 \u{b7} undefined".to_owned())
-        );
-        assert_eq!(
-            account_badge(&account(
-                serde_json::json!({"accountID": "telegram-account-7"})
-            ))
-            .0,
-            "telegram-a"
         );
     }
 }

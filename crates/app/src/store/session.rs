@@ -172,8 +172,6 @@ pub struct Session {
     member_openings: u64,
     new_chat_open: bool,
     tools: Option<ToolsList>,
-    /// Marking all chats read is on its way.
-    marking_all: bool,
     /// Counts the openings of the tools list. An answer for an earlier
     /// one is not shown.
     tools_asked: u64,
@@ -269,7 +267,6 @@ impl Session {
             member_openings: 0,
             new_chat_open: false,
             tools: None,
-            marking_all: false,
             tools_asked: 0,
             creating_chat: false,
             jobs: crate::model::jobs::Panel::new(),
@@ -434,49 +431,46 @@ impl Session {
     pub fn anything_unread(&self) -> bool {
         // Across every chat, not only the ones the list shows now: the
         // action is not held to the view either.
-        !bb_core::mark_all_read::mark_all_targets(self.state.chat_list()).is_empty()
+        self.state.chat_list().iter().any(|chat| {
+            chat.merged_into_chat_id.as_deref().unwrap_or("").is_empty() && chat.unread() > 0
+        })
     }
 
     /// Marks every chat with something unread as read, a few at a time,
     /// and says once how it went.
     pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         use crate::model::sidebar::{MARK_ALL_BATCH, mark_all_text};
-        if self.marking_all || self.phase != Phase::Main {
+        if self.phase != Phase::Main {
             return;
         }
-        let chats = self.state.chat_list().to_vec();
-        let targets = bb_core::mark_all_read::mark_all_targets(&chats);
-        if targets.is_empty() {
+        let ids: Vec<String> = bb_core::mark_all_read::mark_all_targets(self.state.chat_list())
+            .iter()
+            .map(|chat| chat.id.clone())
+            .collect();
+        if ids.is_empty() {
             return;
         }
-        let ids: Vec<String> = targets.iter().map(|chat| chat.id.clone()).collect();
         // At once, so the list settles on the click and not on the last
         // of however many round trips this takes.
-        let read: Vec<Value> = targets
-            .iter()
-            .filter_map(|chat| serde_json::to_value(chat).ok())
-            .map(|mut chat| {
-                chat["unreadCount"] = Value::from(0);
-                chat
-            })
-            .collect();
-        for chat in &read {
-            self.state.upsert_chat(chat);
+        for id in &ids {
+            self.state
+                .upsert_chat(&serde_json::json!({"id": id, "unreadCount": 0}));
         }
-        self.marking_all = true;
         cx.notify();
         let epoch = self.epoch;
+        let ids_asked = ids.len();
         let work = self.backend.run(move |service| async move {
             bb_core::mark_all_read::in_batches(ids, MARK_ALL_BATCH, |id| {
                 let service = service.clone();
-                async move { service.chats_mark_read(&id, None).await.is_ok() }
+                async move { service.chats_mark_read_now(&id).await.is_ok() }
             })
             .await
         });
         cx.spawn(async move |this, cx| {
-            let results = work.await.unwrap_or_default();
+            let asked = ids_asked;
+            // No answer at all counts as every one of them failing.
+            let results = work.await.unwrap_or_else(|| vec![false; asked]);
             this.update(cx, |this, cx| {
-                this.marking_all = false;
                 if this.epoch != epoch || this.phase != Phase::Main {
                     return;
                 }
@@ -531,9 +525,16 @@ impl Session {
                 if this.tools_asked != asked || this.tools.is_none() {
                     return;
                 }
-                // A reading that failed shows as no tools, as in the
-                // Electron app.
-                let tools = answer.and_then(Result::ok).unwrap_or_default();
+                // A reading that failed shows as no tools, and the
+                // failure is said, as in the Electron app.
+                let tools = match answer {
+                    Some(Ok(tools)) => tools,
+                    Some(Err(error)) => {
+                        this.say(error.to_string(), true, cx);
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                };
                 this.tools = Some(ToolsList {
                     loading: false,
                     rows: crate::model::mcp_tools::rows(&tools),
@@ -3205,6 +3206,11 @@ mod tests {
         });
         session.update(cx, |s, cx| {
             assert!(s.tools().unwrap().rows.is_empty());
+            // An empty list alone would say Beeper has no tools.
+            assert!(
+                s.toast().is_some_and(|toast| toast.error),
+                "the failure is said"
+            );
             // Closed while a second reading is on its way: it stays closed.
             s.close_tools(cx);
             s.open_tools(cx);
@@ -3270,9 +3276,26 @@ mod tests {
             (format!("Marked {} read, 1 failed", before - 1), true)
         );
         // The chat whose write failed is read again from Beeper, so the
-        // list does not go on saying it is read.
+        // list does not go on saying it is read. The others stay read.
         until(cx, &session, |s| {
             s.state().chat("c4").is_some_and(|chat| chat.unread() > 0)
         });
+        assert_eq!(session.read_with(cx, |s, _| unread(s)), 1);
+        // A second press asks Beeper again: the failure is not kept and
+        // answered from memory.
+        let reads = |f: &Fixture| {
+            f.fake
+                .requests()
+                .into_iter()
+                .filter(|r| r.method == "POST" && r.path == "/v1/chats/c4/read")
+                .count()
+        };
+        assert_eq!(reads(&f), 1);
+        session.update(cx, |s, cx| s.mark_all_read(cx));
+        until(cx, &session, |s| {
+            s.toast()
+                .is_some_and(|toast| toast.text == "Marked 1 chat as read")
+        });
+        assert_eq!(reads(&f), 2);
     }
 }

@@ -641,19 +641,9 @@ impl Render for Sidebar {
             _ => t.warn,
         };
 
-        let (badges, anything_unread) = {
-            let session = self.session.read(cx);
-            let badges: Vec<(String, String, String)> = session
-                .state()
-                .accounts()
-                .iter()
-                .map(|account| {
-                    let (label, tip) = crate::model::sidebar::account_badge(account);
-                    (account.account_id.clone(), label, tip)
-                })
-                .collect();
-            (badges, session.anything_unread())
-        };
+        // The Electron app fills account badges beside the name and keeps
+        // them hidden. They are not drawn here.
+        let anything_unread = self.session.read(cx).anything_unread();
         let header = div()
             .flex()
             .items_center()
@@ -676,35 +666,6 @@ impl Render for Sidebar {
                             .text_size(px(t.scaled(20.)))
                             .font_weight(FontWeight::BOLD)
                             .child(self.view.label()),
-                    )
-                    // One badge an account: its network, and on hover
-                    // whose it is and whether it is connected.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .children(badges.into_iter().enumerate().map(
-                                |(n, (id, label, tip))| {
-                                    div()
-                                        .id(("account-badge", n))
-                                        .flex_none()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(8.))
-                                        .bg(color(t.bg_hover))
-                                        .text_size(px(t.scaled(10.5)))
-                                        .text_color(color(t.text_dim))
-                                        .debug_selector(move || format!("account-badge-{id}"))
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(tip.clone()).build(window, cx)
-                                        })
-                                        .child(label)
-                                },
-                            )),
                     ),
             )
             .child(
@@ -1391,9 +1352,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_heading_has_account_badges_and_a_mark_all_read_button_when_it_would_do_something(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_heading_has_a_mark_all_read_button_when_it_would_do_something(cx: &mut TestAppContext) {
         let (_f, session, window) = opened(cx);
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| {
@@ -1409,9 +1368,7 @@ mod tests {
                 let _ = window.draw(cx);
             });
         };
-        until(&mut vcx, &session, |s| !s.state().accounts().is_empty());
         draw(&mut vcx);
-        assert!(vcx.debug_bounds("account-badge-signal-1").is_some());
         // Nothing unread: no button.
         assert!(vcx.debug_bounds("mark-all-read").is_none());
         session.update(&mut vcx, |s, cx| {

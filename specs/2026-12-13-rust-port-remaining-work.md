@@ -66,7 +66,7 @@ publish; their tags stay.
 | rc.23 | New chat |
 | rc.24 | Contacts in the share dialog |
 | rc.25 | Jobs panel |
-| rc.26 | MCP tools list, account badges, mark all read |
+| rc.26 | MCP tools list, mark all read |
 
 ## Stage 3: composer
 
@@ -245,10 +245,10 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   settings dialog. A reading that fails shows as no tools, as in the
   Electron app.
 - [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.
-- [x] 6.6 The sidebar's heading: a badge an account (its network; on hover
-  whose it is and its status) and a mark-all-read button that is only
-  there when a chat has something unread. It marks four chats at a time
-  and says once how it went.
+- [x] 6.6 The sidebar's heading: a mark-all-read button that is only there
+  when a chat has something unread. It marks four chats at a time and
+  says once how it went. The Electron app also fills a badge an account
+  beside the name and keeps them hidden; they are not drawn here.
 - [ ] 6.7 The view menu on the sidebar's heading ("Inbox" with a caret) and
   the filter button that shows and hides the row of filters. The row is
   always shown now. Compare the filters themselves: the Electron app has
@@ -650,3 +650,15 @@ From the rc.25 review (jobs panel):
 - Not tested: events reaching the session through `live.rs`, the first
   reading at sign-in, the totals being read again. Not rendered: the
   footer in a narrow sidebar.
+
+From the rc.26 review (MCP tools, mark all read):
+- "Loading MCP tools..." can last about 90 seconds when Beeper does not
+  answer: three requests of 30 seconds each. The list can be closed
+  meanwhile.
+- The core lists the tools once a connection and gives that list again
+  after it, as the Electron app does. A failing connect resets the
+  session even when another connect has succeeded in the meantime.
+- After a failed mark-all the first two pages of chats are read again; a
+  chat deeper in the list goes on showing as read until Beeper sends it.
+- Not tested: the tools answer arriving after the list was closed (the
+  test passes when either guard is removed alone).
