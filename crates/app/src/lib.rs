@@ -43,6 +43,8 @@ pub struct Launch {
     pub find: Option<String>,
     /// Opens the list of the people in the open chat.
     pub members: bool,
+    /// Opens the New chat dialog and searches contacts for this.
+    pub new_chat: Option<String>,
 }
 
 pub fn run() {
@@ -73,6 +75,7 @@ pub fn run_with(
         search,
         find,
         members,
+        new_chat,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -270,6 +273,43 @@ pub fn run_with(
                 if let Some(text) = filter {
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
                     sidebar.update(cx, |sidebar, cx| sidebar.start_filter(&text, window, cx));
+                }
+                if let Some(text) = new_chat {
+                    let session = session_for_fold.clone();
+                    let (shell, handle) = (shell.clone(), window.window_handle());
+                    let mut done = false;
+                    cx.observe(&session_for_fold, move |_, cx| {
+                        let ready = session.read(cx).phase() == store::session::Phase::Main
+                            && !session.read(cx).state().accounts().is_empty();
+                        if done || !ready {
+                            return;
+                        }
+                        done = true;
+                        session.update(cx, |session, cx| session.open_new_chat(cx));
+                        // The dialog is made when the window next looks at
+                        // the session.
+                        let (shell, text) = (shell.clone(), text.clone());
+                        cx.spawn(async move |cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(300))
+                                .await;
+                            cx.update(|cx| {
+                                handle
+                                    .update(cx, |_, window, cx| {
+                                        if let Some(dialog) =
+                                            shell.read(cx).new_chat_dialog().cloned()
+                                        {
+                                            dialog.update(cx, |dialog, cx| {
+                                                dialog.set_search(&text, window, cx)
+                                            });
+                                        }
+                                    })
+                                    .ok();
+                            });
+                        })
+                        .detach();
+                    })
+                    .detach();
                 }
                 if let Some(text) = search {
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();

@@ -162,6 +162,7 @@ pub struct Session {
     share: Option<(Message, Option<Chat>)>,
     members: Option<Members>,
     member_openings: u64,
+    new_chat_open: bool,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -245,6 +246,7 @@ impl Session {
             share: None,
             members: None,
             member_openings: 0,
+            new_chat_open: false,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -379,10 +381,36 @@ impl Session {
     }
 
     /// Whether something is open on top of the window that takes the
-    /// keys: the settings dialog, a menu, the share dialog or the list
-    /// of people.
+    /// keys: the settings dialog, a menu, the share dialog, the list of
+    /// people or the New chat dialog.
     pub fn covered(&self) -> bool {
-        self.settings_open || self.menu_open || self.share.is_some() || self.members().is_some()
+        self.menu_open || self.dialog_open()
+    }
+
+    /// Whether a dialog is open. Another one does not open over it.
+    fn dialog_open(&self) -> bool {
+        self.settings_open || self.share.is_some() || self.members().is_some() || self.new_chat_open
+    }
+
+    pub fn new_chat_open(&self) -> bool {
+        self.new_chat_open
+    }
+
+    /// Opens the New chat dialog.
+    pub fn open_new_chat(&mut self, cx: &mut Context<Self>) {
+        // Not over another dialog, and only when connected. A menu does
+        // not count: its own entry opens this.
+        if self.dialog_open() || self.phase != Phase::Main {
+            return;
+        }
+        self.new_chat_open = true;
+        cx.notify();
+    }
+
+    pub fn close_new_chat(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.new_chat_open) {
+            cx.notify();
+        }
     }
 
     /// The list of people that is open, if one is.
@@ -482,7 +510,7 @@ impl Session {
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         // Not over the share dialog: Escape would then act on the wrong one.
-        if !self.settings_open && self.share.is_none() && self.members().is_none() {
+        if !self.dialog_open() {
             self.settings_open = true;
             cx.notify();
         }
@@ -772,6 +800,7 @@ impl Session {
     pub fn run_command(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
         match command {
             Command::RefreshChats => self.load_chats(cx),
+            Command::NewChat => self.open_new_chat(cx),
             Command::CheckForUpdates => self.check_for_updates(cx),
             Command::Disconnect => self.sign_out(cx),
             Command::TextLarger => {
@@ -1170,6 +1199,7 @@ impl Session {
         self.save_queue.clear();
         self.share = None;
         self.members = None;
+        self.new_chat_open = false;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
         self.connect_error = None;

@@ -29,6 +29,13 @@ fn at(minutes_ago: i64) -> Value {
 }
 
 fn seed(fake: &FakeBeeper, picture: &std::path::Path) {
+    for (id, name, user) in [
+        ("@ana:x", "Ana Keller", "ana.k"),
+        ("@andre:x", "Andre Silva", "+1 555 0177"),
+        ("@tom:x", "Tom Reed", "tom"),
+    ] {
+        fake.seed_contact(json!({"id": id, "fullName": name, "username": user}));
+    }
     fake.seed_account(json!({"accountID": "signal-1", "network": "Signal",
         "user": {"id": ME, "fullName": "Scott"}, "status": "connected"}));
     let me = json!({"id": ME, "fullName": "Scott", "isSelf": true});
@@ -272,6 +279,7 @@ fn main() {
             search: std::env::var("BB_DEMO_SEARCH").ok(),
             find: std::env::var("BB_DEMO_FIND").ok(),
             members: std::env::var("BB_DEMO_MEMBERS").is_ok(),
+            new_chat: std::env::var("BB_DEMO_NEW_CHAT").ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );

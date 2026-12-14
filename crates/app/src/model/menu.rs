@@ -4,6 +4,7 @@
 /// Something a menu entry or a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    NewChat,
     RefreshChats,
     Settings,
     CheckForUpdates,
@@ -45,6 +46,7 @@ pub const MENUS: [Menu; 3] = [
     Menu {
         label: "Chat",
         entries: &[
+            item("New Chat", "Ctrl+N", Command::NewChat),
             item("Check for new chats", "F5", Command::RefreshChats),
             item("Settings", "Ctrl+,", Command::Settings),
             Entry::Separator,
@@ -78,6 +80,7 @@ pub const API_DOCS_URL: &str = "https://developers.beeper.com/desktop-api/";
 pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
     match (ctrl, key) {
         (false, "f5") => Some(Command::RefreshChats),
+        (true, "n") => Some(Command::NewChat),
         (true, ",") => Some(Command::Settings),
         (true, "q") => Some(Command::Quit),
         (true, "0") => Some(Command::TextDefault),
@@ -132,6 +135,7 @@ mod tests {
         assert_eq!(
             labels(&MENUS[0]),
             [
+                "New Chat",
                 "Check for new chats",
                 "Settings",
                 "-",
@@ -187,6 +191,8 @@ mod tests {
         let none = Mods::default();
         let stroke = |key, mods| command_for_keystroke(key, mods, false);
         assert_eq!(stroke("q", ctrl), Some(Command::Quit));
+        assert_eq!(stroke("n", ctrl), Some(Command::NewChat));
+        assert_eq!(stroke("n", none), None);
         assert_eq!(stroke(",", ctrl), Some(Command::Settings));
         assert_eq!(stroke("f5", none), Some(Command::RefreshChats));
         // AltGr is Ctrl+Alt on Windows.

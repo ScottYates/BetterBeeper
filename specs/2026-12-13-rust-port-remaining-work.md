@@ -58,6 +58,7 @@ item that is not marked done.
 | rc.20 | Animated GIFs: three loops, pause and play from the menu |
 | rc.21 | A chat picture that is a GIF is not drawn |
 | rc.22 | The list of the people in a chat |
+| rc.23 | New chat |
 
 ## Stage 3: composer
 
@@ -217,7 +218,12 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   chat's header: the user first, then admins, then the rest by name;
   phone number, user name and tags; "and N more not shown". Phone
   numbers come from Beeper's own store a moment after the list opens.
-- [ ] 6.2 New chat.
+- [x] 6.2 New chat: a button in the sidebar, Ctrl+N and "New Chat" in the
+  Chat menu open a dialog with the account, a search of its contacts
+  (after the typing has rested), the contacts picked, and Start chat.
+  One contact makes a single chat; more make a group named after them.
+  Accounts are a row of buttons, not a drop-down list.
+  Contacts in the share dialog (3e.2) are still to do.
 - [ ] 6.3 Jobs panel (history sync and the rest).
 - [ ] 6.4 MCP tools list.
 - [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.

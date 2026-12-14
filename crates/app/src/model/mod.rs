@@ -9,6 +9,7 @@ pub mod gif;
 pub mod layout;
 pub mod menu;
 pub mod message_menu;
+pub mod new_chat;
 pub mod participants;
 pub mod picture_menu;
 pub mod search;

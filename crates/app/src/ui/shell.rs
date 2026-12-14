@@ -36,6 +36,8 @@ pub struct Shell {
     settings: Option<Entity<SettingsDialog>>,
     /// The share dialog, while a message is being shared.
     share: Option<Entity<ShareDialog>>,
+    /// The New chat dialog, while it is open.
+    new_chat: Option<Entity<crate::ui::new_chat::NewChatDialog>>,
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
     thread_view: Entity<ThreadView>,
@@ -63,6 +65,21 @@ impl Shell {
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
+            // The New chat dialog lives as long as the session says it is
+            // open.
+            match (session.read(cx).new_chat_open(), this.new_chat.is_some()) {
+                (true, false) => {
+                    let (session, avatars) = (session.clone(), this.avatars.clone());
+                    this.new_chat = Some(cx.new(|cx| {
+                        crate::ui::new_chat::NewChatDialog::new(session, avatars, window, cx)
+                    }));
+                }
+                (false, true) => {
+                    this.new_chat = None;
+                    window.focus(&this.focus, cx);
+                }
+                _ => {}
+            }
             // The share dialog lives as long as the session says a
             // message is being shared.
             match (session.read(cx).share().cloned(), this.share.is_some()) {
@@ -134,6 +151,7 @@ impl Shell {
             menu,
             settings: None,
             share: None,
+            new_chat: None,
             avatars,
             focus,
             thread,
@@ -147,6 +165,10 @@ impl Shell {
 
     pub fn menu(&self) -> &Entity<MenuBar> {
         &self.menu
+    }
+
+    pub fn new_chat_dialog(&self) -> Option<&Entity<crate::ui::new_chat::NewChatDialog>> {
+        self.new_chat.as_ref()
     }
 
     pub fn share_dialog(&self) -> Option<&Entity<ShareDialog>> {
@@ -167,6 +189,11 @@ impl Shell {
             }
             if let Some(share) = self.share.clone() {
                 share.update(cx, |share, cx| share.cancel(cx));
+                return true;
+            }
+            if self.session.read(cx).new_chat_open() {
+                self.session
+                    .update(cx, |session, cx| session.close_new_chat(cx));
                 return true;
             }
             if self.session.read(cx).members().is_some() {
@@ -434,6 +461,20 @@ impl Render for Shell {
         // The dialog is drawn over the window's content, on a dimmed
         // layer that takes the clicks meant for what is behind it.
         let root = root.children(self.share.clone().map(|dialog| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .child(dialog),
+            )
+            .with_priority(1)
+        }));
+        let root = root.children(self.new_chat.clone().map(|dialog| {
             deferred(
                 div()
                     .absolute()
@@ -1112,5 +1153,96 @@ mod tests {
         );
         assert!(session.read_with(&vcx, |s, _| s.members().is_none()));
         assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
+    }
+
+    #[gpui::test]
+    fn the_new_chat_dialog_opens_from_the_sidebar_and_by_key_and_starts_a_chat(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        f.fake
+            .seed_contact(serde_json::json!({"id": "@ana:x", "fullName": "Ana"}));
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| {
+            s.state().chat_list().len() == 2 && !s.state().accounts().is_empty()
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        // The button in the sidebar opens it; Escape closes it.
+        let button = vcx.debug_bounds("new-chat").expect("a New chat button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.new_chat_open()));
+        assert!(
+            window
+                .update(&mut vcx, |shell, _, cx| shell.key(
+                    "escape",
+                    Mods::default(),
+                    cx
+                ))
+                .unwrap()
+        );
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.new_chat_open()));
+        assert!(vcx.debug_bounds("new-chat-start").is_none());
+
+        // Ctrl+N opens it, and typing goes to its search box.
+        let ctrl = Mods {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        assert!(
+            window
+                .update(&mut vcx, |shell, _, cx| shell.key("n", ctrl, cx))
+                .unwrap()
+        );
+        draw(&mut vcx);
+        let dialog = window
+            .read_with(&vcx, |shell, _| shell.new_chat_dialog().cloned())
+            .unwrap()
+            .expect("the dialog opened");
+        vcx.simulate_input("an");
+        draw(&mut vcx);
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        let store = dialog.read_with(&vcx, |dialog, _| dialog.store().clone());
+        until(&mut vcx, &store, |store| store.found().len() == 1);
+        draw(&mut vcx);
+        // Start chat does nothing until a contact is picked.
+        let start = vcx
+            .debug_bounds("new-chat-start")
+            .expect("a Start chat button");
+        vcx.simulate_click(start.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.new_chat_open()));
+        let row = vcx.debug_bounds("contact-@ana:x").expect("a row for Ana");
+        vcx.simulate_click(row.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(store.read_with(&vcx, |store, _| store.is_selected("@ana:x")));
+        vcx.simulate_click(start.center(), gpui::Modifiers::default());
+        until(&mut vcx, &session, |s| !s.new_chat_open());
+        assert!(session.read_with(&vcx, |s, _| {
+            s.active_chat()
+                .is_some_and(|id| id.starts_with("!created-"))
+        }));
+        draw(&mut vcx);
+        assert!(
+            window
+                .read_with(&vcx, |shell, _| shell.new_chat_dialog().is_none())
+                .unwrap()
+        );
     }
 }

@@ -677,6 +677,25 @@ impl Render for Sidebar {
                     )
                     .child(
                         div()
+                            .id("new-chat")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(crate::model::new_chat::TIP).build(window, cx)
+                            })
+                            .debug_selector(|| "new-chat".to_owned())
+                            .child(crate::model::new_chat::GLYPH)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session
+                                    .update(cx, |session, cx| session.open_new_chat(cx));
+                            })),
+                    )
+                    .child(
+                        div()
                             .id("refresh-chats")
                             .px_2()
                             .py_1()
