@@ -279,7 +279,7 @@ pub fn run_with(
                 if views {
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
                     sidebar.update(cx, |sidebar, cx| {
-                        sidebar.toggle_filters(cx);
+                        sidebar.show_filters(cx);
                         sidebar.toggle_view_menu(cx);
                     });
                 }

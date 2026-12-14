@@ -123,8 +123,6 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Switches the list to another view. The open chat is closed, as in
-    /// the Electron app.
     /// Whether the row of filters is shown.
     pub fn filters_open(&self) -> bool {
         self.filters_open
@@ -146,12 +144,29 @@ impl Sidebar {
         self.view_menu
     }
 
+    /// Closes the menu on the heading. Says whether it was open.
+    pub fn close_view_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = std::mem::take(&mut self.view_menu);
+        if was {
+            cx.notify();
+        }
+        was
+    }
+
+    /// Shows the row of filters without moving on to another filter.
+    pub fn show_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_open = true;
+        cx.notify();
+    }
+
     /// Opens or closes the menu on the heading.
     pub fn toggle_view_menu(&mut self, cx: &mut Context<Self>) {
         self.view_menu = !self.view_menu;
         cx.notify();
     }
 
+    /// Switches the list to another view. The open chat is closed, as in
+    /// the Electron app.
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         self.session
@@ -682,9 +697,10 @@ impl Render for Sidebar {
             self.view_menu.then(|| {
                 let on = self.view.heading();
                 gpui::deferred(
-                    gpui::anchored().snap_to_window_with_margin(px(8.)).child(
+                    // Under the heading, whatever the size of the text.
+                    div().absolute().top_full().left_0().child(
                         div()
-                            .mt(px(30.))
+                            .mt(px(6.))
                             .w(px(t.scaled(180.)))
                             .p(px(5.))
                             .rounded(px(8.))
@@ -745,7 +761,8 @@ impl Render for Sidebar {
                     .child(
                         div()
                             .id("view-switch")
-                            .flex_none()
+                            .relative()
+                            .min_w_0()
                             .flex()
                             .items_baseline()
                             .gap(px(5.))
@@ -758,12 +775,15 @@ impl Render for Sidebar {
                             .debug_selector(|| "view-switch".to_owned())
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(t.scaled(20.)))
                                     .font_weight(FontWeight::BOLD)
                                     .child(self.view.heading()),
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .text_size(px(t.scaled(11.)))
                                     .text_color(color(t.text_faint))
                                     .child("\u{25BE}"),
@@ -774,6 +794,8 @@ impl Render for Sidebar {
             )
             .child(
                 div()
+                    // The buttons keep their room; the heading gives way.
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -838,11 +860,15 @@ impl Render for Sidebar {
                             .py_1()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .text_color(color(if self.filters_open {
+                            // Lit while the row is shown, and while a filter
+                            // is on that the heading does not name: with
+                            // the row hidden nothing else would say so.
+                            .text_color(color(if self.filters_open || self.view != View::Inbox {
                                 t.accent
                             } else {
                                 t.text_dim
                             }))
+                            .when_active(self.filters_open, color(t.accent_soft))
                             .hover(|style| style.bg(color(t.bg_hover)))
                             .tooltip(|window, cx| Tooltip::new(FILTERS_TIP).build(window, cx))
                             .debug_selector(|| "toggle-filters".to_owned())

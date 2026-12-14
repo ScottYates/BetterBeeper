@@ -665,3 +665,15 @@ From the rc.26 review (MCP tools, mark all read):
   chat deeper in the list goes on showing as read until Beeper sends it.
 - Not tested: the tools answer arriving after the list was closed (the
   test passes when either guard is removed alone).
+
+From the rc.27 review (views and filters):
+- The filter button is lit while a filter other than All is on, also
+  with the row hidden; the Electron app shows nothing then.
+- A press on the heading while its menu is open closes the menu and
+  opens it again, as in the Electron app.
+- Showing the row of filters moves on to the next filter and closes the
+  open chat, as in the Electron app (first press: All to Unread).
+- The order of the heading's buttons differs from the Electron app's.
+  The heading and the menu entries cannot be reached with Tab.
+- Not tested: the menu's place under the heading, the heading giving way
+  in a narrow sidebar.

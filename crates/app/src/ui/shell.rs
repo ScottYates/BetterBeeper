@@ -99,6 +99,10 @@ impl Shell {
             let covered = session.read(cx).covered();
             if covered && !this.was_covered {
                 let sidebar = this.main.read(cx).sidebar().clone();
+                // The menu of views does not stay open under a dialog.
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.close_view_menu(cx);
+                });
                 if sidebar.read(cx).filter_box_focused(window, cx) {
                     window.focus(&this.focus, cx);
                 }
@@ -182,6 +186,12 @@ impl Shell {
     /// Does what a key means: a menu command, or Escape closing whatever
     /// is open on top.
     pub fn key(&mut self, key: &str, mods: Mods, cx: &mut Context<Self>) -> bool {
+        // Any key closes the menu of views, as in the Electron app. Escape
+        // does only that; another key goes on to do what it does.
+        let sidebar = self.main.read(cx).sidebar().clone();
+        if sidebar.update(cx, |sidebar, cx| sidebar.close_view_menu(cx)) && key == "escape" {
+            return true;
+        }
         if key == "escape" {
             if self.menu.read(cx).open().is_some() {
                 self.menu.update(cx, |menu, cx| menu.close(cx));
@@ -292,6 +302,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Typing closes the menu of views first, like any key.
+        let sidebar = self.main.read(cx).sidebar().clone();
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.close_view_menu(cx);
+        });
         let press = KeyPress {
             key: typed,
             ctrl: mods.control,
@@ -1398,5 +1413,59 @@ mod tests {
                 .unwrap()
         );
         assert!(session.read_with(&vcx, |s, _| s.tools().is_none()));
+    }
+
+    #[gpui::test]
+    fn a_key_or_a_dialog_closes_the_menu_of_views(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        cx.run_until_parked();
+        let sidebar = window
+            .read_with(cx, |shell, cx| shell.main.read(cx).sidebar().clone())
+            .unwrap();
+        let open = |cx: &mut TestAppContext| {
+            sidebar.update(cx, |sidebar, cx| {
+                if !sidebar.view_menu_open() {
+                    sidebar.toggle_view_menu(cx);
+                }
+            });
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut TestAppContext| sidebar.read_with(cx, |s, _| s.view_menu_open());
+        // Escape closes the menu and nothing else: the chat stays open.
+        open(cx);
+        assert!(
+            window
+                .update(cx, |shell, _, cx| shell.key("escape", Mods::default(), cx))
+                .unwrap()
+        );
+        assert!(!is_open(cx));
+        assert!(thread.read_with(cx, |t, _| t.chat_id().is_some()));
+        // Any other key closes it too, and still does what it does.
+        open(cx);
+        let ctrl = Mods {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        window
+            .update(cx, |shell, _, cx| shell.key("n", ctrl, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        assert!(session.read_with(cx, |s, _| s.new_chat_open()));
+        session.update(cx, |s, cx| s.close_new_chat(cx));
+        cx.run_until_parked();
+        // A dialog that opens some other way closes it as well.
+        open(cx);
+        session.update(cx, |s, cx| s.open_settings(cx));
+        cx.run_until_parked();
+        assert!(!is_open(cx));
     }
 }
