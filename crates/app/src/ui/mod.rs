@@ -5,6 +5,7 @@ pub mod button;
 pub mod connect;
 pub mod gif;
 pub mod main_layout;
+pub mod mcp_tools;
 pub mod members;
 pub mod menu_bar;
 pub mod new_chat;

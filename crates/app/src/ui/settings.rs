@@ -380,6 +380,25 @@ impl Render for SettingsDialog {
             .child(heading("Messages", &t))
             .child(deleted_row)
             .child(hint(DELETED_HINT, &t))
+            .child(
+                div().pb(px(14.)).flex().child(
+                    button(
+                        "mcp-tools",
+                        crate::model::mcp_tools::BUTTON,
+                        Kind::Ghost,
+                        false,
+                        &t,
+                    )
+                    .debug_selector(|| "settings-mcp-tools".to_owned())
+                    // The list takes the place of this dialog. What was
+                    // changed here and not saved is let go, as when the
+                    // dialog is closed.
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session
+                            .update(cx, |session, cx| session.open_tools(cx));
+                    })),
+                ),
+            )
             .child(heading("Behaviour", &t))
             .child(row("Theme", theme, &t))
             .child(row("Text size", text_size, &t))

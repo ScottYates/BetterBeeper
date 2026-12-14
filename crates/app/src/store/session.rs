@@ -76,6 +76,14 @@ pub enum Busy {
     Token,
 }
 
+/// The list of MCP tools, while it is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolsList {
+    /// Still being read from Beeper.
+    pub loading: bool,
+    pub rows: Vec<crate::model::mcp_tools::Row>,
+}
+
 /// The list of the people in a chat, while it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Members {
@@ -163,6 +171,10 @@ pub struct Session {
     members: Option<Members>,
     member_openings: u64,
     new_chat_open: bool,
+    tools: Option<ToolsList>,
+    /// Counts the openings of the tools list. An answer for an earlier
+    /// one is not shown.
+    tools_asked: u64,
     creating_chat: bool,
     jobs: crate::model::jobs::Panel,
     jobs_clock: Box<dyn Fn() -> u64>,
@@ -254,6 +266,8 @@ impl Session {
             members: None,
             member_openings: 0,
             new_chat_open: false,
+            tools: None,
+            tools_asked: 0,
             creating_chat: false,
             jobs: crate::model::jobs::Panel::new(),
             jobs_clock: {
@@ -405,7 +419,67 @@ impl Session {
 
     /// Whether a dialog is open. Another one does not open over it.
     fn dialog_open(&self) -> bool {
-        self.settings_open || self.share.is_some() || self.members().is_some() || self.new_chat_open
+        self.settings_open
+            || self.share.is_some()
+            || self.members().is_some()
+            || self.new_chat_open
+            || self.tools.is_some()
+    }
+
+    /// The list of MCP tools, while it is open.
+    pub fn tools(&self) -> Option<&ToolsList> {
+        self.tools.as_ref()
+    }
+
+    /// Opens the list of what Beeper's MCP server offers, in place of the
+    /// settings it is opened from, and reads it.
+    pub fn open_tools(&mut self, cx: &mut Context<Self>) {
+        // From the settings, which it takes the place of. Not over any
+        // other dialog, and only when connected.
+        let other = self.share.is_some()
+            || self.members().is_some()
+            || self.new_chat_open
+            || self.tools.is_some();
+        if other || self.phase != Phase::Main {
+            return;
+        }
+        self.settings_open = false;
+        self.tools = Some(ToolsList {
+            loading: true,
+            rows: Vec::new(),
+        });
+        self.tools_asked += 1;
+        let asked = self.tools_asked;
+        cx.notify();
+        let work = self
+            .backend
+            .run(|service| async move { service.mcp_tools().await });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                // Closed, or opened again, in the meantime.
+                if this.tools_asked != asked || this.tools.is_none() {
+                    return;
+                }
+                // A reading that failed shows as no tools, as in the
+                // Electron app.
+                let tools = answer.and_then(Result::ok).unwrap_or_default();
+                this.tools = Some(ToolsList {
+                    loading: false,
+                    rows: crate::model::mcp_tools::rows(&tools),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn close_tools(&mut self, cx: &mut Context<Self>) {
+        if self.tools.take().is_some() {
+            self.tools_asked += 1;
+            cx.notify();
+        }
     }
 
     /// What the background sync is doing, for the panel in the sidebar,
@@ -1396,6 +1470,8 @@ impl Session {
         self.share = None;
         self.members = None;
         self.new_chat_open = false;
+        self.tools = None;
+        self.tools_asked += 1;
         self.jobs = crate::model::jobs::Panel::new();
         self.jobs_wake = None;
         self.jobs_fetched = false;
@@ -2998,6 +3074,79 @@ mod tests {
             s.sign_out(cx);
             let (view, _) = s.jobs_view();
             assert_eq!((view.busy, view.summary.as_str()), (false, "Synced"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_tools_list_opens_in_place_of_the_settings_and_reads_beepers_tools(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        f.fake.seed_mcp_tool(
+            json!({"name": "search_messages", "description": "Search every chat.", "inputSchema": {}}),
+        );
+        f.fake
+            .seed_mcp_tool(json!({"name": "send_message", "inputSchema": {}}));
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.open_settings(cx);
+            s.open_tools(cx);
+            assert!(!s.settings_open(), "the settings give way");
+            let tools = s.tools().expect("the list is open");
+            assert!(tools.loading && tools.rows.is_empty());
+            assert!(s.covered());
+            // Nothing else opens over it.
+            s.open_settings(cx);
+            s.open_new_chat(cx);
+            assert!(!s.settings_open() && !s.new_chat_open());
+        });
+        until(cx, &session, |s| {
+            s.tools().is_some_and(|tools| !tools.loading)
+        });
+        session.update(cx, |s, cx| {
+            let names: Vec<&str> = s
+                .tools()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect();
+            assert_eq!(names, ["search_messages", "send_message"]);
+            s.close_tools(cx);
+            assert_eq!(s.tools(), None);
+            assert!(!s.covered());
+        });
+    }
+
+    #[gpui::test]
+    fn tools_that_cannot_be_read_leave_an_empty_list_and_a_late_answer_is_dropped(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        f.fake.mcp_rejects_the_token(true);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| s.open_tools(cx));
+        until(cx, &session, |s| {
+            s.tools().is_some_and(|tools| !tools.loading)
+        });
+        session.update(cx, |s, cx| {
+            assert!(s.tools().unwrap().rows.is_empty());
+            // Closed while a second reading is on its way: it stays closed.
+            s.close_tools(cx);
+            s.open_tools(cx);
+            s.close_tools(cx);
+        });
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(400));
+        session.update(cx, |s, cx| {
+            assert_eq!(s.tools(), None);
+            // Signing out closes it.
+            s.open_tools(cx);
+            s.sign_out(cx);
+            assert_eq!(s.tools(), None);
         });
     }
 }

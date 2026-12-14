@@ -8,6 +8,7 @@ pub mod format;
 pub mod gif;
 pub mod jobs;
 pub mod layout;
+pub mod mcp_tools;
 pub mod menu;
 pub mod message_menu;
 pub mod new_chat;

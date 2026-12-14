@@ -191,6 +191,11 @@ impl Shell {
                 share.update(cx, |share, cx| share.cancel(cx));
                 return true;
             }
+            if self.session.read(cx).tools().is_some() {
+                self.session
+                    .update(cx, |session, cx| session.close_tools(cx));
+                return true;
+            }
             if self.session.read(cx).new_chat_open() {
                 self.session
                     .update(cx, |session, cx| session.close_new_chat(cx));
@@ -498,6 +503,35 @@ impl Render for Shell {
                                 cx.stop_propagation()
                             })
                             .child(dialog),
+                    ),
+            )
+            .with_priority(1)
+        }));
+        // The list of MCP tools.
+        let tools = crate::ui::mcp_tools::panel(&self.session, cx);
+        let root = root.children(tools.map(|panel| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_tools(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(panel),
                     ),
             )
             .with_priority(1)
@@ -1314,5 +1348,55 @@ mod tests {
         vcx.simulate_input("x");
         vcx.run_until_parked();
         assert_eq!(view.read_with(&vcx, |view, cx| view.composer_text(cx)), "");
+    }
+
+    #[gpui::test]
+    fn the_tools_list_opens_from_the_settings_and_closes(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        f.fake.seed_mcp_tool(
+            serde_json::json!({"name": "search_messages", "description": "Search every chat.", "inputSchema": {}}),
+        );
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        session.update(&mut vcx, |s, cx| s.open_settings(cx));
+        draw(&mut vcx);
+        let button = vcx
+            .debug_bounds("settings-mcp-tools")
+            .expect("a button in the settings");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        until(&mut vcx, &session, |s| {
+            s.tools().is_some_and(|tools| !tools.loading)
+        });
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.settings_open()));
+        assert!(vcx.debug_bounds("tool-search_messages").is_some());
+        let close = vcx.debug_bounds("tools-close").expect("a close button");
+        vcx.simulate_click(close.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.tools().is_none()));
+        // Escape closes it too.
+        session.update(&mut vcx, |s, cx| s.open_tools(cx));
+        assert!(
+            window
+                .update(&mut vcx, |shell, _, cx| shell.key(
+                    "escape",
+                    Mods::default(),
+                    cx
+                ))
+                .unwrap()
+        );
+        assert!(session.read_with(&vcx, |s, _| s.tools().is_none()));
     }
 }

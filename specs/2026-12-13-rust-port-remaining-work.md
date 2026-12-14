@@ -66,6 +66,7 @@ publish; their tags stay.
 | rc.23 | New chat |
 | rc.24 | Contacts in the share dialog |
 | rc.25 | Jobs panel |
+| rc.26 | MCP tools list |
 
 ## Stage 3: composer
 
@@ -239,7 +240,10 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   most six rows, and a caret that folds the list. A quick top-up gets no
   row; the list folds by itself four seconds after the work ends unless
   the caret was used. The bar under a row does not move.
-- [ ] 6.4 MCP tools list.
+- [x] 6.4 MCP tools list: "Show available MCP tools" in the settings opens
+  a list of the tools Beeper's MCP server names, in place of the
+  settings dialog. A reading that fails shows as no tools, as in the
+  Electron app.
 - [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.
 - [ ] 6.6 Accounts view and anything else in the sidebar footer.
 
