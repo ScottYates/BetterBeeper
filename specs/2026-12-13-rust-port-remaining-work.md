@@ -65,6 +65,7 @@ publish; their tags stay.
 | rc.22 | The list of the people in a chat |
 | rc.23 | New chat |
 | rc.24 | Contacts in the share dialog |
+| rc.25 | Jobs panel |
 
 ## Stage 3: composer
 
@@ -232,7 +233,12 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   (after the typing has rested), the contacts picked, and Start chat.
   One contact makes a single chat; more make a group named after them.
   Accounts are a row of buttons, not a drop-down list.
-- [ ] 6.3 Jobs panel (history sync and the rest).
+- [x] 6.3 The jobs panel at the foot of the sidebar: what the background
+  sync is doing ("Syncing 2 of 3", "Waiting on 1 chat", "Synced - N
+  messages", failures), a row a chat with pages and messages fetched, at
+  most six rows, and a caret that folds the list. A quick top-up gets no
+  row; the list folds by itself four seconds after the work ends unless
+  the caret was used. The bar under a row does not move.
 - [ ] 6.4 MCP tools list.
 - [ ] 6.5 Tooltips, network icons, toasts where a notice line is used now.
 - [ ] 6.6 Accounts view and anything else in the sidebar footer.

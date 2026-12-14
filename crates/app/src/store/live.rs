@@ -51,7 +51,11 @@ pub fn apply(
         ServiceEvent::Events(Event::Frame { kind, frame }) => {
             apply_frame(&kind, &frame, session, thread, cx)
         }
-        ServiceEvent::Sync(job) => thread.update(cx, |thread, cx| thread.on_sync(&job, cx)),
+        ServiceEvent::Sync(job) => {
+            thread.update(cx, |thread, cx| thread.on_sync(&job, cx));
+            // The panel in the sidebar shows every job.
+            session.update(cx, |session, cx| session.on_sync(job, cx));
+        }
         ServiceEvent::Events(_)
         | ServiceEvent::HistoryRecovered { .. }
         | ServiceEvent::Adopting { .. } => {}

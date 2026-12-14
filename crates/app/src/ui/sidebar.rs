@@ -857,9 +857,12 @@ impl Render for Sidebar {
             .into_any_element()
         };
 
+        let (jobs, job_names) = self.session.read(cx).jobs_view();
+        let jobs_showing = jobs.showing;
         let footer = div()
             .flex()
             .items_center()
+            .gap(px(8.))
             .justify_between()
             .px(px(14.))
             .py(px(8.))
@@ -868,10 +871,18 @@ impl Render for Sidebar {
             .text_size(px(t.scaled(11.5)))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().size(px(7.)).rounded(px(3.5)).bg(color(live_color)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(7.))
+                            .rounded(px(3.5))
+                            .bg(color(live_color)),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -888,11 +899,109 @@ impl Render for Sidebar {
                             .child(detail.clone())
                     })),
             )
+            // What the background sync is doing. A press folds or
+            // unfolds the list above.
             .child(
                 div()
+                    .id("jobs-toggle")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_color(color(if jobs.busy { t.text } else { t.text_dim }))
+                    .hover(|style| style.bg(color(t.bg_hover)))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if jobs_showing {
+                            crate::model::jobs::COLLAPSE_TIP
+                        } else {
+                            crate::model::jobs::EXPAND_TIP
+                        })
+                        .build(window, cx)
+                    })
+                    .debug_selector(|| "jobs-toggle".to_owned())
+                    .children(
+                        jobs.busy
+                            .then(|| div().size(px(6.)).rounded(px(3.)).bg(color(t.accent))),
+                    )
+                    .child(jobs.summary.clone())
+                    .child(
+                        div()
+                            .text_color(color(t.text_faint))
+                            .child(if jobs_showing { "\u{25BE}" } else { "\u{25B8}" }),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session
+                            .update(cx, |session, cx| session.toggle_jobs(cx));
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
                     .text_color(color(t.text_faint))
                     .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
             );
+
+        // The jobs, while there is work and the list is unfolded.
+        let jobs_list = jobs.showing.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .px(px(14.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(color(t.border_soft))
+                .text_size(px(t.scaled(11.5)))
+                .children(jobs.rows.iter().zip(job_names.iter()).map(|(row, name)| {
+                    let id = row.chat_id.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .debug_selector(move || format!("job-{id}"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(color(t.text))
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(color(if row.failed {
+                                            t.danger
+                                        } else {
+                                            t.text_dim
+                                        }))
+                                        .child(row.detail.clone()),
+                                ),
+                        )
+                        // A bar under work in hand; none once it is over.
+                        .children((!row.done).then(|| {
+                            div()
+                                .h(px(2.))
+                                .rounded(px(1.))
+                                .bg(color(t.accent_soft))
+                                .child(div().h_full().w(gpui::relative(0.4)).bg(color(t.accent)))
+                        }))
+                }))
+                .children((jobs.more > 0).then(|| {
+                    div()
+                        .text_color(color(t.text_faint))
+                        .child(format!("and {} more", jobs.more))
+                }))
+        });
 
         div()
             .size_full()
@@ -904,6 +1013,7 @@ impl Render for Sidebar {
             .child(chips)
             .children(filter_row)
             .child(list)
+            .children(jobs_list)
             .child(footer)
     }
 }
@@ -1144,5 +1254,51 @@ mod tests {
             .unwrap();
         assert!(!search.read_with(cx, |s, _| s.active()));
         assert_eq!(ids(&window, cx), ["c1", "c2"]);
+    }
+
+    #[gpui::test]
+    fn the_jobs_panel_lists_the_sync_and_its_caret_folds_the_list(cx: &mut TestAppContext) {
+        use bb_core::history::sync::{Job, JobKind, JobState};
+        let (_f, session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        // Nothing going on: the summary is there, and no rows.
+        assert!(vcx.debug_bounds("jobs-toggle").is_some());
+        assert!(vcx.debug_bounds("job-c2").is_none());
+        session.update(&mut vcx, |s, cx| {
+            s.on_sync(
+                Job {
+                    chat_id: "c2".to_owned(),
+                    state: JobState::Backfilling,
+                    kind: JobKind::Sync,
+                    pages: 3,
+                    fetched: 120,
+                    walked: true,
+                    complete: false,
+                    stalled: false,
+                    tombstoned: 0,
+                    error: None,
+                    started_at: 0,
+                    updated_at: 0,
+                },
+                cx,
+            )
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("job-c2").is_some(), "a row for the chat");
+        let caret = vcx.debug_bounds("jobs-toggle").unwrap();
+        vcx.simulate_click(caret.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("job-c2").is_none(), "folded");
+        vcx.simulate_click(caret.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("job-c2").is_some(), "unfolded");
     }
 }

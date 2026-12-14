@@ -280,6 +280,7 @@ fn main() {
             find: std::env::var("BB_DEMO_FIND").ok(),
             members: std::env::var("BB_DEMO_MEMBERS").is_ok(),
             new_chat: std::env::var("BB_DEMO_NEW_CHAT").ok(),
+            jobs: std::env::var("BB_DEMO_JOBS").is_ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );

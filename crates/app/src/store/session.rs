@@ -164,6 +164,10 @@ pub struct Session {
     member_openings: u64,
     new_chat_open: bool,
     creating_chat: bool,
+    jobs: crate::model::jobs::Panel,
+    jobs_clock: Box<dyn Fn() -> u64>,
+    /// When the panel is next looked at by the clock alone.
+    jobs_wake: Option<u64>,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -249,6 +253,9 @@ impl Session {
             member_openings: 0,
             new_chat_open: false,
             creating_chat: false,
+            jobs: crate::model::jobs::Panel::new(),
+            jobs_clock: Box::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+            jobs_wake: None,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -392,6 +399,138 @@ impl Session {
     /// Whether a dialog is open. Another one does not open over it.
     fn dialog_open(&self) -> bool {
         self.settings_open || self.share.is_some() || self.members().is_some() || self.new_chat_open
+    }
+
+    /// What the background sync is doing, for the panel in the sidebar,
+    /// with each row's chat named.
+    pub fn jobs_view(&self) -> (crate::model::jobs::View, Vec<String>) {
+        let view = self.jobs.view((self.jobs_clock)());
+        let names = view
+            .rows
+            .iter()
+            .map(|row| {
+                self.state
+                    .chat(&row.chat_id)
+                    .map(bb_core::state::chat_title)
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| "Chat".to_owned())
+            })
+            .collect();
+        (view, names)
+    }
+
+    /// Reads the jobs and the totals once, so the panel is right from
+    /// the start and not only after the first event.
+    fn load_jobs(&mut self, cx: &mut Context<Self>) {
+        let work = self.backend.run(|service| async move {
+            (service.history_jobs().ok(), service.history_status().ok())
+        });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let Some((jobs, status)) = work.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch || this.phase != Phase::Main {
+                    return;
+                }
+                let now = (this.jobs_clock)();
+                // The oldest first, so the rows come in the order the
+                // jobs did.
+                for job in jobs.unwrap_or_default().into_iter().rev() {
+                    if !this.jobs.syncing(&job.chat_id) {
+                        this.jobs.ingest(job, now);
+                    }
+                }
+                if let Some(status) = status {
+                    this.jobs.set_messages(status.stats.messages);
+                }
+                this.schedule_jobs(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads how many messages are stored, for the panel's idle line.
+    fn load_job_totals(&mut self, cx: &mut Context<Self>) {
+        let work = self
+            .backend
+            .run(|service| async move { service.history_status().ok() });
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let Some(Some(status)) = work.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.epoch == epoch && this.phase == Phase::Main {
+                    this.jobs.set_messages(status.stats.messages);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Has the panel looked at again when the clock alone changes it: a
+    /// job that has lasted long enough gets its row, or the list folds.
+    fn schedule_jobs(&mut self, cx: &mut Context<Self>) {
+        let now = (self.jobs_clock)();
+        let Some(wait) = self.jobs.next_change(now) else {
+            return;
+        };
+        let due = now + wait;
+        // A wake that is already set for no later than this will do.
+        if self.jobs_wake.is_some_and(|set| set > now && set <= due) {
+            return;
+        }
+        self.jobs_wake = Some(due);
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(wait));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| {
+                if this.jobs_wake != Some(due) {
+                    return;
+                }
+                this.jobs_wake = None;
+                this.jobs.tick((this.jobs_clock)());
+                cx.notify();
+                this.schedule_jobs(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A sync job changed.
+    pub fn on_sync(&mut self, job: bb_core::history::sync::Job, cx: &mut Context<Self>) {
+        use bb_core::history::sync::JobState;
+        if self.phase != Phase::Main {
+            return;
+        }
+        let ended = matches!(job.state, JobState::Done | JobState::Failed);
+        self.jobs.ingest(job, (self.jobs_clock)());
+        // The totals have moved when a job ends.
+        if ended {
+            self.load_job_totals(cx);
+        }
+        self.schedule_jobs(cx);
+        cx.notify();
+    }
+
+    /// The caret of the jobs panel.
+    pub fn toggle_jobs(&mut self, cx: &mut Context<Self>) {
+        self.jobs.toggle((self.jobs_clock)());
+        cx.notify();
+    }
+
+    /// Sets the clock the jobs panel reads, in milliseconds. For tests.
+    pub fn set_jobs_clock(&mut self, clock: impl Fn() -> u64 + 'static) {
+        self.jobs_clock = Box::new(clock);
     }
 
     /// Whether Beeper is creating a chat that was asked for.
@@ -1207,6 +1346,7 @@ impl Session {
         self.set_accounts(accounts);
         self.phase = Phase::Main;
         self.load_chats(cx);
+        self.load_jobs(cx);
     }
 
     fn set_accounts(&mut self, accounts: &Value) {
@@ -1220,6 +1360,7 @@ impl Session {
     /// Shows the main window and reads the accounts and the chats.
     fn enter_app(&mut self, cx: &mut Context<Self>) {
         self.phase = Phase::Main;
+        self.load_jobs(cx);
         let work = self.backend.run(|s| async move { s.accounts_list().await });
         let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
@@ -1255,6 +1396,8 @@ impl Session {
         self.share = None;
         self.members = None;
         self.new_chat_open = false;
+        self.jobs = crate::model::jobs::Panel::new();
+        self.jobs_wake = None;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
         self.connect_error = None;
@@ -2716,6 +2859,100 @@ mod tests {
             s.take_member_numbers(first, Some(HashMap::new()), cx);
             s.take_member_numbers(second, None, cx);
             assert_eq!(s.members().unwrap().numbers, good);
+        });
+    }
+
+    fn sync_job(
+        chat: &str,
+        state: bb_core::history::sync::JobState,
+        walked: bool,
+    ) -> bb_core::history::sync::Job {
+        bb_core::history::sync::Job {
+            chat_id: chat.to_owned(),
+            state,
+            kind: bb_core::history::sync::JobKind::Sync,
+            pages: 2,
+            fetched: 80,
+            walked,
+            complete: false,
+            stalled: false,
+            tombstoned: 0,
+            error: None,
+            started_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[gpui::test]
+    fn the_jobs_panel_follows_the_sync_and_names_the_chats(cx: &mut TestAppContext) {
+        use bb_core::history::sync::JobState;
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let clock = std::rc::Rc::new(std::cell::Cell::new(10_000u64));
+        session.update(cx, |s, cx| {
+            let now = clock.clone();
+            s.set_jobs_clock(move || now.get());
+            assert!(!s.jobs_view().0.busy);
+            s.on_sync(sync_job("c2", JobState::Backfilling, true), cx);
+            s.on_sync(sync_job("gone", JobState::Queued, true), cx);
+            let (view, names) = s.jobs_view();
+            assert_eq!((view.busy, view.showing), (true, true));
+            assert_eq!(view.summary, "Syncing 1 of 2");
+            assert_eq!(view.rows[0].detail, "2 pages \u{b7} 80 messages");
+            // A chat that is not in the list is called "Chat".
+            assert_eq!(names, ["Team chat", "Chat"]);
+            s.toggle_jobs(cx);
+            assert!(!s.jobs_view().0.showing);
+            s.toggle_jobs(cx);
+            assert!(s.jobs_view().0.showing);
+        });
+    }
+
+    #[gpui::test]
+    fn a_short_job_gets_its_row_when_the_clock_says_so_without_another_event(
+        cx: &mut TestAppContext,
+    ) {
+        use bb_core::history::sync::JobState;
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let clock = std::rc::Rc::new(std::cell::Cell::new(10_000u64));
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let count = seen.clone();
+        let _watch = cx.update(|cx| cx.observe(&session, move |_, _| count.set(count.get() + 1)));
+        session.update(cx, |s, cx| {
+            let now = clock.clone();
+            s.set_jobs_clock(move || now.get());
+            s.on_sync(sync_job("c1", JobState::Started, false), cx);
+            assert!(!s.jobs_view().0.busy, "not worth a row yet");
+        });
+        cx.run_until_parked();
+        let before = seen.get();
+        // The time passes; the window is told to look again by a timer.
+        clock.set(10_800);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(800));
+        cx.run_until_parked();
+        assert!(seen.get() > before, "nothing asked for a redraw");
+        assert!(session.read_with(cx, |s, _| s.jobs_view().0.busy));
+    }
+
+    #[gpui::test]
+    fn signing_out_forgets_the_jobs(cx: &mut TestAppContext) {
+        use bb_core::history::sync::JobState;
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.on_sync(sync_job("c2", JobState::Backfilling, true), cx);
+            assert!(s.jobs_view().0.busy);
+            s.sign_out(cx);
+            let (view, _) = s.jobs_view();
+            assert_eq!((view.busy, view.summary.as_str()), (false, "Synced"));
         });
     }
 }

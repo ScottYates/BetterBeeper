@@ -45,6 +45,8 @@ pub struct Launch {
     pub members: bool,
     /// Opens the New chat dialog and searches contacts for this.
     pub new_chat: Option<String>,
+    /// Shows made-up sync jobs in the sidebar's panel.
+    pub jobs: bool,
 }
 
 pub fn run() {
@@ -76,6 +78,7 @@ pub fn run_with(
         find,
         members,
         new_chat,
+        jobs,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -273,6 +276,45 @@ pub fn run_with(
                 if let Some(text) = filter {
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
                     sidebar.update(cx, |sidebar, cx| sidebar.start_filter(&text, window, cx));
+                }
+                if jobs {
+                    use bb_core::history::sync::{Job, JobKind, JobState};
+                    let session = session_for_fold.clone();
+                    let mut done = false;
+                    cx.observe(&session_for_fold, move |_, cx| {
+                        let chats: Vec<String> = session
+                            .read(cx)
+                            .state()
+                            .chat_list()
+                            .iter()
+                            .take(3)
+                            .map(|chat| chat.id.clone())
+                            .collect();
+                        if done || chats.len() < 3 {
+                            return;
+                        }
+                        done = true;
+                        let job = |chat: &str, state, pages, fetched| Job {
+                            chat_id: chat.to_owned(),
+                            state,
+                            kind: JobKind::Sync,
+                            pages,
+                            fetched,
+                            walked: true,
+                            complete: false,
+                            stalled: false,
+                            tombstoned: 0,
+                            error: None,
+                            started_at: 0,
+                            updated_at: 0,
+                        };
+                        session.update(cx, |session, cx| {
+                            session.on_sync(job(&chats[0], JobState::Backfilling, 14, 1380), cx);
+                            session.on_sync(job(&chats[1], JobState::Started, 0, 0), cx);
+                            session.on_sync(job(&chats[2], JobState::Queued, 0, 0), cx);
+                        });
+                    })
+                    .detach();
                 }
                 if let Some(text) = new_chat {
                     let session = session_for_fold.clone();
