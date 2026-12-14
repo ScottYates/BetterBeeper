@@ -310,7 +310,7 @@ answers, work on stage 9.1. The questions:
 
 ## Stage 9: parity audit
 
-- [ ] 9.1 Walk the README and every Electron renderer and main file; list
+- [x] 9.1 Walk the README and every Electron renderer and main file; list
   anything not ported; port or report it.
   Progress (2026-12-14): the README's Features section and the list of
   renderer and main modules are walked. Found and ported in rc.34: the
@@ -328,9 +328,13 @@ answers, work on stage 9.1. The questions:
   renderer's `main.js` was matched to the port, and every tooltip and
   label text of the Electron app was looked for in the port. Missing
   and now ported: the emoji button beside the message box, the second
-  attach button, and the tooltips of the box's buttons. Still to walk:
-  `proxy-config.js` and the README's Configuration and "Behaviours
-  that are easy to break" sections.
+  attach button, and the tooltips of the box's buttons. Fifth pass:
+  `proxy-config.js` (the core's client never asks for a proxy), the
+  README's Configuration, upgrade and shortcut sections (each has its
+  part here), and "Behaviours that are easy to break". That last list
+  was read by its headings: the ones about the web page do not apply,
+  and for the others the code they concern was found in the port. They
+  were not each tested again.
 - [ ] 9.2 Memory and start-up measurements against the Electron app.
 - [ ] 9.3 Deferred findings below are closed or reported.
 
