@@ -852,8 +852,10 @@ Re-sync button and message network badge (rc.34), from the review:
   The answer serves the chat's record and the check of its people
   (fixed in rc.35; rc.34 asked twice).
 - `tools_that_cannot_be_read_leave_an_empty_list_and_a_late_answer_is_dropped`
-  failed once in a full local run and passed five times alone. Not
-  looked into.
+  fails about once in twelve full runs: the tools list comes back empty
+  and no failure is said. So a reading of the MCP tools that fails can,
+  rarely, show an empty list without the toast. Where it goes wrong in
+  the core's MCP session is not found yet.
 
 One request on opening (rc.35), from its review:
 - Reading a chat again now keeps the people a shortened answer leaves

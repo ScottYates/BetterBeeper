@@ -3712,7 +3712,8 @@ mod tests {
             // An empty list alone would say Beeper has no tools.
             assert!(
                 s.toast().is_some_and(|toast| toast.error),
-                "the failure is said"
+                "the failure is said: {:?}",
+                s.toast().map(|toast| toast.text.clone())
             );
             // Closed while a second reading is on its way: it stays closed.
             s.close_tools(cx);
