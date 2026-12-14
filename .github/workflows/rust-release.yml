@@ -142,17 +142,18 @@ jobs:
           if ! command -v makensis >/dev/null; then
             if [ ! -x "$nsis_dir/makensis.exe" ]; then
               echo "NSIS is not on this image; installing it."
-              choco install nsis -y --no-progress
+              choco install nsis --version=3.13.0 -y --no-progress
             fi
             export PATH="$nsis_dir:$PATH"
           fi
           echo "makensis: $(command -v makensis), version $(makensis -VERSION)"
+          # makensis reads paths from the script's folder, so they are whole.
           makensis -V2 \
             "-DVERSION=$VERSION" \
             "-DVERSION_QUAD=$quad" \
-            "-DSOURCE_EXE=$(cygpath -w "dist/app/$PRODUCT.exe")" \
-            "-DICON=$(cygpath -w build/icon.ico)" \
-            "-DOUTPUT=$(cygpath -w "dist/$setup")" \
+            "-DSOURCE_EXE=$(cygpath -w "$PWD/dist/app/$PRODUCT.exe")" \
+            "-DICON=$(cygpath -w "$PWD/build/icon.ico")" \
+            "-DOUTPUT=$(cygpath -w "$PWD/dist/$setup")" \
             tools/rust-installer/installer.nsi
           (cd dist && sha256sum "$setup" > "$setup.sha256")
           ls -l dist

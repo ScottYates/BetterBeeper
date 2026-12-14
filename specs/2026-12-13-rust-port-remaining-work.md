@@ -303,7 +303,15 @@ Scott answered "yes to all" on 2026-12-14 to these three questions:
 - Portable zip: update check only, with a link to the release page, as
   now?
 
-- [ ] 8.1 Updater that downloads and installs, with the asking step.
+Later the same day Scott changed the third answer: "Portable should be
+able to update itself from the latest release executable." So a portable
+copy also updates itself. The release carries the bare program as its own
+file with a sha256 file. A portable copy downloads it, checks it, asks,
+and a helper swaps the program after the app has closed and starts it
+again. An installed copy uses the installer as answered.
+
+- [ ] 8.1 Updater that downloads and installs, with the asking step, for
+  the installed copy (installer) and the portable copy (bare program).
 - [ ] 8.2 NSIS installer matching the Electron one; portable zip stays.
 - [ ] 8.3 Release workflow builds both.
 
