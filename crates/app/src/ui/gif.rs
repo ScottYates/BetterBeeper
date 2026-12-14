@@ -140,12 +140,17 @@ pub fn decode(bytes: &[u8], first_only: bool) -> Decoded {
 /// Reads the file at `path` as far as the limits allow.
 fn read(path: &Path) -> Decoded {
     use std::io::Read as _;
+    // A file that cannot be opened, or is too short to tell what it is,
+    // is not passed on as "not a GIF": it may still be on its way.
     let Ok(mut file) = std::fs::File::open(path) else {
-        return Decoded::NotGif;
+        return Decoded::Refused;
     };
-    // Only a GIF is read whole here. Anything else is left alone.
     let mut head = [0u8; 6];
-    if file.read_exact(&mut head).is_err() || !head.starts_with(b"GIF8") {
+    if file.read_exact(&mut head).is_err() {
+        return Decoded::Refused;
+    }
+    // Only a GIF is read whole here. Anything else is left alone.
+    if !head.starts_with(b"GIF8") {
         return Decoded::NotGif;
     }
     let size = file.metadata().map(|data| data.len()).unwrap_or(u64::MAX);
@@ -644,10 +649,11 @@ mod tests {
         // Named as a PNG, and one named as a GIF that is not one.
         std::fs::write(at("c.png"), gif_bytes(3, 50)).unwrap();
         std::fs::write(at("d.gif"), b"\x89PNG and so on").unwrap();
+        std::fs::write(at("f.png"), b"GI").unwrap();
         std::fs::write(at("e.gif"), raw_gif((10, 10), (60000, 60000), 1, true)).unwrap();
         let players = cx.new(|_| GifPlayers::new());
         let first = players.update(cx, |players, cx| {
-            for name in ["b.gif", "c.png", "d.gif", "e.gif", "missing.gif"] {
+            for name in ["b.gif", "c.png", "d.gif", "e.gif", "f.png", "missing.gif"] {
                 players.get(&at(name), cx);
             }
             players.get(&at("a.gif"), cx)
@@ -666,7 +672,13 @@ mod tests {
             ));
             assert!(matches!(players.get(&at("d.gif"), cx), State::NotGif));
             assert!(matches!(players.get(&at("e.gif"), cx), State::Refused));
-            assert!(matches!(players.get(&at("missing.gif"), cx), State::NotGif));
+            // A file that cannot be read, or is too short to tell, is
+            // not handed on as "not a GIF".
+            assert!(matches!(
+                players.get(&at("missing.gif"), cx),
+                State::Refused
+            ));
+            assert!(matches!(players.get(&at("f.png"), cx), State::Refused));
             // The viewer is given what is not a GIF, and a GIF that was
             // read whole. A refused one it is not given.
             assert!(players.safe_for_viewer(&at("a.gif")));

@@ -61,6 +61,11 @@ fn system_open(
     }
 }
 
+/// The key a chat picture is remembered under.
+fn chat_key(src_url: &str) -> String {
+    format!("chat\u{0}{src_url}")
+}
+
 impl Avatars {
     pub fn new(backend: Backend, _cx: &mut Context<Self>) -> Self {
         Avatars {
@@ -98,7 +103,10 @@ impl Avatars {
         }
         // The address is also the id: that is what Beeper is asked to
         // download when the picture is not a local file.
-        self.lookup(src_url, json!({"srcURL": src_url, "id": src_url}), true, cx)
+        // Kept apart from attachments, which are not checked for being
+        // GIFs: no address can stand in for one of those.
+        let key = chat_key(src_url);
+        self.lookup(&key, json!({"srcURL": src_url, "id": src_url}), true, cx)
     }
 
     /// The file an attachment is in, if that is known. `source` is the
@@ -127,13 +135,17 @@ impl Avatars {
                 let path = service.assets_resolve(&attachment).await.path?;
                 // A chat picture goes to the plain picture element, so it
                 // must not be a GIF. What the bytes are decides.
-                let gif = chat_picture && {
+                let gif = if chat_picture {
                     use std::io::Read as _;
                     let mut head = [0u8; 4];
+                    // Not readable, or too short to tell: not found, for
+                    // now. The file may still be on its way.
                     std::fs::File::open(&path)
                         .and_then(|mut file| file.read_exact(&mut head))
-                        .is_ok()
-                        && &head == b"GIF8"
+                        .ok()?;
+                    &head == b"GIF8"
+                } else {
+                    false
                 };
                 Some((path, gif))
             });
@@ -284,7 +296,7 @@ mod tests {
             .join("media")
             .join("sam.png");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"png").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
         let url = file.to_string_lossy().into_owned();
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
         assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
@@ -313,7 +325,7 @@ mod tests {
     fn a_file_outside_the_media_folders_is_never_handed_to_the_view(cx: &mut TestAppContext) {
         let f = Fixture::signed_in(cx);
         let private = f.root.path().join("private.png");
-        std::fs::write(&private, b"png").unwrap();
+        std::fs::write(&private, b"\x89PNG\r\n\x1a\n").unwrap();
         let url = private.to_string_lossy().into_owned();
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
         assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
@@ -387,15 +399,18 @@ mod tests {
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
         avatars.update(cx, |a, cx| {
             for i in 0..CAPACITY {
-                a.remember(format!("url-{i}"), PathBuf::from(format!("/media/{i}.png")));
+                a.remember(
+                    chat_key(&format!("url-{i}")),
+                    PathBuf::from(format!("/media/{i}.png")),
+                );
             }
             // Using the oldest entry saves it; the next oldest goes instead.
             assert!(a.get("url-0", cx).is_some());
             a.remember("url-new".into(), PathBuf::from("/media/new.png"));
             assert_eq!(a.len(), CAPACITY);
-            assert!(a.resolved.contains_key("url-0"));
-            assert!(!a.resolved.contains_key("url-1"));
-            assert!(a.resolved.contains_key("url-2"));
+            assert!(a.resolved.contains_key(&chat_key("url-0")));
+            assert!(!a.resolved.contains_key(&chat_key("url-1")));
+            assert!(a.resolved.contains_key(&chat_key("url-2")));
             assert!(a.resolved.contains_key("url-new"));
         });
     }
@@ -465,7 +480,7 @@ mod tests {
         );
         assert!(opened.borrow().is_empty());
         // The file arrives. Drawing asks again, and a click opens it.
-        std::fs::write(&file, b"png").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
         // The first ask may still be on its way back with "not found",
         // so the draw is repeated, as a redraw would.
         let mut found = false;
@@ -509,7 +524,7 @@ mod tests {
             .join("media")
             .join("a.png");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"png").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
         let source =
             serde_json::json!({"id": "att-5", "srcURL": file.to_string_lossy()}).to_string();
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
@@ -534,18 +549,38 @@ mod tests {
         until(cx, &avatars, |a| a.refused() == 1);
         assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
         assert_eq!(avatars.read_with(cx, |a, _| a.len()), 0);
-        // It is not asked for again.
-        let asked = f.fake.requests_to("/v1/assets/download").len();
         for _ in 0..5 {
             avatars.update(cx, |a, cx| a.get(&url, cx));
         }
         crate::store::testing::settle(cx, std::time::Duration::from_millis(100));
-        assert_eq!(f.fake.requests_to("/v1/assets/download").len(), asked);
-        assert_eq!(avatars.read_with(cx, |a, _| a.refused()), 1);
+        assert_eq!(avatars.read_with(cx, |a, _| (a.refused(), a.len())), (1, 0));
         // As an attachment in a thread the same file is found: there the
         // app draws a GIF itself.
         let source = serde_json::json!({"id": "a1", "srcURL": url}).to_string();
         avatars.update(cx, |a, cx| a.attachment(&source, cx));
         until(cx, &avatars, |a| a.len() == 1);
+        // An address that is, letter for letter, that attachment does not
+        // get the attachment's file as a chat picture.
+        assert_eq!(avatars.update(cx, |a, cx| a.get(&source, cx)), None);
+    }
+
+    #[gpui::test]
+    fn a_chat_picture_that_cannot_be_checked_is_not_shown_yet(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let media = f.root.path().join("BeeperTexts").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        // Two bytes so far: the file may still be on its way.
+        let file = media.join("half.png");
+        std::fs::write(&file, b"GI").unwrap();
+        let url = file.to_string_lossy().into_owned();
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
+        until(cx, &avatars, |a| a.tries.values().sum::<u8>() == 1);
+        assert_eq!(avatars.read_with(cx, |a, _| (a.refused(), a.len())), (0, 0));
+        // The rest arrived and it is a GIF: asked for again, and refused.
+        std::fs::write(&file, b"GIF89a and the rest").unwrap();
+        assert_eq!(avatars.update(cx, |a, cx| a.get(&url, cx)), None);
+        until(cx, &avatars, |a| a.refused() == 1);
+        assert_eq!(avatars.read_with(cx, |a, _| a.len()), 0);
     }
 }

@@ -523,3 +523,16 @@ From the rc.20 review (animated GIFs):
   frame needs on a given graphics card.
 - The first-frame-only decode of a GIF over 16 MB still reads the whole
   file, up to 64 MB.
+
+From the rc.21 review (chat pictures):
+- A picture is checked once and its path kept. gpui reads the file a few
+  milliseconds later, and keeps what it read for the whole run. A file
+  rewritten in between is not checked again.
+- gpui's picture element has no memory limit for an animated WebP, and
+  hands bytes it does not know to its SVG reader. PNG, JPEG, BMP and
+  still WebP are held to 512 MB an allocation by the image library.
+  gpui never lets go of a picture it has read.
+- A chat picture that fails to load shows an empty circle, not initials.
+- The four bytes are read with blocking file calls on the core runtime.
+- Not known: whether Beeper writes a media file in place or renames it
+  into place when it is complete.
