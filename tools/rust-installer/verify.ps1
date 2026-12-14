@@ -25,7 +25,7 @@ function Check([bool]$ok, [string]$what) {
 function Install([string]$label) {
     # /D must be last and takes no quotes, also for a path with spaces.
     $run = Start-Process -FilePath $Setup -ArgumentList '/S', "/D=$dir" -Wait -PassThru
-    Check ($run.ExitCode -eq 0) "$label: the installer ended with 0 (was $($run.ExitCode))"
+    Check ($run.ExitCode -eq 0) "${label}: the installer ended with 0 (was $($run.ExitCode))"
 }
 
 function AppIdOf([string]$shortcut) {
