@@ -540,3 +540,22 @@ From the rc.21 review (chat pictures):
 - The four bytes are read with blocking file calls on the core runtime.
 - Not known: whether Beeper writes a media file in place or renames it
   into place when it is complete.
+
+From the rc.22 review (people list):
+- Names sort without case and without accents for the Latin letters of
+  western and central Europe. The Electron app sorts by the system's
+  rules for every script.
+- The list has no close button in its heading; Close, Escape and a click
+  beside it shut it.
+- The record's own phone number shows at once; the Electron app waits for
+  Beeper's store before it shows any.
+- A `total` sent as text or as a fraction counts as not sent.
+- Every row is laid out on each drawing; the list is sorted again each
+  time. Fine for dozens of people, not measured for thousands.
+- A list whose chat goes is hidden, not dropped; nothing removes a chat
+  today.
+- Zoom, refresh and quit shortcuts still run under the list, as under
+  the share dialog.
+- Not tested: the numbers read through the session, the wording drawn in
+  a row. Not seen fail first: the accent sort test and the three session
+  tests added after the review (the code did not build between).

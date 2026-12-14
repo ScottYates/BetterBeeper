@@ -80,6 +80,9 @@ pub enum Busy {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Members {
     pub chat_id: String,
+    /// Which opening of the list this is. An answer to an earlier one is
+    /// not taken.
+    pub opening: u64,
     /// Phone numbers from Beeper's own store, by participant id. Empty
     /// until they have been read.
     pub numbers: HashMap<String, String>,
@@ -158,6 +161,7 @@ pub struct Session {
     toast: Option<Toast>,
     share: Option<(Message, Option<Chat>)>,
     members: Option<Members>,
+    member_openings: u64,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -240,6 +244,7 @@ impl Session {
             toast: None,
             share: None,
             members: None,
+            member_openings: 0,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -403,39 +408,45 @@ impl Session {
             .as_ref()
             .map(|people| people.items.iter().map(|p| p.id.clone()).collect())
             .unwrap_or_default();
+        self.member_openings += 1;
+        let opening = self.member_openings;
         self.members = Some(Members {
             chat_id: chat_id.to_owned(),
+            opening,
             numbers: HashMap::new(),
         });
         cx.notify();
         if ids.is_empty() {
             return;
         }
-        let chat_id = chat_id.to_owned();
         let work = self
             .backend
             .run(move |service| async move { service.participants_numbers(&ids) });
         cx.spawn(async move |this, cx| {
-            let numbers = work.await.unwrap_or_default();
+            let numbers = work.await;
             this.update(cx, |this, cx| {
-                this.set_member_numbers(&chat_id, numbers, cx)
+                this.take_member_numbers(opening, numbers, cx)
             })
             .ok();
         })
         .detach();
     }
 
-    /// The phone numbers for the open list, by participant id.
-    pub fn set_member_numbers(
+    /// The answer to the read of the phone numbers that opening
+    /// `opening` of the list asked for. `None` is a read that failed.
+    pub fn take_member_numbers(
         &mut self,
-        chat_id: &str,
-        numbers: HashMap<String, String>,
+        opening: u64,
+        numbers: Option<HashMap<String, String>>,
         cx: &mut Context<Self>,
     ) {
+        let Some(numbers) = numbers else {
+            return;
+        };
         if let Some(members) = self
             .members
             .as_mut()
-            .filter(|members| members.chat_id == chat_id)
+            .filter(|members| members.opening == opening)
         {
             members.numbers = numbers;
             cx.notify();
@@ -1590,6 +1601,8 @@ impl Session {
         if self.active_chat == chat_id {
             return;
         }
+        // The list of people is about the chat that is left.
+        self.members = None;
         self.active_chat = chat_id;
         self.subscribe_visible(cx);
         cx.notify();
@@ -2546,11 +2559,9 @@ mod tests {
             // Settings do not open over it.
             s.open_settings(cx);
             assert!(!s.settings_open());
-            // Numbers for another chat are not taken.
             let numbers = HashMap::from([("@a:x".to_owned(), "+15550100".to_owned())]);
-            s.set_member_numbers("c1", numbers.clone(), cx);
-            assert!(s.members().unwrap().numbers.is_empty());
-            s.set_member_numbers("c2", numbers.clone(), cx);
+            let opening = s.members().unwrap().opening;
+            s.take_member_numbers(opening, Some(numbers.clone()), cx);
             assert_eq!(s.members().unwrap().numbers, numbers);
             s.close_members(cx);
             assert_eq!(s.members(), None);
@@ -2579,7 +2590,47 @@ mod tests {
             s.open_members("c2", cx);
             assert!(s.members().is_some());
             s.sign_out(cx);
+            // Also when a chat of that id is there again.
+            s.state_mut(cx)
+                .upsert_chat(&json!({"id": "c2", "title": "Team chat"}));
             assert_eq!(s.members(), None);
+            assert!(!s.covered());
+        });
+    }
+
+    #[gpui::test]
+    fn the_people_list_closes_when_another_chat_is_opened(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c2".to_owned()), cx);
+            s.open_members("c2", cx);
+            s.set_active_chat(Some("c1".to_owned()), cx);
+            assert_eq!(s.members(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn numbers_from_an_earlier_opening_of_the_list_are_not_taken(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.open_members("c2", cx);
+            let first = s.members().unwrap().opening;
+            s.close_members(cx);
+            s.open_members("c2", cx);
+            let second = s.members().unwrap().opening;
+            assert_ne!(first, second);
+            let good = HashMap::from([("@a:x".to_owned(), "+15550100".to_owned())]);
+            s.take_member_numbers(second, Some(good.clone()), cx);
+            // The first read answers late, and one that failed answers too.
+            s.take_member_numbers(first, Some(HashMap::new()), cx);
+            s.take_member_numbers(second, None, cx);
+            assert_eq!(s.members().unwrap().numbers, good);
         });
     }
 }

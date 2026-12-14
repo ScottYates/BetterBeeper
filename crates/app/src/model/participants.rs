@@ -137,7 +137,8 @@ pub fn list(chat: &Chat, numbers: &HashMap<String, String>) -> (Vec<Person>, u32
     people.sort_by(|(rank_a, a), (rank_b, b)| {
         rank_a
             .cmp(rank_b)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| sort_key(&a.name).cmp(&sort_key(&b.name)))
+            .then_with(|| a.name.cmp(&b.name))
     });
     let shown = people.len() as u32;
     let hidden = participants
@@ -147,6 +148,45 @@ pub fn list(chat: &Chat, numbers: &HashMap<String, String>) -> (Vec<Person>, u32
         people.into_iter().map(|(_, person)| person).collect(),
         hidden,
     )
+}
+
+/// What a name is sorted by: its letters without case and without
+/// accents, so that an accented name stands among its plain letters. It
+/// covers the Latin letters of western and central Europe.
+fn sort_key(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        // Accents written as marks of their own.
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            '\u{e0}'..='\u{e5}' | '\u{101}' | '\u{103}' | '\u{105}' => 'a',
+            '\u{e7}' | '\u{107}' | '\u{109}' | '\u{10b}' | '\u{10d}' => 'c',
+            '\u{10f}' | '\u{111}' => 'd',
+            '\u{e8}'..='\u{eb}' | '\u{113}' | '\u{115}' | '\u{117}' | '\u{119}' | '\u{11b}' => 'e',
+            '\u{11d}' | '\u{11f}' | '\u{121}' | '\u{123}' => 'g',
+            '\u{125}' | '\u{127}' => 'h',
+            '\u{ec}'..='\u{ef}' | '\u{129}' | '\u{12b}' | '\u{12d}' | '\u{12f}' | '\u{131}' => 'i',
+            '\u{135}' => 'j',
+            '\u{137}' => 'k',
+            '\u{13a}' | '\u{13c}' | '\u{13e}' | '\u{140}' | '\u{142}' => 'l',
+            '\u{f1}' | '\u{144}' | '\u{146}' | '\u{148}' => 'n',
+            '\u{f2}'..='\u{f6}' | '\u{f8}' | '\u{14d}' | '\u{14f}' | '\u{151}' => 'o',
+            '\u{155}' | '\u{157}' | '\u{159}' => 'r',
+            '\u{15b}' | '\u{15d}' | '\u{15f}' | '\u{161}' => 's',
+            '\u{163}' | '\u{165}' | '\u{167}' => 't',
+            '\u{f9}'..='\u{fc}'
+            | '\u{169}'
+            | '\u{16b}'
+            | '\u{16d}'
+            | '\u{16f}'
+            | '\u{171}'
+            | '\u{173}' => 'u',
+            '\u{175}' => 'w',
+            '\u{fd}' | '\u{ff}' | '\u{177}' => 'y',
+            '\u{17a}' | '\u{17c}' | '\u{17e}' => 'z',
+            other => other,
+        })
+        .collect()
 }
 
 /// "Family - 5 people".
@@ -271,6 +311,39 @@ mod tests {
         assert_eq!(list(&small, &none()).1, 0);
         let empty: Chat = serde_json::from_value(json!({"id": "c"})).unwrap();
         assert_eq!(list(&empty, &none()), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn names_with_accents_sort_among_their_plain_letters() {
+        let names = [
+            "Zed",
+            "\u{c9}lodie",
+            "eve",
+            "\u{c5}sa",
+            "Emile B",
+            "\u{c9}mile",
+            "E\u{301}va",
+        ];
+        let items: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| json!({"id": format!("@{n}:x"), "fullName": name}))
+            .collect();
+        let chat: Chat =
+            serde_json::from_value(json!({"id": "c", "participants": {"items": items}})).unwrap();
+        let sorted: Vec<String> = list(&chat, &none()).0.into_iter().map(|p| p.name).collect();
+        assert_eq!(
+            sorted,
+            [
+                "\u{c5}sa",
+                "\u{c9}lodie",
+                "\u{c9}mile",
+                "Emile B",
+                "E\u{301}va",
+                "eve",
+                "Zed"
+            ]
+        );
     }
 
     #[test]

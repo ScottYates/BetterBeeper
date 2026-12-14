@@ -459,7 +459,21 @@ impl Render for Shell {
                     .justify_center()
                     .bg(gpui::black().opacity(0.55))
                     .occlude()
-                    .child(panel),
+                    // A click beside the list closes it.
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_members(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(panel),
+                    ),
             )
             .with_priority(1)
         }));
@@ -1073,6 +1087,17 @@ mod tests {
         draw(&mut vcx);
         assert!(session.read_with(&vcx, |s, _| s.members().is_none()));
         assert!(vcx.debug_bounds("members-close").is_none());
+
+        // A click beside the list closes it. A click on the list does not.
+        session.update(&mut vcx, |s, cx| s.open_members("c2", cx));
+        draw(&mut vcx);
+        let row = vcx.debug_bounds("member-@me:x").unwrap();
+        vcx.simulate_click(row.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.members().is_some()));
+        vcx.simulate_click(gpui::point(px(6.), px(300.)), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.members().is_none()));
 
         // Escape closes the list and leaves the chat open.
         session.update(&mut vcx, |s, cx| s.open_members("c2", cx));
