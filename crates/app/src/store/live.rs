@@ -80,6 +80,7 @@ fn apply_frame(
     match kind {
         "message.upserted" => {
             thread.update(cx, |thread, cx| thread.apply_message_frame(frame, cx));
+            session.update(cx, |session, cx| session.notify_frame(frame, cx));
             let preview = newest_preview_entry(frame);
             session.update(cx, |session, cx| {
                 session.refresh_chat_summary(&chat_id, preview, cx)

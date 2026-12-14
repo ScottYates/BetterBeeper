@@ -1,0 +1,178 @@
+//! Desktop notifications: showing one for a message that arrived, and
+//! what a click on one does. What is shown is decided in `model::notify`;
+//! the window system's part is behind `Toaster`.
+
+use gpui::{App, Entity};
+
+use super::session::Session;
+use super::thread::ThreadStore;
+use crate::model::notify::Toast;
+
+/// Shows notifications. A click on one comes back to the app by whatever
+/// way the one that implements this was given.
+pub trait Toaster {
+    fn show(&self, toast: &Toast);
+}
+
+/// A notification was clicked: its chat opens and the keyboard goes to
+/// the message box, as when the chat is clicked in the list. Bringing the
+/// window to the front is the caller's part.
+pub fn clicked(
+    chat_id: &str,
+    session: &Entity<Session>,
+    thread: &Entity<ThreadStore>,
+    cx: &mut App,
+) {
+    let chat_id = chat_id.trim();
+    if chat_id.is_empty() {
+        return;
+    }
+    thread.update(cx, |thread, cx| thread.open(chat_id, cx));
+    session.update(cx, |session, cx| session.ask_composer_focus(cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use bb_core::ServiceEvent;
+    use bb_core::events::Event;
+    use gpui::TestAppContext;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::store::live;
+    use crate::store::testing::{settle, until_true};
+    use crate::store::thread::tests::opened_app;
+
+    #[derive(Default)]
+    struct Shown(RefCell<Vec<Toast>>);
+
+    impl Toaster for Shown {
+        fn show(&self, toast: &Toast) {
+            self.0.borrow_mut().push(toast.clone());
+        }
+    }
+
+    fn frame(chat_id: &str, entry: Value) -> Value {
+        json!({
+            "type": "message.upserted", "chatID": chat_id,
+            "ids": [entry["id"].clone()], "entries": [entry],
+        })
+    }
+
+    fn from_sam() -> Value {
+        json!({"id": "n1", "senderName": "Sam", "text": "on my way"})
+    }
+
+    fn with_toaster(session: &Entity<Session>, cx: &mut TestAppContext) -> Rc<Shown> {
+        let shown = Rc::new(Shown::default());
+        session.update(cx, |s, _| s.set_toaster(shown.clone()));
+        shown
+    }
+
+    #[gpui::test]
+    fn a_message_that_arrives_in_the_background_is_shown(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        // By the same way Beeper's frames come in.
+        cx.update(|cx| {
+            let event = ServiceEvent::Events(Event::Frame {
+                kind: "message.upserted".into(),
+                frame: frame("c1", from_sam()),
+            });
+            live::apply(event, &session, &thread, cx);
+        });
+        until_true(cx, "the notification shown", || {
+            !shown.0.borrow().is_empty()
+        });
+        assert_eq!(
+            shown.0.borrow().as_slice(),
+            [Toast {
+                chat_id: "c1".into(),
+                title: "Sam".into(),
+                body: "Sam: on my way".into(),
+                silent: false,
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn nothing_is_shown_or_asked_while_the_window_is_in_front(cx: &mut TestAppContext) {
+        let (f, session, _thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        let asked = |f: &crate::store::testing::Fixture| f.fake.requests_to("/v1/chats/c1").len();
+        let before = asked(&f);
+        session.update(cx, |s, cx| s.notify_frame(&frame("c1", from_sam()), cx));
+        settle(cx, std::time::Duration::from_millis(300));
+        assert!(shown.0.borrow().is_empty());
+        assert_eq!(asked(&f), before, "Beeper was asked about the chat");
+    }
+
+    #[gpui::test]
+    fn coming_back_while_beeper_is_asked_stops_the_notification(cx: &mut TestAppContext) {
+        let (_f, session, _thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        session.update(cx, |s, cx| {
+            s.set_window_active(false, cx);
+            s.notify_frame(&frame("c1", from_sam()), cx);
+            s.set_window_active(true, cx);
+        });
+        settle(cx, std::time::Duration::from_millis(500));
+        assert!(shown.0.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_users_own_message_and_a_frame_without_a_chat_show_nothing(cx: &mut TestAppContext) {
+        let (_f, session, _thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        session.update(cx, |s, cx| {
+            s.set_window_active(false, cx);
+            let own = json!({"id": "n2", "text": "hi", "isSender": true});
+            s.notify_frame(&frame("c1", own), cx);
+            s.notify_frame(&frame("", from_sam()), cx);
+            s.notify_frame(&json!({"chatID": "c1", "entries": []}), cx);
+        });
+        settle(cx, std::time::Duration::from_millis(500));
+        assert!(shown.0.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_click_opens_the_chat_and_asks_for_the_message_box(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        // The window is in the background, as it mostly is for a click.
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        cx.update(|cx| clicked("c2", &session, &thread, cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
+            Some("c2".to_owned())
+        );
+        // Once now, and once more when the window does come to the front:
+        // the first may be lost while it is still in the background.
+        assert!(session.update(cx, |s, _| s.take_composer_focus()));
+        assert!(!session.update(cx, |s, _| s.take_composer_focus()));
+        session.update(cx, |s, cx| s.set_window_active(true, cx));
+        assert!(session.update(cx, |s, _| s.take_composer_focus()));
+        // Only once: coming back later leaves the keyboard where it is.
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        session.update(cx, |s, cx| s.set_window_active(true, cx));
+        assert!(!session.update(cx, |s, _| s.take_composer_focus()));
+    }
+
+    #[gpui::test]
+    fn a_click_with_the_window_in_front_asks_once_and_an_empty_one_does_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, session, thread) = opened_app(cx);
+        cx.update(|cx| clicked("  ", &session, &thread, cx));
+        assert!(session.read_with(cx, |s, _| s.active_chat().is_none()));
+        assert!(!session.update(cx, |s, _| s.take_composer_focus()));
+        cx.update(|cx| clicked("c2", &session, &thread, cx));
+        assert!(session.update(cx, |s, _| s.take_composer_focus()));
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        session.update(cx, |s, cx| s.set_window_active(true, cx));
+        assert!(!session.update(cx, |s, _| s.take_composer_focus()));
+    }
+}

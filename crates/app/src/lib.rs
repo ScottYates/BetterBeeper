@@ -5,6 +5,7 @@
 //! `ui` draws.
 
 pub mod model;
+pub mod platform;
 pub mod store;
 pub mod ui;
 
@@ -102,6 +103,33 @@ pub fn run_with(
         let settings = session.read(cx).settings().clone();
         ui::theme::sync(&settings, true, cx);
 
+        // Desktop notifications, where there is a way to show them. A click
+        // on one brings the window to the front and opens its chat.
+        let main_window = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::AnyWindowHandle>));
+        #[cfg(windows)]
+        {
+            let (clicks, mut clicked) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let toaster = platform::toast_windows::WindowsToaster::new(PRODUCT, clicks);
+            session.update(cx, |session, _| {
+                session.set_toaster(std::rc::Rc::new(toaster))
+            });
+            let (session, thread, main_window) =
+                (session.clone(), thread.clone(), main_window.clone());
+            cx.spawn(async move |cx| {
+                while let Some(chat_id) = clicked.recv().await {
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        if let Some(window) = main_window.get() {
+                            window
+                                .update(cx, |_, window, _| window.activate_window())
+                                .ok();
+                        }
+                        store::notifier::clicked(&chat_id, &session, &thread, cx);
+                    });
+                }
+            })
+            .detach();
+        }
         let (window_bounds, display_id) = ui::window::opening_bounds(&settings, cx);
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
@@ -124,6 +152,7 @@ pub fn run_with(
             move |window, cx| {
                 // The viewer and the results window do not outlive the main
                 // window.
+                main_window.set(Some(window.window_handle()));
                 let session_for_close = session.clone();
                 window.on_window_should_close(cx, move |window, cx| {
                     let state = ui::window::state_of(window);

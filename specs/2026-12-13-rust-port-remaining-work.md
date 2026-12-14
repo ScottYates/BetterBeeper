@@ -70,6 +70,7 @@ publish; their tags stay.
 | rc.27 | View menu and filter button |
 | rc.28 | Network marks |
 | rc.29 | Window place kept across runs |
+| rc.30 | Desktop notifications |
 
 ## Stage 3: composer
 
@@ -274,7 +275,8 @@ window bounds, single instance, tray if any), `notification-click.js`,
 - [x] 7.1 Window bounds kept across runs. No single instance: the
   Electron app has none (`main.js` never asks for the lock), so a
   second copy opens a second window there too.
-- [ ] 7.2 Desktop notifications by the saved settings; click opens the chat.
+- [x] 7.2 Desktop notifications by the saved settings; click opens the chat.
+  Windows only so far.
 - [ ] 7.3 Taskbar badge and flash.
 - [ ] 7.4 Spellcheck in the message box.
 - [ ] 7.5 Mark read on focus and on typing, by the Electron rules.
@@ -726,3 +728,18 @@ Window place (rc.29), from its review. Nothing here was run on Windows:
   display through gpui.
 - The settings are separate from the Electron app's after the first
   launch, so the two apps keep their own window places.
+
+Desktop notifications (rc.30). The Windows part has no test and was not
+run; only the build on Windows checks it:
+- That Windows shows a notification for an application id that has a
+  name in the registry but no shortcut. The app writes
+  `HKCU\Software\Classes\AppUserModelId\com.yates.better-beeper.rust`
+  when it starts. Stage 8's installer should own this.
+- That a click reaches the app, brings a minimized window back and
+  puts the keyboard in the message box.
+- The id is not the Electron app's, so the two apps' notifications are
+  told apart. Both apps running means two notifications for a message.
+- No notifications on Linux or macOS.
+- The notification has no picture.
+- The settings in memory are used; the Electron app reads the file
+  again at most every 1.5 seconds.

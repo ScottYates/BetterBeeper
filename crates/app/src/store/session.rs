@@ -154,6 +154,12 @@ pub struct Session {
     /// when it will try again.
     live_detail: String,
     window_active: bool,
+    /// Shows desktop notifications. None where there is no way to.
+    toaster: Option<std::rc::Rc<dyn crate::store::notifier::Toaster>>,
+    /// The message box should take the keyboard: now, and once more when
+    /// the window comes to the front.
+    composer_focus_asked: bool,
+    composer_focus_on_return: bool,
     /// Counts sign-ins and sign-outs, so an answer that belongs to an
     /// earlier session is dropped.
     epoch: u64,
@@ -314,6 +320,9 @@ impl Session {
             live_status: EventStatus::Idle,
             live_detail: String::new(),
             window_active: true,
+            toaster: None,
+            composer_focus_asked: false,
+            composer_focus_on_return: false,
             epoch: 0,
             chat_load: 0,
             discovery_load: 0,
@@ -1212,9 +1221,77 @@ impl Session {
             self.window_active = active;
             if active {
                 self.mark_active_read(cx);
+                // A clicked notification asked for the message box while
+                // the window was still in the background.
+                if std::mem::take(&mut self.composer_focus_on_return) {
+                    self.composer_focus_asked = true;
+                }
             }
             cx.notify();
         }
+    }
+
+    pub fn set_toaster(&mut self, toaster: std::rc::Rc<dyn crate::store::notifier::Toaster>) {
+        self.toaster = Some(toaster);
+    }
+
+    /// Asks for the keyboard to go to the message box. When the window is
+    /// not in front it is asked once more when it gets there, since focus
+    /// set in a background window does not always last.
+    pub fn ask_composer_focus(&mut self, cx: &mut Context<Self>) {
+        self.composer_focus_asked = true;
+        self.composer_focus_on_return = !self.window_active;
+        cx.notify();
+    }
+
+    /// Whether the message box was asked to take the keyboard. Asking is
+    /// used up by this.
+    pub fn take_composer_focus(&mut self) -> bool {
+        std::mem::take(&mut self.composer_focus_asked)
+    }
+
+    /// Shows a desktop notification for a message Beeper reported, when
+    /// the settings, the chat and the message allow one. Beeper is asked
+    /// about the chat first, and everything is checked again after its
+    /// answer: the user may have come back meanwhile.
+    pub fn notify_frame(&mut self, frame: &Value, cx: &mut Context<Self>) {
+        use crate::model::notify;
+        if self.toaster.is_none() {
+            return;
+        }
+        let chat_id = frame.get("chatID").and_then(Value::as_str).unwrap_or("");
+        if chat_id.is_empty() || notify::skip_early(&self.settings, self.window_active) {
+            return;
+        }
+        let Some(entry) = notify::entry_of(frame).cloned() else {
+            return;
+        };
+        let chat_id = chat_id.to_owned();
+        let asked = chat_id.clone();
+        let work = self
+            .backend
+            .run(move |service| async move { service.chats_get(&asked, None).await });
+        cx.spawn(async move |this, cx| {
+            // No answer, no notification.
+            let Some(Ok(chat)) = work.await else {
+                return;
+            };
+            let chat: Option<bb_core::model::Chat> = serde_json::from_value(chat).ok();
+            this.update(cx, |this, _| {
+                let toast = notify::toast(
+                    &chat_id,
+                    chat.as_ref(),
+                    &entry,
+                    &this.settings,
+                    this.window_active,
+                );
+                if let (Some(toast), Some(toaster)) = (toast, &this.toaster) {
+                    toaster.show(&toast);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Tells Beeper the open chat has been read, when the rules allow it:

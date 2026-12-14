@@ -34,3 +34,9 @@ better-beeper-core = { path = "../core", features = ["test-support"] }
 gpui = { version = "=0.3.0", features = ["test-support"] }
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+# Desktop notifications.
+tauri-winrt-notification = "0.8.1"
+windows = { version = "0.62", features = ["Win32_UI_Shell"] }
+windows-registry = "0.6"

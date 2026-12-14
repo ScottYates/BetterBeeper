@@ -354,7 +354,7 @@ impl ThreadView {
         }
     }
 
-    fn focus_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One selection at a time: text selected in a bubble is let go
         // when the keyboard goes to the box, or Ctrl+C there would copy it.
         TextSelection::clear(window, cx);

@@ -65,6 +65,11 @@ impl Shell {
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
+            // A clicked notification asks for the message box.
+            if session.update(cx, |session, _| session.take_composer_focus()) {
+                this.thread_view
+                    .update(cx, |view, cx| view.focus_box(window, cx));
+            }
             // The New chat dialog lives as long as the session says it is
             // open.
             match (session.read(cx).new_chat_open(), this.new_chat.is_some()) {
@@ -635,6 +640,55 @@ mod tests {
         assert_eq!(
             window.read_with(cx, |shell, cx| shell.showing(cx)).unwrap(),
             Showing::Main
+        );
+    }
+
+    #[gpui::test]
+    fn a_clicked_notification_puts_the_keyboard_in_the_message_box(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let in_box = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.thread_view().read(cx).composer_focused(window, cx)
+                })
+                .unwrap()
+        };
+        assert!(!in_box(cx));
+        cx.update(|cx| crate::store::notifier::clicked("c2", &session, &thread, cx));
+        cx.run_until_parked();
+        assert!(in_box(cx));
+        // The chat is open already and the keyboard is somewhere else: a
+        // click still brings it to the box.
+        window
+            .update(cx, |shell, window, cx| window.focus(&shell.focus, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!in_box(cx));
+        cx.update(|cx| crate::store::notifier::clicked("c2", &session, &thread, cx));
+        cx.run_until_parked();
+        assert!(in_box(cx));
+        // The window was in the background at the click: once more when
+        // it comes to the front.
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        cx.update(|cx| crate::store::notifier::clicked("c2", &session, &thread, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| window.focus(&shell.focus, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!in_box(cx));
+        session.update(cx, |s, cx| s.set_window_active(true, cx));
+        cx.run_until_parked();
+        assert!(in_box(cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.active_chat().map(str::to_owned)),
+            Some("c2".to_owned())
         );
     }
 
