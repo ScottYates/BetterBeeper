@@ -286,6 +286,19 @@ window bounds, single instance, tray if any), `notification-click.js`,
 
 ## Stage 8: updater and installer
 
+Waits for Scott's answers, asked on 2026-12-14 after rc.33. Until he
+answers, work on stage 9.1. The questions:
+- Installer: NSIS as the Electron app's (built in the release workflow),
+  installing beside the Electron app under its own name and id
+  (`com.yates.better-beeper.rust`), per user, with a Start-menu shortcut
+  that carries the id?
+- Updater: download the installer from this repo's GitHub release over
+  HTTPS, check it against the release's sha256 file, ask before
+  installing, and hand over to a small helper that waits for the app to
+  exit, as the Electron app does? The builds are not code-signed.
+- Portable zip: update check only, with a link to the release page, as
+  now?
+
 - [ ] 8.1 Updater that downloads and installs, with the asking step.
 - [ ] 8.2 NSIS installer matching the Electron one; portable zip stays.
 - [ ] 8.3 Release workflow builds both.
