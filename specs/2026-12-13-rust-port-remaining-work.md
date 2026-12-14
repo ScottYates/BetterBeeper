@@ -74,6 +74,7 @@ publish; their tags stay.
 | rc.31 | Taskbar badge and flash |
 | rc.32 | Spellcheck in the message box |
 | rc.33 | Typing marks the chat read |
+| rc.34 | Re-sync button, message network badge |
 
 ## Stage 3: composer
 
@@ -307,6 +308,17 @@ answers, work on stage 9.1. The questions:
 
 - [ ] 9.1 Walk the README and every Electron renderer and main file; list
   anything not ported; port or report it.
+  Progress (2026-12-14): the README's Features section and the list of
+  renderer and main modules are walked. Found and ported in rc.34: the
+  re-sync button in the chat heading with its contact refresh
+  (`refreshThisChat`), and the network badge on a message that came by
+  another network than its chat (`messageAvatar`). Still to walk, file
+  by file: `modals.js` (settings sections), `main.js` of both sides
+  (menus, shortcuts, the tray), `ui.js` (tooltip dwell and flip),
+  `layout.js` (divider double-click and arrow keys), `sidebar.js`,
+  `thread.js`, `viewer.js`, `proxy-config.js`, `chat-list-refresh.js`
+  ("Check for new chats" button), and the README's Configuration and
+  "Behaviours that are easy to break" sections.
 - [ ] 9.2 Memory and start-up measurements against the Electron app.
 - [ ] 9.3 Deferred findings below are closed or reported.
 

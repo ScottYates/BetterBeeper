@@ -589,6 +589,11 @@ impl Session {
 
     /// What the background sync is doing, for the panel in the sidebar,
     /// with each row's chat named.
+    /// Whether this chat's history is being synced now.
+    pub fn chat_syncing(&self, chat_id: &str) -> bool {
+        self.jobs.syncing(chat_id)
+    }
+
     pub fn jobs_view(&self) -> (crate::model::jobs::View, Vec<String>) {
         let view = self.jobs.view((self.jobs_clock)());
         let names = view

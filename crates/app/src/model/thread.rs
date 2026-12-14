@@ -213,6 +213,8 @@ pub struct MessageRow {
     pub author: Option<String>,
     pub initials: String,
     pub hue: u16,
+    /// The network the message came by, when it is not the chat's own.
+    pub network: Option<bb_core::state::NetworkMeta>,
     pub reply: Option<ReplyQuote>,
     pub body: Body,
     pub attachments: Vec<AttachmentRow>,
@@ -473,6 +475,7 @@ pub fn items(
         by_id.entry(message.id.as_str()).or_insert(message);
     }
 
+    let chat_network = state.network_name_for(chat.network.as_deref(), chat.account_id.as_deref());
     let mut out = Vec::new();
     let mut last_day = None;
     let mut previous: Option<&Message> = None;
@@ -503,6 +506,7 @@ pub fn items(
             author,
             initials: initials(sender.unwrap_or("?")),
             hue: hue_for(sender_id.or(sender).unwrap_or("?")),
+            network: network_of(message, &chat_network, state),
             reply: reply_of(message, &by_id),
             body: body_of(message, state),
             // A collapsed message shows only its one line.
@@ -567,6 +571,21 @@ pub fn items(
     out
 }
 
+/// The badge for a message that came by another network than the chat as
+/// a whole. In a chat on one network the heading says which already.
+fn network_of(
+    message: &Message,
+    chat_network: &str,
+    state: &State,
+) -> Option<bb_core::state::NetworkMeta> {
+    if message.is_sender {
+        return None;
+    }
+    let account = message.account_id.as_deref();
+    let network = state.network_name_for(None, account);
+    (!network.is_empty() && network != chat_network).then(|| state.network_meta(None, account))
+}
+
 fn signature_of(row: &MessageRow) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Every field is drawn, and all of them print, so the printed form
@@ -607,6 +626,45 @@ mod tests {
             ThreadItem::Message(row) => *row,
             other => panic!("not a message: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_message_from_another_network_than_the_chats_carries_that_networks_badge() {
+        let mut state = State::new();
+        state.set_accounts(
+            serde_json::from_value(json!([
+                {"accountID": "sig", "network": "Signal"},
+                {"accountID": "wa", "network": "WhatsApp"},
+            ]))
+            .unwrap(),
+        );
+        let c = chat(json!({"id": "g", "type": "group", "accountID": "sig"}));
+        let list = [
+            msg(
+                json!({"id": "1", "senderID": "a", "text": "hi", "accountID": "sig",
+                "timestamp": "2026-12-10T22:00:00Z"}),
+            ),
+            msg(
+                json!({"id": "2", "senderID": "b", "text": "yo", "accountID": "wa",
+                "timestamp": "2026-12-10T22:01:00Z"}),
+            ),
+            msg(json!({"id": "3", "senderID": "c", "text": "no account",
+                "timestamp": "2026-12-10T22:02:00Z"})),
+            msg(
+                json!({"id": "4", "senderID": "me", "isSender": true, "text": "mine",
+                "accountID": "wa", "timestamp": "2026-12-10T22:03:00Z"}),
+            ),
+        ];
+        let badges: Vec<Option<String>> = items(&c, &list, &state, now())
+            .into_iter()
+            .filter_map(|item| match item {
+                ThreadItem::Message(row) => Some(row.network.map(|badge| badge.name)),
+                ThreadItem::Day(_) => None,
+            })
+            .collect();
+        // The chat's own network is not said again; a message that names
+        // none gets none; the user's own has no picture to put one on.
+        assert_eq!(badges, [None, Some("WhatsApp".to_owned()), None, None]);
     }
 
     #[test]

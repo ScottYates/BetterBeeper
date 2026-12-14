@@ -122,6 +122,9 @@ pub struct Editing {
     pub saving: bool,
 }
 
+/// Said when a refresh finds the chat syncing already.
+pub const ALREADY_SYNCING: &str = "Already syncing this chat";
+
 fn values_of(opened: &Opened) -> Vec<Value> {
     opened
         .messages
@@ -1429,6 +1432,99 @@ impl ThreadStore {
 
     /// Takes the messages of a `message.upserted` frame, when they are for
     /// the open chat. Returns whether they were.
+    /// Brings the open chat up to date: its whole history is walked again,
+    /// and the people in it are asked about, since a message carries the
+    /// name its sender had when it was written. What came of it is said,
+    /// also when nothing changed.
+    pub fn refresh_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        let backend = self.session.read(cx).backend().clone();
+        let work = backend.run({
+            let chat_id = chat_id.clone();
+            move |service| async move {
+                let queued = service.history_refresh(&chat_id);
+                let fresh = service.chats_get(&chat_id, None).await.ok();
+                (queued, fresh)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Some((queued, fresh)) = work.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if !queued {
+                    // Running or waiting already: the button did its work.
+                    this.toast(ALREADY_SYNCING, false, cx);
+                }
+                if let Some(fresh) = fresh {
+                    this.apply_contact_info(&chat_id, &fresh, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes in what Beeper now says about a chat and its people: the
+    /// chat's record, the names on the messages held, and the names in the
+    /// stored history.
+    fn apply_contact_info(&mut self, chat_id: &str, fresh: &Value, cx: &mut Context<Self>) {
+        use bb_core::contact_refresh::{
+            apply_names, contact_refresh_message, contact_report, merge_chat_info, name_map,
+        };
+        let people: Vec<bb_core::model::Participant> = fresh
+            .pointer("/participants/items")
+            .and_then(|items| serde_json::from_value(items.clone()).ok())
+            .unwrap_or_default();
+        let names = name_map(&people, false);
+        let now = Utc::now().timestamp_millis();
+        let report = self.session.update(cx, |session, cx| {
+            let merged = merge_chat_info(session.state().chat(chat_id), Some(fresh));
+            let held = session.state().messages(chat_id).to_vec();
+            let report = contact_report(&people, &held, &names);
+            let renamed: Vec<Value> = apply_names(&held, &names)
+                .renamed
+                .iter()
+                .filter_map(|message| serde_json::to_value(message).ok())
+                .collect();
+            let state = session.state_mut(cx);
+            if let Some(chat) = merged.and_then(|chat| serde_json::to_value(chat).ok()) {
+                state.upsert_chat(&chat);
+            }
+            if !renamed.is_empty() {
+                state.upsert_messages(chat_id, &renamed, now);
+            }
+            report
+        });
+        if names.is_empty() {
+            self.toast(contact_refresh_message(&report, 0), false, cx);
+            return;
+        }
+        // The store holds every message of the chat, not only those held
+        // here. The user is left out: their own messages are not renamed
+        // on screen either.
+        let store_names = name_map(&people, true);
+        let backend = self.session.read(cx).backend().clone();
+        let work = backend.run({
+            let chat_id = chat_id.to_owned();
+            move |service| async move {
+                service
+                    .history_rename_senders(&chat_id, &store_names)
+                    .unwrap_or(0)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let written = work.await.unwrap_or(0) as usize;
+            this.update(cx, |this, cx| {
+                this.toast(contact_refresh_message(&report, written), false, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn apply_message_frame(&mut self, frame: &Value, cx: &mut Context<Self>) -> bool {
         let Some(chat_id) = frame.get("chatID").and_then(Value::as_str) else {
             return false;
@@ -1842,6 +1938,95 @@ pub(crate) mod tests {
         );
         session.update(cx, |s, cx| s.set_window_active(true, cx));
         until_true(cx, "marked read on return", || f.marked_read("c1"));
+    }
+
+    #[gpui::test]
+    fn refreshing_a_chat_puts_the_peoples_new_names_on_its_messages(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        // Nothing open that could be refreshed is not a case here; with a
+        // chat open, Sam has since taken a new name.
+        f.fake.seed_chat(json!({
+            "id": "c1", "title": "Samantha",
+            "participants": {"items": [
+                {"id": "@sam:beeper.com", "fullName": "Samantha"},
+                {"id": "me", "fullName": "Me", "isSelf": true},
+            ]},
+        }));
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        until(cx, &session, |s| {
+            s.toast()
+                .is_some_and(|toast| toast.text.starts_with("Updated "))
+        });
+        let toast = session.read_with(cx, |s, _| s.toast().unwrap().text.clone());
+        assert!(
+            toast.ends_with("names: Samantha") || toast.ends_with("name: Samantha"),
+            "{toast}"
+        );
+        // On screen, in the list's record of the chat, and in the store.
+        session.read_with(cx, |s, _| {
+            let held = s.state().messages("c1");
+            assert!(!held.is_empty());
+            assert!(
+                held.iter()
+                    .filter(|m| !m.is_sender)
+                    .all(|m| m.sender_name.as_deref() == Some("Samantha"))
+            );
+            assert_eq!(
+                s.state().chat("c1").unwrap().title.as_deref(),
+                Some("Samantha")
+            );
+        });
+        let stored = f.backend.service().history_open("c1").unwrap();
+        assert!(
+            stored
+                .messages
+                .iter()
+                .filter(|m| !m.is_sender)
+                .all(|m| m.sender_name.as_deref() == Some("Samantha"))
+        );
+    }
+
+    #[gpui::test]
+    fn a_refresh_that_changes_nothing_says_so(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        f.fake.seed_chat(json!({
+            "id": "c1", "title": "Sam",
+            "participants": {"items": [{"id": "@sam:beeper.com", "fullName": "Sam"}]},
+        }));
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        until(cx, &session, |s| {
+            s.toast()
+                .is_some_and(|toast| toast.text == "No contact changes")
+        });
+        // Someone Beeper knows only by a number.
+        f.fake.seed_chat(json!({
+            "id": "c1", "title": "Sam",
+            "participants": {"items": [{"id": "@n:beeper.com", "phoneNumber": "+15550100"}]},
+        }));
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        until(cx, &session, |s| {
+            s.toast()
+                .is_some_and(|toast| toast.text == "Beeper has no name yet for +15550100")
+        });
+    }
+
+    #[gpui::test]
+    fn refreshing_with_no_chat_open_does_nothing(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        settle(cx, Duration::from_millis(400));
+        let asked = f.fake.requests().len();
+        thread.update(cx, |t, cx| t.refresh_chat(cx));
+        settle(cx, Duration::from_millis(200));
+        assert_eq!(f.fake.requests().len(), asked);
+        assert!(session.read_with(cx, |s, _| s.toast().is_none()));
     }
 
     #[gpui::test]

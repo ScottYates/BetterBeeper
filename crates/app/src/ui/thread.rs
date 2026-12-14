@@ -1608,7 +1608,29 @@ impl ThreadView {
         if out {
             line = line.justify_end();
         } else if row.first_of_run {
-            line = line.child(avatar(&row.initials, row.hue, None, 28.0));
+            let picture = avatar(&row.initials, row.hue, None, 28.0);
+            line = match &row.network {
+                Some(network) => line.child(
+                    div().relative().flex_none().child(picture).child(
+                        div()
+                            .absolute()
+                            .left(px(-2.))
+                            .bottom(px(-2.))
+                            .debug_selector({
+                                let id = row.id.clone();
+                                move || format!("msg-net-badge-{id}")
+                            })
+                            .child(crate::ui::network_badge::network_badge(
+                                &network.name,
+                                &network.abbr,
+                                &network.color,
+                                9.0,
+                                cx,
+                            )),
+                    ),
+                ),
+                None => line.child(picture),
+            };
         } else {
             line = line.child(div().w(px(28.)).flex_none());
         }
@@ -1780,6 +1802,12 @@ impl Render for ThreadView {
                                 on: false,
                             },
                         ),
+                        (
+                            "refresh",
+                            crate::model::chat_actions::refresh_button(
+                                session.chat_syncing(&chat.id),
+                            ),
+                        ),
                         ("mute", mute_button(chat.is_muted)),
                         ("pin", pin_button(state.is_pinned(chat))),
                         ("archive", archive_button(state.is_archived(chat))),
@@ -1830,6 +1858,10 @@ impl Render for ThreadView {
                                     }
                                     if what == "search" {
                                         this.open_search(window, cx);
+                                        return;
+                                    }
+                                    if what == "refresh" {
+                                        this.store.update(cx, |store, cx| store.refresh_chat(cx));
                                         return;
                                     }
                                     this.session.update(cx, |session, cx| match what {

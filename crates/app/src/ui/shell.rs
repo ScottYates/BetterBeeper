@@ -735,6 +735,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_refresh_button_in_the_heading_refreshes_the_chat(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let asked = f.fake.requests_to("/v1/chats/c1").len();
+        let button = vcx
+            .debug_bounds("header-refresh")
+            .expect("a refresh button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        // The people in the chat are asked about, and what came of it is
+        // said.
+        until_true(&mut vcx, "the chat asked about", || {
+            f.fake.requests_to("/v1/chats/c1").len() > asked
+        });
+        until(&mut vcx, &session, |s| s.toast().is_some());
+    }
+
+    #[gpui::test]
     fn resizing_the_window_saves_its_place(cx: &mut TestAppContext) {
         let f = Fixture::signed_in(cx);
         let session = cx.new(|cx| Session::new(f.backend.clone(), cx));

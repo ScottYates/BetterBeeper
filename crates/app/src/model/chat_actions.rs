@@ -38,6 +38,20 @@ pub fn mute_button(muted: bool) -> HeaderButton {
     }
 }
 
+/// The button that re-syncs the open chat. It is lit while the chat is
+/// syncing, whoever started it.
+pub fn refresh_button(busy: bool) -> HeaderButton {
+    HeaderButton {
+        glyph: "\u{21BB}",
+        tip: if busy {
+            "Re-syncing in the background"
+        } else {
+            "Re-sync this chat from Beeper"
+        },
+        on: busy,
+    }
+}
+
 pub fn pin_button(pinned: bool) -> HeaderButton {
     HeaderButton {
         glyph: "\u{1F4CC}",
@@ -98,6 +112,18 @@ pub fn archive_note(archived: bool, verdict: Verdict) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_refresh_button_says_when_the_chat_is_syncing() {
+        let idle = refresh_button(false);
+        assert_eq!(
+            (idle.tip, idle.on),
+            ("Re-sync this chat from Beeper", false)
+        );
+        let busy = refresh_button(true);
+        assert_eq!((busy.tip, busy.on), ("Re-syncing in the background", true));
+        assert_eq!(idle.glyph, busy.glyph);
+    }
 
     #[test]
     fn the_header_buttons_say_what_a_click_will_do() {
