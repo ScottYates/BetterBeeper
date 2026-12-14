@@ -143,7 +143,9 @@ Slice 3e (rc.9): sharing.
   rest", the toast (`openSharePicker`, `share.js`, `share-queue.js`).
 - [x] 3e.2 Contacts in the share dialog: a search also finds contacts of
   the first connected account; ticking one starts a chat with it when
-  the run reaches it, in the account of the chat the message is from.
+  the run reaches it, in the account the contact was found in. The
+  Electron app starts it in the account of the chat the message is from,
+  which can be another one.
 
 Also still to port from the header and sidebar (stage 6 unless noted):
 members button, re-sync button, thread search button (stage 4), filters,
@@ -590,3 +592,18 @@ From the rc.23 review (New chat):
   cannot hold one request back), Cancel, sign-out while the dialog is
   open, the phase guard. Not seen fail first: the shell test of the
   dialog.
+
+From the rc.24 review (contacts in the share dialog):
+- A started chat reaches the chat list when the run ends and the list is
+  loaded again. If Beeper does not list an empty chat in its first
+  pages, a chat whose send failed is not shown until it does.
+- The contact rows are cleared at each keystroke and "Searching
+  contacts..." shows while the typing rests; the Electron app keeps the
+  old rows until the search runs.
+- Ticking a person's chat and the same person as a contact can send the
+  message twice, as in the Electron app. Contacts are not checked against
+  chats that exist.
+- Contact rows have no picture.
+- Not tested: Stop with a contact ticked at the store (the reviewer ran
+  it: no chat is started for a contact the run did not reach), typing
+  twice inside the rest.

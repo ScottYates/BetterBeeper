@@ -47,8 +47,9 @@ pub struct RunRow {
 struct Io {
     service: Service,
     stop: Arc<AtomicBool>,
-    /// The account a chat with a contact is started in.
-    account: String,
+    /// The account each contact was found in, by the contact's key. A
+    /// chat with a contact is started there.
+    accounts: std::collections::HashMap<String, String>,
 }
 
 impl ShareIo for Io {
@@ -57,14 +58,19 @@ impl ShareIo for Io {
     }
 
     async fn resolve_chat(&self, entry: &PlanEntry) -> Result<String, String> {
-        if entry.kind != TargetKind::Contact {
-            return Err(String::new());
-        }
+        // No chat to send into: the run says Beeper returned none.
+        let Some(account) = self
+            .accounts
+            .get(&entry.key)
+            .filter(|_| entry.kind == TargetKind::Contact)
+        else {
+            return Ok(String::new());
+        };
         // The chat is started empty and the message is sent into it like
         // into any other. Beeper takes an opening message with a new chat,
         // but with an attachment first the text would then go out twice.
         let request = bb_core::client::CreateChat {
-            account_id: self.account.clone(),
+            account_id: account.clone(),
             chat_type: "single".to_owned(),
             participant_ids: vec![entry.id.clone()],
             title: None,
@@ -75,7 +81,7 @@ impl ShareIo for Io {
             .chats_create(&request)
             .await
             .map_err(|error| error.to_string())?;
-        crate::model::new_chat::created_id(&created).ok_or_else(String::new)
+        Ok(crate::model::new_chat::created_id(&created).unwrap_or_default())
     }
 
     async fn reupload(&self, attachment: &Attachment) -> Result<Value, String> {
@@ -117,6 +123,8 @@ pub struct ShareStore {
     /// Every contact found so far: one that was ticked stays a
     /// destination when the search moves on.
     known_contacts: Vec<Target>,
+    /// The account each known contact was found in, by its key.
+    contact_accounts: std::collections::HashMap<String, String>,
     contacts_searching: bool,
     /// Counts the contact searches. An answer to an earlier one is not
     /// shown.
@@ -142,6 +150,7 @@ impl ShareStore {
             selected: Vec::new(),
             contacts: Vec::new(),
             known_contacts: Vec::new(),
+            contact_accounts: Default::default(),
             contacts_searching: false,
             contacts_asked: 0,
             run: Vec::new(),
@@ -201,6 +210,7 @@ impl ShareStore {
             {
                 return;
             }
+            let searched = account.clone();
             let answer = backend
                 .run(move |service| async move {
                     let paging = bb_core::client::Paging {
@@ -217,11 +227,23 @@ impl ShareStore {
                     return;
                 }
                 this.contacts_searching = false;
+                cx.notify();
                 let items = match &answer {
-                    Some(Ok(answer)) => answer.get("items").and_then(Value::as_array).cloned(),
-                    _ => None,
-                }
-                .unwrap_or_default();
+                    Some(Ok(answer)) => answer
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    // A search that failed is said, not shown as "nothing
+                    // matched" alone.
+                    Some(Err(error)) => {
+                        let text = error.to_string();
+                        this.session
+                            .update(cx, |session, cx| session.say(text, true, cx));
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                };
                 for item in items {
                     let Ok(contact) = serde_json::from_value::<bb_core::model::Participant>(item)
                     else {
@@ -249,6 +271,7 @@ impl ShareStore {
                     {
                         this.known_contacts.push(target.clone());
                     }
+                    this.contact_accounts.insert(key, searched.clone());
                     this.contacts.push((target, contact_sub(&detail)));
                 }
                 cx.notify();
@@ -552,17 +575,7 @@ impl ShareStore {
         }
         cx.notify();
         let stop = self.stop.clone();
-        // A chat with a contact is started in the account of the chat the
-        // message is from, else in the first connected one.
-        let account = self
-            .source
-            .as_ref()
-            .and_then(|chat| chat.account_id.clone())
-            .filter(|id| !id.is_empty())
-            .or_else(|| {
-                crate::model::new_chat::first_account(self.session.read(cx).state().accounts())
-            })
-            .unwrap_or_default();
+        let accounts = self.contact_accounts.clone();
         let started_chats = plan.iter().any(|entry| entry.kind == TargetKind::Contact);
         let work = self
             .session
@@ -574,7 +587,7 @@ impl ShareStore {
                     &Io {
                         service,
                         stop,
-                        account,
+                        accounts,
                     },
                 )
                 .await
@@ -984,8 +997,99 @@ mod tests {
         until(cx, &share, |s| !s.busy());
         assert_eq!(share.read_with(cx, |s, _| s.failed()), 1);
         assert!(session.read_with(cx, |s, _| s.share().is_some()));
+        let rows = share.read_with(cx, |s, _| s.run_rows());
+        assert_eq!(rows[0].text, "Failed - Beeper error 500: no bridge");
         share.update(cx, |s, cx| s.retry(cx));
         until(cx, &session, |s| s.share().is_none());
         assert_eq!(creates(&f).len(), 2);
+        assert_eq!(into_new_chats(&f).len(), 1);
+    }
+
+    /// The messages sent into chats that were started.
+    fn into_new_chats(f: &Fixture) -> Vec<Value> {
+        f.fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path.starts_with("/v1/chats/!created-"))
+            .map(|r| r.body)
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_retry_after_a_failed_send_uses_the_chat_that_was_started(cx: &mut TestAppContext) {
+        let (f, session, share) = with_contacts(cx);
+        share.update(cx, |s, cx| s.set_query("an", cx));
+        rest(cx);
+        until(cx, &share, |s| !s.contact_rows().is_empty());
+        f.fake.fail_next_on(
+            "POST",
+            "/v1/chats/!created-",
+            500,
+            json!({"message": "no bridge"}),
+        );
+        share.update(cx, |s, cx| {
+            s.toggle("contact:@ana:x", cx);
+            s.start(cx);
+        });
+        until(cx, &share, |s| !s.busy());
+        assert_eq!(share.read_with(cx, |s, _| s.failed()), 1);
+        share.update(cx, |s, cx| s.retry(cx));
+        until(cx, &session, |s| s.share().is_none());
+        // One chat with Ana, asked twice to take the message.
+        assert_eq!(creates(&f).len(), 1);
+        assert_eq!(into_new_chats(&f).len(), 2);
+    }
+
+    #[gpui::test]
+    fn a_chat_with_a_contact_is_started_in_the_account_the_contact_was_found_in(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, _first) = with_contacts(cx);
+        // The message is from a chat of another account than the one
+        // contacts are searched in.
+        let (message, source) = session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&json!({"id": "c2", "accountID": "wa-1"}));
+            let message: Message =
+                serde_json::from_value(json!({"id": "m1", "chatID": "c2", "text": "hello"}))
+                    .unwrap();
+            (message, s.state().chat("c2").cloned())
+        });
+        assert_eq!(
+            source.as_ref().and_then(|chat| chat.account_id.as_deref()),
+            Some("wa-1")
+        );
+        let share = cx.new(|_| ShareStore::new(session.clone(), message, source));
+        share.update(cx, |s, cx| s.set_query("an", cx));
+        rest(cx);
+        until(cx, &share, |s| !s.contact_rows().is_empty());
+        let searched = f
+            .fake
+            .requests()
+            .into_iter()
+            .rfind(|r| r.path.ends_with("/contacts/list"))
+            .unwrap()
+            .path;
+        assert!(searched.contains("/accounts/signal-1/"), "{searched}");
+        share.update(cx, |s, cx| {
+            s.toggle("contact:@ana:x", cx);
+            s.start(cx);
+        });
+        until(cx, &share, |s| !s.busy());
+        let made = creates(&f);
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0]["accountID"], "signal-1", "{}", made[0]);
+    }
+
+    #[gpui::test]
+    fn a_contact_search_that_fails_says_so(cx: &mut TestAppContext) {
+        let (f, session, share) = with_contacts(cx);
+        f.fake
+            .fail_next_on("GET", "/contacts/list", 500, json!({"message": "down"}));
+        share.update(cx, |s, cx| s.set_query("an", cx));
+        rest(cx);
+        until(cx, &share, |s| !s.contacts_searching());
+        assert!(share.read_with(cx, |s, _| s.contact_rows().is_empty()));
+        until(cx, &session, |s| s.toast().is_some_and(|toast| toast.error));
     }
 }
