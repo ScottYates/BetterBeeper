@@ -23,6 +23,8 @@ pub struct NewChatDialog {
     avatars: Entity<Avatars>,
     store: Entity<NewChat>,
     search: Entity<InputState>,
+    /// The dialog as a whole, to tell when the keyboard leaves it.
+    focus: gpui::FocusHandle,
 }
 
 impl NewChatDialog {
@@ -45,6 +47,15 @@ impl NewChatDialog {
             }
         })
         .detach();
+        // Tab walks the whole window, so it can step to the message box
+        // behind the dialog. The keyboard is sent back to the search box.
+        let focus = cx.focus_handle();
+        cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            if this.session.read(cx).new_chat_open() {
+                this.search.update(cx, |input, cx| input.focus(window, cx));
+            }
+        })
+        .detach();
         // Typing goes to the search, as in the Electron dialog.
         search.update(cx, |input, cx| input.focus(window, cx));
         Self {
@@ -52,6 +63,7 @@ impl NewChatDialog {
             avatars,
             store,
             search,
+            focus,
         }
     }
 
@@ -60,6 +72,12 @@ impl NewChatDialog {
         self.search
             .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
         self.store.update(cx, |store, cx| store.set_query(text, cx));
+    }
+
+    /// Whether the dialog's search box has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        use gpui::Focusable as _;
+        self.search.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub fn store(&self) -> &Entity<NewChat> {
@@ -210,6 +228,7 @@ impl Render for NewChatDialog {
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
 
         div()
+            .track_focus(&self.focus)
             .w(px(t.scaled(460.)))
             .max_w(gpui::relative(0.92))
             .max_h(gpui::relative(0.86))

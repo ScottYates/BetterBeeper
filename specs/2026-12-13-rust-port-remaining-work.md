@@ -565,3 +565,27 @@ From the rc.22 review (people list):
 - Not tested: the numbers read through the session, the wording drawn in
   a row. Not seen fail first: the accent sort test and the three session
   tests added after the review (the code did not build between).
+
+From the rc.23 review (New chat):
+- Changing the account drops what was found and picked and searches
+  again. The Electron app keeps both and would ask one account for a
+  chat with another account's contacts.
+- A chat asked for is reported in a toast even when the dialog was
+  closed; it is then not opened.
+- A group whose members have no full name is asked for with an empty
+  title, as in the Electron app. Not known: what Beeper does with it.
+- A failed search shows the line under the box and no toast; the
+  Electron app shows both. Toasts stay for the app's usual time, not the
+  1.8 s and 5 s of the Electron dialog.
+- The count line counts the contacts shown; the Electron app counts
+  those sent, also ones without an id.
+- A new chat that is not in the first pages of the chat list stays in
+  the list without a title until Beeper sends it.
+- After the dialog closes the keyboard is on the window, not back in the
+  message box. The share dialog does the same.
+- The app's `model/participants.rs` repeats `participants.rs` in the
+  core, which was ported in stage 1. They should become one.
+- Not tested: an answer to an earlier search arriving late (the fake
+  cannot hold one request back), Cancel, sign-out while the dialog is
+  open, the phase guard. Not seen fail first: the shell test of the
+  dialog.

@@ -35,6 +35,14 @@ pub struct NewChat {
 impl NewChat {
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let account = new_chat::first_account(session.read(cx).state().accounts());
+        cx.observe(&session, |this, session, cx| {
+            let creating = session.read(cx).creating_chat();
+            if this.creating != creating {
+                this.creating = creating;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             session,
             account,
@@ -87,12 +95,22 @@ impl NewChat {
         !self.creating && !self.selected.is_empty()
     }
 
-    /// Picks the account contacts are searched in. What is shown stays
-    /// until the next search, as in the Electron app.
+    /// Picks the account contacts are searched in, and searches it.
     pub fn set_account(&mut self, account_id: &str, cx: &mut Context<Self>) {
-        if self.account.as_deref() != Some(account_id) {
-            self.account = Some(account_id.to_owned());
-            cx.notify();
+        if self.account.as_deref() == Some(account_id) {
+            return;
+        }
+        self.account = Some(account_id.to_owned());
+        // What was found and picked belongs to the account that was left.
+        // The Electron app keeps both, and would then ask one account for
+        // a chat with another account's contacts.
+        self.asked += 1;
+        self.found.clear();
+        self.selected.clear();
+        self.status = Status::Prompt;
+        cx.notify();
+        if !self.query.is_empty() {
+            self.search(cx);
         }
     }
 
@@ -187,38 +205,10 @@ impl NewChat {
         };
         self.creating = true;
         cx.notify();
-        let work = self
-            .session
-            .read(cx)
-            .backend()
-            .run(move |service| async move { service.chats_create(&request).await });
-        cx.spawn(async move |this, cx| {
-            let answer = work.await;
-            this.update(cx, |this, cx| {
-                this.creating = false;
-                cx.notify();
-                let session = this.session.clone();
-                session.update(cx, |session, cx| match answer {
-                    Some(Ok(mut chat)) => {
-                        session.close_new_chat(cx);
-                        session.say(new_chat::CREATED, false, cx);
-                        if let Some(id) = new_chat::created_id(&chat) {
-                            // The answer may name the chat only by `chatID`.
-                            if let Some(fields) = chat.as_object_mut() {
-                                fields.insert("id".to_owned(), id.clone().into());
-                            }
-                            session.state_mut(cx).upsert_chat(&chat);
-                            session.load_chats(cx);
-                            session.set_active_chat(Some(id), cx);
-                        }
-                    }
-                    Some(Err(error)) => session.say(error.to_string(), true, cx),
-                    None => session.say(new_chat::CREATE_FAILED, true, cx),
-                });
-            })
-            .ok();
-        })
-        .detach();
+        // The session does the asking, so the answer is told even when
+        // this dialog has been closed by then.
+        self.session
+            .update(cx, |session, cx| session.create_chat(request, cx));
     }
 }
 
@@ -431,5 +421,70 @@ mod tests {
         });
         assert!(dialog.read_with(cx, |d, _| d.can_create()));
         assert_eq!(creates(&f).len(), 1);
+    }
+
+    #[gpui::test]
+    fn another_account_drops_what_was_found_and_picked_and_searches_again(cx: &mut TestAppContext) {
+        let (f, _session, dialog) = opened(cx);
+        dialog.update(cx, |d, cx| d.set_query("an", cx));
+        rest(cx);
+        until(cx, &dialog, |d| matches!(d.status(), Status::Found(2)));
+        dialog.update(cx, |d, cx| {
+            d.toggle("@ana:x", cx);
+            // The contacts found and picked belong to the account they
+            // were searched in.
+            d.set_account("wa-1", cx);
+            assert!(d.found().is_empty() && d.selected().is_empty());
+            assert!(!d.can_create());
+            assert_eq!(d.status(), &Status::Searching);
+        });
+        until(cx, &dialog, |d| matches!(d.status(), Status::Found(2)));
+        let last = f
+            .fake
+            .requests()
+            .into_iter()
+            .rfind(|request| request.path.ends_with("/contacts/list"))
+            .unwrap();
+        assert!(last.path.contains("/accounts/wa-1/"), "{}", last.path);
+        // The same account again changes nothing.
+        dialog.update(cx, |d, cx| {
+            d.toggle("@ana:x", cx);
+            d.set_account("wa-1", cx);
+            assert!(d.is_selected("@ana:x"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_chat_asked_for_is_reported_even_when_the_dialog_was_closed(cx: &mut TestAppContext) {
+        let (f, session, dialog) = opened(cx);
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".to_owned()), cx);
+            s.open_new_chat(cx);
+        });
+        dialog.update(cx, |d, cx| d.set_query("bo", cx));
+        rest(cx);
+        until(cx, &dialog, |d| matches!(d.status(), Status::Found(1)));
+        dialog.update(cx, |d, cx| {
+            d.toggle("@bo:x", cx);
+            d.create(cx);
+        });
+        // Closed before the answer, and the dialog's state is let go, as
+        // the window does.
+        session.update(cx, |s, cx| s.close_new_chat(cx));
+        drop(dialog);
+        until_true(cx, "the chat was asked for", || !creates(&f).is_empty());
+        until(cx, &session, |s| s.toast().is_some());
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.toast().unwrap().text, new_chat::CREATED);
+            assert!(
+                s.state()
+                    .chat_list()
+                    .iter()
+                    .any(|chat| chat.id.starts_with("!created-"))
+            );
+            // The reader has moved on: the chat on show stays.
+            assert_eq!(s.active_chat(), Some("c1"));
+            assert!(!s.creating_chat());
+        });
     }
 }

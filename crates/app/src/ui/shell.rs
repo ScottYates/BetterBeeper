@@ -484,7 +484,21 @@ impl Render for Shell {
                     .justify_center()
                     .bg(gpui::black().opacity(0.55))
                     .occlude()
-                    .child(dialog),
+                    // A click beside the dialog closes it.
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_new_chat(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(dialog),
+                    ),
             )
             .with_priority(1)
         }));
@@ -1198,6 +1212,13 @@ mod tests {
         assert!(!session.read_with(&vcx, |s, _| s.new_chat_open()));
         assert!(vcx.debug_bounds("new-chat-start").is_none());
 
+        // A click beside the dialog closes it too.
+        session.update(&mut vcx, |s, cx| s.open_new_chat(cx));
+        draw(&mut vcx);
+        vcx.simulate_click(gpui::point(px(6.), px(300.)), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.new_chat_open()));
+
         // Ctrl+N opens it, and typing goes to its search box.
         let ctrl = Mods {
             control: !cfg!(target_os = "macos"),
@@ -1244,5 +1265,54 @@ mod tests {
                 .read_with(&vcx, |shell, _| shell.new_chat_dialog().is_none())
                 .unwrap()
         );
+    }
+
+    #[gpui::test]
+    fn tab_stays_inside_the_new_chat_dialog(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        cx.run_until_parked();
+        session.update(cx, |s, cx| s.open_new_chat(cx));
+        cx.run_until_parked();
+        let dialog = shell
+            .read_with(cx, |shell, _| shell.new_chat_dialog().cloned())
+            .expect("the dialog opened");
+        let view = shell.read_with(cx, |shell, _| shell.thread_view().clone());
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // Focus events are only told to an active window.
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let inside = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                (
+                    dialog.read(cx).has_focus(window, cx),
+                    view.read(cx).composer_focused(window, cx),
+                )
+            })
+        };
+        assert_eq!(inside(&mut vcx), (true, false));
+        for key in ["tab", "tab", "shift-tab", "shift-tab"] {
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            assert_eq!(inside(&mut vcx), (true, false), "after {key}");
+        }
+        // What is typed goes to the search, not to the message box.
+        vcx.simulate_input("x");
+        vcx.run_until_parked();
+        assert_eq!(view.read_with(&vcx, |view, cx| view.composer_text(cx)), "");
     }
 }

@@ -163,6 +163,7 @@ pub struct Session {
     members: Option<Members>,
     member_openings: u64,
     new_chat_open: bool,
+    creating_chat: bool,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -247,6 +248,7 @@ impl Session {
             members: None,
             member_openings: 0,
             new_chat_open: false,
+            creating_chat: false,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -390,6 +392,59 @@ impl Session {
     /// Whether a dialog is open. Another one does not open over it.
     fn dialog_open(&self) -> bool {
         self.settings_open || self.share.is_some() || self.members().is_some() || self.new_chat_open
+    }
+
+    /// Whether Beeper is creating a chat that was asked for.
+    pub fn creating_chat(&self) -> bool {
+        self.creating_chat
+    }
+
+    /// Has Beeper create a chat. The answer is told in a toast whether or
+    /// not the dialog that asked is still open. The new chat is opened
+    /// only when it is: a reader who closed the dialog has moved on.
+    pub fn create_chat(&mut self, request: bb_core::client::CreateChat, cx: &mut Context<Self>) {
+        use crate::model::new_chat;
+        if self.creating_chat {
+            return;
+        }
+        self.creating_chat = true;
+        cx.notify();
+        let work = self
+            .backend
+            .run(move |service| async move { service.chats_create(&request).await });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                this.creating_chat = false;
+                cx.notify();
+                // Signed out in the meantime: nothing of the old account
+                // is shown or said.
+                if this.phase != Phase::Main {
+                    return;
+                }
+                match answer {
+                    Some(Ok(mut chat)) => {
+                        let waited = std::mem::take(&mut this.new_chat_open);
+                        this.say(new_chat::CREATED, false, cx);
+                        if let Some(id) = new_chat::created_id(&chat) {
+                            // The answer may name the chat only by `chatID`.
+                            if let Some(fields) = chat.as_object_mut() {
+                                fields.insert("id".to_owned(), id.clone().into());
+                            }
+                            this.state.upsert_chat(&chat);
+                            this.load_chats(cx);
+                            if waited {
+                                this.set_active_chat(Some(id), cx);
+                            }
+                        }
+                    }
+                    Some(Err(error)) => this.say(error.to_string(), true, cx),
+                    None => this.say(new_chat::CREATE_FAILED, true, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn new_chat_open(&self) -> bool {
