@@ -131,8 +131,28 @@ jobs:
           asset="$PRODUCT-$VERSION-x64-portable.zip"
           (cd dist/app && 7z a -tzip "../$asset" "./$PRODUCT.exe")
           (cd dist && sha256sum "$asset" > "$asset.sha256")
+          # The installer. Its four-part version is the release candidate's
+          # number after the three of the version: 2.0.0-rc.39 is 2.0.0.39.
+          setup="$PRODUCT-$VERSION-x64-setup.exe"
+          quad="${VERSION%%-*}.${VERSION##*.}"
+          makensis -V2 \
+            "-DVERSION=$VERSION" \
+            "-DVERSION_QUAD=$quad" \
+            "-DSOURCE_EXE=$(cygpath -w "dist/app/$PRODUCT.exe")" \
+            "-DICON=$(cygpath -w build/icon.ico)" \
+            "-DOUTPUT=$(cygpath -w "dist/$setup")" \
+            tools/rust-installer/installer.nsi
+          (cd dist && sha256sum "$setup" > "$setup.sha256")
           ls -l dist
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          echo "setup=$setup" >> "$GITHUB_OUTPUT"
+
+      - name: Try the installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SETUP: ${{ steps.package.outputs.setup }}
+        run: ./tools/rust-installer/verify.ps1 -Setup (Resolve-Path "dist/$env:SETUP").Path -Version $env:VERSION
 
       - name: Keep the package with the run
         uses: actions/upload-artifact@v4
@@ -140,6 +160,7 @@ jobs:
           name: better-beeper-rust-${{ steps.version.outputs.version }}
           path: |
             dist/*.zip
+            dist/*-setup.exe
             dist/*.sha256
           if-no-files-found: error
 
@@ -151,12 +172,15 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           CREATE_TAG: ${{ steps.version.outputs.create_tag }}
           ASSET: ${{ steps.package.outputs.asset }}
+          SETUP: ${{ steps.package.outputs.setup }}
         run: |
           {
-            echo "A build of the Rust version. It installs nothing and runs beside the Electron app."
-            echo "It keeps its own data in the \"$PRODUCT\" folder."
+            echo "A build of the Rust version. It runs beside the Electron app and keeps its own data in the \"$PRODUCT\" folder."
             echo
-            echo "Unzip it and run the exe. The .sha256 file is the checksum of the zip."
+            echo "- The setup.exe installs it for the current user, with shortcuts, and updates an installed copy in place."
+            echo "- The portable zip installs nothing: unzip it and run the exe."
+            echo
+            echo "Each .sha256 file is the checksum of the file it is named after. The files are not code-signed, so Windows may ask before running them."
           } > dist/notes.md
           if [ "$CREATE_TAG" = "true" ]; then
             # Creates the tag on the commit this run built.
@@ -171,7 +195,8 @@ jobs:
             --latest=false \
             --title "$PRODUCT $VERSION" \
             --notes-file dist/notes.md \
-            "dist/$ASSET" "dist/$ASSET.sha256"
+            "dist/$ASSET" "dist/$ASSET.sha256" \
+            "dist/$SETUP" "dist/$SETUP.sha256"
 
   prune:
     name: Remove older pre-releases

@@ -35,6 +35,10 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[build-dependencies]
+# The program's icon on Windows.
+winresource = "0.1"
+
 [target.'cfg(windows)'.dependencies]
 # The taskbar button (the unread badge and the flashing) and the system's
 # spell checker.
