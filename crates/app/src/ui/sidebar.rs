@@ -871,8 +871,8 @@ impl Render for Sidebar {
             .text_size(px(t.scaled(11.5)))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .max_w(gpui::relative(0.45))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -904,8 +904,10 @@ impl Render for Sidebar {
             .child(
                 div()
                     .id("jobs-toggle")
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .justify_end()
                     .items_center()
                     .gap(px(5.))
                     .px(px(6.))
@@ -923,13 +925,17 @@ impl Render for Sidebar {
                         .build(window, cx)
                     })
                     .debug_selector(|| "jobs-toggle".to_owned())
-                    .children(
-                        jobs.busy
-                            .then(|| div().size(px(6.)).rounded(px(3.)).bg(color(t.accent))),
-                    )
-                    .child(jobs.summary.clone())
+                    .children(jobs.busy.then(|| {
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded(px(3.))
+                            .bg(color(t.accent))
+                    }))
+                    .child(div().min_w_0().truncate().child(jobs.summary.clone()))
                     .child(
                         div()
+                            .flex_none()
                             .text_color(color(t.text_faint))
                             .child(if jobs_showing { "\u{25BE}" } else { "\u{25B8}" }),
                     )
@@ -973,7 +979,11 @@ impl Render for Sidebar {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(color(t.text))
+                                        .text_color(color(if row.queued {
+                                            t.text_dim
+                                        } else {
+                                            t.text
+                                        }))
                                         .child(name.clone()),
                                 )
                                 .child(
@@ -987,13 +997,19 @@ impl Render for Sidebar {
                                         .child(row.detail.clone()),
                                 ),
                         )
-                        // A bar under work in hand; none once it is over.
+                        // A bar under work in hand: part of it lit while
+                        // messages are fetched, plain grey for a chat that
+                        // waits, so a long queue does not look like a
+                        // hundred downloads. None once it is over.
                         .children((!row.done).then(|| {
-                            div()
-                                .h(px(2.))
-                                .rounded(px(1.))
-                                .bg(color(t.accent_soft))
-                                .child(div().h_full().w(gpui::relative(0.4)).bg(color(t.accent)))
+                            let bar = div().h(px(2.)).rounded(px(1.));
+                            if row.queued {
+                                bar.bg(color(t.border))
+                            } else {
+                                bar.bg(color(t.accent_soft)).child(
+                                    div().h_full().w(gpui::relative(0.4)).bg(color(t.accent)),
+                                )
+                            }
                         }))
                 }))
                 .children((jobs.more > 0).then(|| {

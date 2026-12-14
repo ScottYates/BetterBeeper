@@ -168,6 +168,8 @@ pub struct Session {
     jobs_clock: Box<dyn Fn() -> u64>,
     /// When the panel is next looked at by the clock alone.
     jobs_wake: Option<u64>,
+    /// A job that fetched messages has ended since the totals were read.
+    jobs_fetched: bool,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -254,8 +256,13 @@ impl Session {
             new_chat_open: false,
             creating_chat: false,
             jobs: crate::model::jobs::Panel::new(),
-            jobs_clock: Box::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+            jobs_clock: {
+                // Not the wall clock: that one can be set back.
+                let start = std::time::Instant::now();
+                Box::new(move || start.elapsed().as_millis() as u64)
+            },
             jobs_wake: None,
+            jobs_fetched: false,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -419,15 +426,16 @@ impl Session {
         (view, names)
     }
 
-    /// Reads the jobs and the totals once, so the panel is right from
-    /// the start and not only after the first event.
+    /// Reads the jobs and the totals in one reading. At the start it makes
+    /// the panel right before the first event; after work that fetched
+    /// something it brings the totals up to date.
     fn load_jobs(&mut self, cx: &mut Context<Self>) {
-        let work = self.backend.run(|service| async move {
-            (service.history_jobs().ok(), service.history_status().ok())
-        });
+        let work = self
+            .backend
+            .run(|service| async move { service.history_sync_status().ok() });
         let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
-            let Some((jobs, status)) = work.await else {
+            let Some(Some(status)) = work.await else {
                 return;
             };
             this.update(cx, |this, cx| {
@@ -435,39 +443,14 @@ impl Session {
                     return;
                 }
                 let now = (this.jobs_clock)();
-                // The oldest first, so the rows come in the order the
-                // jobs did.
-                for job in jobs.unwrap_or_default().into_iter().rev() {
-                    if !this.jobs.syncing(&job.chat_id) {
-                        this.jobs.ingest(job, now);
-                    }
+                // An event may have come while this was read. The panel
+                // keeps whichever is newer.
+                for job in status.jobs {
+                    this.jobs.ingest_snapshot(job, now);
                 }
-                if let Some(status) = status {
-                    this.jobs.set_messages(status.stats.messages);
-                }
+                this.jobs.set_messages(status.stats.messages);
                 this.schedule_jobs(cx);
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Reads how many messages are stored, for the panel's idle line.
-    fn load_job_totals(&mut self, cx: &mut Context<Self>) {
-        let work = self
-            .backend
-            .run(|service| async move { service.history_status().ok() });
-        let epoch = self.epoch;
-        cx.spawn(async move |this, cx| {
-            let Some(Some(status)) = work.await else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.epoch == epoch && this.phase == Phase::Main {
-                    this.jobs.set_messages(status.stats.messages);
-                    cx.notify();
-                }
             })
             .ok();
         })
@@ -512,19 +495,36 @@ impl Session {
         if self.phase != Phase::Main {
             return;
         }
-        let ended = matches!(job.state, JobState::Done | JobState::Failed);
-        self.jobs.ingest(job, (self.jobs_clock)());
-        // The totals have moved when a job ends.
-        if ended {
-            self.load_job_totals(cx);
+        let now = (self.jobs_clock)();
+        let before = self.jobs.view(now);
+        // The totals have moved when a job that fetched something ends.
+        if matches!(job.state, JobState::Done | JobState::Failed) && job.fetched > 0 {
+            self.jobs_fetched = true;
+        }
+        self.jobs.ingest(job, now);
+        // They are read once the work is over, not after every job: the
+        // count walks the whole store.
+        if self.jobs_fetched && !self.jobs.working() {
+            self.jobs_fetched = false;
+            self.load_jobs(cx);
         }
         self.schedule_jobs(cx);
-        cx.notify();
+        // Progress comes several times a second. Everything that shows
+        // the session is drawn again only when the panel changed.
+        if self.jobs.view(now) != before {
+            cx.notify();
+        }
     }
 
     /// The caret of the jobs panel.
     pub fn toggle_jobs(&mut self, cx: &mut Context<Self>) {
-        self.jobs.toggle((self.jobs_clock)());
+        let now = (self.jobs_clock)();
+        // With no work there is no list to fold. A press then is not
+        // taken as a wish for later.
+        if !self.jobs.view(now).busy {
+            return;
+        }
+        self.jobs.toggle(now);
         cx.notify();
     }
 
@@ -1398,6 +1398,7 @@ impl Session {
         self.new_chat_open = false;
         self.jobs = crate::model::jobs::Panel::new();
         self.jobs_wake = None;
+        self.jobs_fetched = false;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
         self.connect_error = None;
@@ -2929,15 +2930,59 @@ mod tests {
             s.on_sync(sync_job("c1", JobState::Started, false), cx);
             assert!(!s.jobs_view().0.busy, "not worth a row yet");
         });
-        cx.run_until_parked();
+        // What was started at sign-in has come back by now.
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(300));
         let before = seen.get();
+        assert!(session.read_with(cx, |s, _| s.jobs_wake.is_some()));
         // The time passes; the window is told to look again by a timer.
         clock.set(10_800);
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(800));
         cx.run_until_parked();
         assert!(seen.get() > before, "nothing asked for a redraw");
-        assert!(session.read_with(cx, |s, _| s.jobs_view().0.busy));
+        session.read_with(cx, |s, _| {
+            assert!(s.jobs_view().0.busy);
+            // The wake was used. The next one is for the list folding,
+            // which a job at work does not need.
+            assert_eq!(s.jobs_wake, None);
+        });
+    }
+
+    #[gpui::test]
+    fn progress_that_changes_nothing_on_show_asks_for_no_redraw(cx: &mut TestAppContext) {
+        use bb_core::history::sync::JobState;
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(300));
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let count = seen.clone();
+        let _watch = cx.update(|cx| cx.observe(&session, move |_, _| count.set(count.get() + 1)));
+        session.update(cx, |s, cx| {
+            s.on_sync(sync_job("c2", JobState::Backfilling, true), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 1);
+        // The same again: nothing the panel shows has changed.
+        session.update(cx, |s, cx| {
+            s.on_sync(sync_job("c2", JobState::Backfilling, true), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 1);
+        // The caret does nothing while there is no work to fold.
+        session.update(cx, |s, cx| {
+            let mut done = sync_job("c2", JobState::Done, true);
+            done.fetched = 0;
+            s.on_sync(done, cx);
+            assert!(!s.jobs_view().0.busy);
+            s.toggle_jobs(cx);
+            s.on_sync(sync_job("c1", JobState::Backfilling, true), cx);
+            assert!(
+                s.jobs_view().0.showing,
+                "an idle press folded the next work"
+            );
+        });
     }
 
     #[gpui::test]

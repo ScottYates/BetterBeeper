@@ -618,3 +618,24 @@ From the rc.24 review (contacts in the share dialog):
 - Not tested: Stop with a contact ticked at the store (the reviewer ran
   it: no chat is started for a contact the run did not reach), typing
   twice inside the rest.
+
+From the rc.25 review (jobs panel):
+- A chat that syncs again has to last 0.7 s again to get a row, and a
+  new run no longer counts as walking the chat because an earlier one
+  did (a change in the core's `announce`). The Electron app shows a row
+  at once from the second time on.
+- The totals are read when work that fetched something is over, in one
+  reading with the jobs, not after every job. The count still walks the
+  whole message table.
+- A press on the caret while nothing is syncing does nothing. In the
+  Electron app it is kept and folds the next work.
+- Signing out clears the panel, but the core keeps its jobs, so signing
+  in again in the same run reads the earlier account's jobs back.
+- The list folding by itself after four seconds has no effect that can
+  be seen: rows only show while there is work, and work unfolds it.
+- The list has no height limit of its own; it is at most six rows and a
+  line. A failed row has no red bar and the bar of a running row is
+  still.
+- Not tested: events reaching the session through `live.rs`, the first
+  reading at sign-in, the totals being read again. Not rendered: the
+  footer in a narrow sidebar.

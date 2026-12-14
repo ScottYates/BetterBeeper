@@ -1084,6 +1084,12 @@ impl Service {
         })
     }
 
+    /// Every sync job with the totals of the store, in one reading. It
+    /// does not look at the media folder.
+    pub fn history_sync_status(&self) -> Result<crate::history::sync::SyncStatus> {
+        self.inner.sync.status()
+    }
+
     /// Every sync job, most recently updated first.
     pub fn history_jobs(&self) -> Result<Vec<Job>> {
         Ok(self.inner.sync.status()?.jobs)

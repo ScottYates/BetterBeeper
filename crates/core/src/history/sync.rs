@@ -395,6 +395,8 @@ impl<Io: SyncIo> Inner<Io> {
             job.fetched = 0;
             if state == JobState::Queued {
                 job.started_at = now_ms();
+                // A new run: whether it walks the chat is not known yet.
+                job.walked = false;
             }
         });
     }

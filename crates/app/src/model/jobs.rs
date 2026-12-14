@@ -31,6 +31,8 @@ pub struct Row {
     /// Finished, well or badly: no progress bar.
     pub done: bool,
     pub failed: bool,
+    /// Waiting its turn: nothing is being fetched for it yet.
+    pub queued: bool,
 }
 
 /// What the panel shows.
@@ -124,8 +126,17 @@ impl Panel {
             .iter_mut()
             .find(|(known, _)| known.chat_id == job.chat_id)
         {
-            // Heard of again: it keeps its place and its clock.
-            Some((known, _)) => *known = job,
+            // Heard of again: it keeps its place. Its clock starts again
+            // when it had finished and is at work once more, so a later
+            // top-up has to last as long as the first to get a row. The
+            // Electron app keeps the first clock, and then shows a row
+            // for every chat that is opened a second time.
+            Some((known, seen)) => {
+                if finished(known) && !finished(&job) {
+                    *seen = now;
+                }
+                *known = job;
+            }
             None => self.jobs.push((job, now)),
         }
         // Finished jobs are let go, the oldest first. Work in hand stays.
@@ -159,6 +170,23 @@ impl Panel {
             .filter(|(job, seen)| !finished(job) && Self::worth(job, *seen, now))
             .map(|(job, _)| job)
             .collect()
+    }
+
+    /// A job from a reading of all jobs. One the panel has heard newer
+    /// news of is left as it is.
+    pub fn ingest_snapshot(&mut self, job: Job, now: u64) {
+        let newer = self
+            .jobs
+            .iter()
+            .any(|(known, _)| known.chat_id == job.chat_id && known.updated_at > job.updated_at);
+        if !newer {
+            self.ingest(job, now);
+        }
+    }
+
+    /// Whether any job is unfinished, shown or not.
+    pub fn working(&self) -> bool {
+        self.jobs.iter().any(|(job, _)| !finished(job))
     }
 
     pub fn set_messages(&mut self, messages: u64) {
@@ -295,6 +323,7 @@ impl Panel {
                     detail: detail(job),
                     done: finished(job),
                     failed: job.state == JobState::Failed,
+                    queued: job.state == JobState::Queued,
                 })
                 .collect(),
         }
@@ -509,5 +538,58 @@ mod tests {
         assert!(panel.syncing("live"), "work in hand is never dropped");
         assert!(panel.jobs.iter().any(|(job, _)| job.chat_id == "c69"));
         assert!(!panel.jobs.iter().any(|(job, _)| job.chat_id == "c0"));
+    }
+
+    #[test]
+    fn a_reading_of_all_jobs_does_not_undo_newer_news() {
+        let at = |state, updated_at| Job {
+            updated_at,
+            ..walking_in("c", state)
+        };
+        let mut panel = Panel::new();
+        // The event that the job is done came first; the reading was
+        // taken before it and arrives after.
+        panel.ingest(at(JobState::Done, 500), 1000);
+        panel.ingest_snapshot(at(JobState::Backfilling, 400), 1001);
+        assert!(!panel.working());
+        assert!(!panel.view(100_000).busy);
+        // A reading that is newer, or of a chat not heard of, is taken.
+        panel.ingest_snapshot(at(JobState::Backfilling, 600), 1002);
+        assert!(panel.working());
+        panel.ingest_snapshot(walking("other", 1, 1), 1003);
+        assert!(panel.syncing("other"));
+    }
+
+    fn walking_in(chat: &str, state: JobState) -> Job {
+        Job {
+            walked: true,
+            ..job(chat, state)
+        }
+    }
+
+    #[test]
+    fn a_chat_that_syncs_again_has_to_earn_its_row_again() {
+        let mut panel = Panel::new();
+        panel.ingest(job("c", JobState::Started), 0);
+        panel.ingest(job("c", JobState::Done), 300);
+        // Opened again a minute later: a quick top-up, like the first.
+        panel.ingest(job("c", JobState::Queued), 60_000);
+        assert!(!panel.view(60_100).busy, "shown before it lasted");
+        assert_eq!(panel.next_change(60_100), Some(605));
+        panel.ingest(job("c", JobState::Started), 60_200);
+        assert!(!panel.view(60_300).busy);
+        assert!(panel.view(60_700).busy);
+    }
+
+    #[test]
+    fn a_row_says_whether_its_chat_only_waits() {
+        let mut panel = Panel::new();
+        panel.ingest(walking("a", 1, 10), 0);
+        panel.ingest(walking_in("b", JobState::Queued), 0);
+        let view = panel.view(0);
+        assert_eq!(
+            view.rows.iter().map(|row| row.queued).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 }
