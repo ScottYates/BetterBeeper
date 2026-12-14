@@ -40,7 +40,7 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           New-Item -ItemType Directory -Force shots | Out-Null
           function Shot($name, $vars) {
-            foreach ($key in 'BB_DEMO_OPEN', 'BB_DEMO_THEME', 'BB_DEMO_SIGNED_OUT', 'BB_DEMO_SCALE', 'BB_DEMO_SETTINGS', 'BB_DEMO_MENU', 'BB_DEMO_UPDATE', 'BB_DEMO_VIEWER', 'BB_DEMO_MESSAGE_MENU', 'BB_DEMO_ATTACH', 'BB_DEMO_SHARE', 'BB_DEMO_EDIT', 'BB_DEMO_FOLD', 'BB_DEMO_FILTER', 'BB_DEMO_SEARCH', 'BB_DEMO_FIND') { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
+            foreach ($key in 'BB_DEMO_OPEN', 'BB_DEMO_THEME', 'BB_DEMO_SIGNED_OUT', 'BB_DEMO_SCALE', 'BB_DEMO_SETTINGS', 'BB_DEMO_MENU', 'BB_DEMO_UPDATE', 'BB_DEMO_VIEWER', 'BB_DEMO_MESSAGE_MENU', 'BB_DEMO_ATTACH', 'BB_DEMO_SHARE', 'BB_DEMO_EDIT', 'BB_DEMO_FOLD', 'BB_DEMO_FILTER', 'BB_DEMO_SEARCH', 'BB_DEMO_FIND', 'BB_DEMO_MEMBERS') { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
             foreach ($key in $vars.Keys) { Set-Item "Env:$key" $vars[$key] }
             $app = Start-Process -FilePath target\debug\examples\demo.exe -PassThru
             Start-Sleep -Seconds 12
@@ -70,6 +70,7 @@ jobs:
           Shot 'dark-filter' @{ BB_DEMO_THEME = 'dark'; BB_DEMO_FILTER = 'older chat 1' }
           Shot 'dark-search' @{ BB_DEMO_THEME = 'dark'; BB_DEMO_SEARCH = 'the' }
           Shot 'dark-find' @{ BB_DEMO_OPEN = 'family'; BB_DEMO_THEME = 'dark'; BB_DEMO_FIND = 'the' }
+          Shot 'dark-members' @{ BB_DEMO_OPEN = 'family'; BB_DEMO_THEME = 'dark'; BB_DEMO_MEMBERS = '1' }
           Shot 'dark-share' @{ BB_DEMO_OPEN = 'family'; BB_DEMO_THEME = 'dark'; BB_DEMO_SHARE = 'f8' }
           Shot 'dark-large-text' @{ BB_DEMO_OPEN = 'family'; BB_DEMO_THEME = 'dark'; BB_DEMO_SCALE = '1.5' }
 

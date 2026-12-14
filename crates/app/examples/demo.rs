@@ -35,7 +35,7 @@ fn seed(fake: &FakeBeeper, picture: &std::path::Path) {
 
     fake.seed_chat(json!({"id": "family", "title": "Family", "type": "group", "network": "WhatsApp",
         "accountID": "signal-1", "unreadCount": 3, "lastActivity": at(2),
-        "participants": {"total": 5, "items": [me, {"id": "@ana:x", "fullName": "Ana"}, {"id": "@tom:x", "fullName": "Tom"}]}}));
+        "participants": {"total": 5, "items": [me, {"id": "@ana:x", "fullName": "Ana", "isAdmin": true, "username": "ana.k"}, {"id": "@tom:x", "fullName": "Tom", "phoneNumber": "+1 555 0142"}]}}));
     fake.seed_chat(json!({"id": "sam", "title": "Sam Lee", "type": "single", "network": "Signal",
         "accountID": "signal-1", "isPinned": true, "lastActivity": at(40),
         "participants": {"items": [me, {"id": "@sam:x", "fullName": "Sam Lee", "phoneNumber": "+1 555 0100"}]}}));
@@ -271,6 +271,7 @@ fn main() {
             filter: std::env::var("BB_DEMO_FILTER").ok(),
             search: std::env::var("BB_DEMO_SEARCH").ok(),
             find: std::env::var("BB_DEMO_FIND").ok(),
+            members: std::env::var("BB_DEMO_MEMBERS").is_ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );

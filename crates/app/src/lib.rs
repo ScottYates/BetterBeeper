@@ -41,6 +41,8 @@ pub struct Launch {
     pub search: Option<String>,
     /// Text to search the open conversation for.
     pub find: Option<String>,
+    /// Opens the list of the people in the open chat.
+    pub members: bool,
 }
 
 pub fn run() {
@@ -70,6 +72,7 @@ pub fn run_with(
         filter,
         search,
         find,
+        members,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -182,6 +185,20 @@ pub fn run_with(
                             session.update(cx, |session, cx| {
                                 session.set_message_hidden(&message_id, true, cx)
                             });
+                        }
+                    })
+                    .detach();
+                }
+                if members {
+                    let mut done = false;
+                    let session = session_for_fold.clone();
+                    cx.observe(&thread_for_menu, move |thread, cx| {
+                        let Some(chat_id) = thread.read(cx).chat_id().map(str::to_owned) else {
+                            return;
+                        };
+                        if !done && session.read(cx).state().chat(&chat_id).is_some() {
+                            done = true;
+                            session.update(cx, |session, cx| session.open_members(&chat_id, cx));
                         }
                     })
                     .detach();

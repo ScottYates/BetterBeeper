@@ -7,7 +7,7 @@ use crate::model::chat_actions::{
     Verdict, archive_note, archive_override,
 };
 use crate::model::message_menu::{DELETED_HERE_NOTE, HIDDEN_NOTE, SHOWN_NOTE};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::menu::{API_DOCS_URL, Command};
 use crate::model::theme::{text_scale_from_setting, text_scale_step};
@@ -74,6 +74,15 @@ pub enum Busy {
     No,
     Approval,
     Token,
+}
+
+/// The list of the people in a chat, while it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Members {
+    pub chat_id: String,
+    /// Phone numbers from Beeper's own store, by participant id. Empty
+    /// until they have been read.
+    pub numbers: HashMap<String, String>,
 }
 
 /// Where a check for a newer build stands.
@@ -148,6 +157,7 @@ pub struct Session {
     menu_open: bool,
     toast: Option<Toast>,
     share: Option<(Message, Option<Chat>)>,
+    members: Option<Members>,
     /// The actions on chats (chat, which one) that are on their way.
     acting: std::collections::HashSet<(String, &'static str)>,
     /// Counts toasts, so each one's time is its own.
@@ -229,6 +239,7 @@ impl Session {
             menu_open: false,
             toast: None,
             share: None,
+            members: None,
             acting: std::collections::HashSet::new(),
             toasts: 0,
             update_asked: false,
@@ -363,9 +374,78 @@ impl Session {
     }
 
     /// Whether something is open on top of the window that takes the
-    /// keys: the settings dialog, a menu or the share dialog.
+    /// keys: the settings dialog, a menu, the share dialog or the list
+    /// of people.
     pub fn covered(&self) -> bool {
-        self.settings_open || self.menu_open || self.share.is_some()
+        self.settings_open || self.menu_open || self.share.is_some() || self.members().is_some()
+    }
+
+    /// The list of people that is open, if one is.
+    pub fn members(&self) -> Option<&Members> {
+        // A list for a chat that has gone is not open any more.
+        self.members
+            .as_ref()
+            .filter(|members| self.state.chat(&members.chat_id).is_some())
+    }
+
+    /// Opens the list of the people in a chat. Their phone numbers are
+    /// read from Beeper's own store and arrive a moment later.
+    pub fn open_members(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        // Not over a dialog or a menu, and only on a chat that is there.
+        if self.covered() {
+            return;
+        }
+        let Some(chat) = self.state.chat(chat_id) else {
+            return;
+        };
+        let ids: Vec<String> = chat
+            .participants
+            .as_ref()
+            .map(|people| people.items.iter().map(|p| p.id.clone()).collect())
+            .unwrap_or_default();
+        self.members = Some(Members {
+            chat_id: chat_id.to_owned(),
+            numbers: HashMap::new(),
+        });
+        cx.notify();
+        if ids.is_empty() {
+            return;
+        }
+        let chat_id = chat_id.to_owned();
+        let work = self
+            .backend
+            .run(move |service| async move { service.participants_numbers(&ids) });
+        cx.spawn(async move |this, cx| {
+            let numbers = work.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.set_member_numbers(&chat_id, numbers, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The phone numbers for the open list, by participant id.
+    pub fn set_member_numbers(
+        &mut self,
+        chat_id: &str,
+        numbers: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(members) = self
+            .members
+            .as_mut()
+            .filter(|members| members.chat_id == chat_id)
+        {
+            members.numbers = numbers;
+            cx.notify();
+        }
+    }
+
+    pub fn close_members(&mut self, cx: &mut Context<Self>) {
+        if self.members.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The message that is being shared, and the chat it is from.
@@ -391,7 +471,7 @@ impl Session {
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         // Not over the share dialog: Escape would then act on the wrong one.
-        if !self.settings_open && self.share.is_none() {
+        if !self.settings_open && self.share.is_none() && self.members().is_none() {
             self.settings_open = true;
             cx.notify();
         }
@@ -1078,6 +1158,7 @@ impl Session {
         // Files of the account that is left are not asked for any more.
         self.save_queue.clear();
         self.share = None;
+        self.members = None;
         self.phase = Phase::Connect;
         self.busy = Busy::No;
         self.connect_error = None;
@@ -2447,5 +2528,58 @@ mod tests {
         assert!(!out.exists());
         // The sequence has ended, so a later save can start one.
         assert!(!session.read_with(cx, |s, _| s.saving_files()));
+    }
+
+    #[gpui::test]
+    fn the_people_list_opens_on_a_chat_and_takes_the_keys(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            // Not on a chat that is not there.
+            s.open_members("nowhere", cx);
+            assert_eq!(s.members(), None);
+            s.open_members("c2", cx);
+            assert_eq!(s.members().map(|m| m.chat_id.as_str()), Some("c2"));
+            assert!(s.covered());
+            // Settings do not open over it.
+            s.open_settings(cx);
+            assert!(!s.settings_open());
+            // Numbers for another chat are not taken.
+            let numbers = HashMap::from([("@a:x".to_owned(), "+15550100".to_owned())]);
+            s.set_member_numbers("c1", numbers.clone(), cx);
+            assert!(s.members().unwrap().numbers.is_empty());
+            s.set_member_numbers("c2", numbers.clone(), cx);
+            assert_eq!(s.members().unwrap().numbers, numbers);
+            s.close_members(cx);
+            assert_eq!(s.members(), None);
+            assert!(!s.covered());
+            // A chat that goes while its list is open takes the list along.
+            s.open_members("c2", cx);
+            s.state_mut(cx).remove_chat("c2");
+            assert_eq!(s.members(), None);
+            assert!(!s.covered());
+        });
+    }
+
+    #[gpui::test]
+    fn the_people_list_stays_shut_under_a_dialog_and_signing_out_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.open_settings(cx);
+            s.open_members("c2", cx);
+            assert_eq!(s.members(), None);
+            s.close_settings(cx);
+            s.open_members("c2", cx);
+            assert!(s.members().is_some());
+            s.sign_out(cx);
+            assert_eq!(s.members(), None);
+        });
     }
 }

@@ -1694,6 +1694,14 @@ impl Render for ThreadView {
                     let session = self.session.read(cx);
                     let state = session.state();
                     let buttons = [
+                        (
+                            "members",
+                            HeaderButton {
+                                glyph: crate::model::participants::MEMBERS_GLYPH,
+                                tip: crate::model::participants::MEMBERS_TIP,
+                                on: false,
+                            },
+                        ),
                         ("mute", mute_button(chat.is_muted)),
                         ("pin", pin_button(state.is_pinned(chat))),
                         ("archive", archive_button(state.is_archived(chat))),
@@ -1733,8 +1741,15 @@ impl Render for ThreadView {
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(button.tip).build(window, cx)
                                 })
+                                .debug_selector(move || format!("header-{what}"))
                                 .child(button.glyph)
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    if what == "members" {
+                                        this.session.update(cx, |session, cx| {
+                                            session.open_members(&id, cx)
+                                        });
+                                        return;
+                                    }
                                     if what == "search" {
                                         this.open_search(window, cx);
                                         return;

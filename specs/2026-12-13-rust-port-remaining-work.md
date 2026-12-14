@@ -57,6 +57,7 @@ item that is not marked done.
 | rc.19 | Picture menu: open, save, copy image, copy address |
 | rc.20 | Animated GIFs: three loops, pause and play from the menu |
 | rc.21 | A chat picture that is a GIF is not drawn |
+| rc.22 | The list of the people in a chat |
 
 ## Stage 3: composer
 
@@ -212,7 +213,10 @@ parts of `thread.js`.
 Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
 `jobs.js`, `network-icons.js`, `ui.js`.
 
-- [ ] 6.1 Chat details and participants.
+- [x] 6.1 The list of the people in a chat, from a members button in the
+  chat's header: the user first, then admins, then the rest by name;
+  phone number, user name and tags; "and N more not shown". Phone
+  numbers come from Beeper's own store a moment after the list opens.
 - [ ] 6.2 New chat.
 - [ ] 6.3 Jobs panel (history sync and the rest).
 - [ ] 6.4 MCP tools list.

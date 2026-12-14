@@ -39,6 +39,7 @@ pub struct Shell {
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
     thread_view: Entity<ThreadView>,
+    avatars: Entity<Avatars>,
 }
 
 impl Shell {
@@ -51,8 +52,9 @@ impl Shell {
         let connect = cx.new(|cx| ConnectScreen::new(session.clone(), window, cx));
         let avatars = cx.new(|cx| Avatars::new(session.read(cx).backend().clone(), cx));
         let main = cx.new(|cx| MainLayout::new(session.clone(), avatars.clone(), cx));
-        let thread_view =
-            cx.new(|cx| ThreadView::new(thread.clone(), session.clone(), avatars, window, cx));
+        let thread_view = cx.new(|cx| {
+            ThreadView::new(thread.clone(), session.clone(), avatars.clone(), window, cx)
+        });
         main.update(cx, |main, cx| {
             main.set_thread(thread_view.clone().into(), cx)
         });
@@ -132,6 +134,7 @@ impl Shell {
             menu,
             settings: None,
             share: None,
+            avatars,
             focus,
             thread,
             thread_view,
@@ -164,6 +167,11 @@ impl Shell {
             }
             if let Some(share) = self.share.clone() {
                 share.update(cx, |share, cx| share.cancel(cx));
+                return true;
+            }
+            if self.session.read(cx).members().is_some() {
+                self.session
+                    .update(cx, |session, cx| session.close_members(cx));
                 return true;
             }
             if self.session.read(cx).settings_open() {
@@ -436,6 +444,22 @@ impl Render for Shell {
                     .bg(gpui::black().opacity(0.55))
                     .occlude()
                     .child(dialog),
+            )
+            .with_priority(1)
+        }));
+        // The list of people, on the same kind of layer.
+        let members = crate::ui::members::panel(&self.session, &self.avatars, cx);
+        let root = root.children(members.map(|panel| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .child(panel),
             )
             .with_priority(1)
         }));
@@ -998,6 +1022,70 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         assert!(!search.read_with(&vcx, |s, _| s.is_open()));
+        assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
+    }
+
+    #[gpui::test]
+    fn the_people_list_is_drawn_and_closed_by_its_button_and_by_escape(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&serde_json::json!({"id": "c2", "participants": {
+                "total": 7, "items": [
+                    {"id": "@ana:x", "fullName": "Ana", "isAdmin": true},
+                    {"id": "@me:x", "fullName": "Scott", "isSelf": true},
+                ]}}));
+        });
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        // The button in the chat's header opens the list.
+        let button = vcx
+            .debug_bounds("header-members")
+            .expect("a members button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert_eq!(
+            session.read_with(&vcx, |s, _| s.members().map(|m| m.chat_id.clone())),
+            Some("c2".to_owned())
+        );
+        // Both people have a row, the user first.
+        let me = vcx
+            .debug_bounds("member-@me:x")
+            .expect("a row for the user");
+        let ana = vcx.debug_bounds("member-@ana:x").expect("a row for Ana");
+        assert!(me.origin.y < ana.origin.y);
+        let close = vcx.debug_bounds("members-close").expect("a close button");
+        vcx.simulate_click(close.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.members().is_none()));
+        assert!(vcx.debug_bounds("members-close").is_none());
+
+        // Escape closes the list and leaves the chat open.
+        session.update(&mut vcx, |s, cx| s.open_members("c2", cx));
+        assert!(
+            window
+                .update(&mut vcx, |shell, _, cx| shell.key(
+                    "escape",
+                    Mods::default(),
+                    cx
+                ))
+                .unwrap()
+        );
+        assert!(session.read_with(&vcx, |s, _| s.members().is_none()));
         assert!(thread.read_with(&vcx, |t, _| t.chat_id().is_some()));
     }
 }
