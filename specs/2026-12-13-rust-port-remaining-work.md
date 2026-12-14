@@ -276,7 +276,6 @@ window bounds, single instance, tray if any), `notification-click.js`,
   Electron app has none (`main.js` never asks for the lock), so a
   second copy opens a second window there too.
 - [x] 7.2 Desktop notifications by the saved settings; click opens the chat.
-  Windows only so far.
 - [ ] 7.3 Taskbar badge and flash.
 - [ ] 7.4 Spellcheck in the message box.
 - [ ] 7.5 Mark read on focus and on typing, by the Electron rules.
@@ -729,17 +728,28 @@ Window place (rc.29), from its review. Nothing here was run on Windows:
 - The settings are separate from the Electron app's after the first
   launch, so the two apps keep their own window places.
 
-Desktop notifications (rc.30). The Windows part has no test and was not
-run; only the build on Windows checks it:
+Desktop notifications (rc.30), with its review. They go through gpui's
+own system notifications. None of this was run on a real desktop:
+- The sound setting does nothing on Windows: gpui's notification there
+  is always silent. Open gap against the Electron app.
 - That Windows shows a notification for an application id that has a
-  name in the registry but no shortcut. The app writes
-  `HKCU\Software\Classes\AppUserModelId\com.yates.better-beeper.rust`
-  when it starts. Stage 8's installer should own this.
-- That a click reaches the app, brings a minimized window back and
-  puts the keyboard in the message box.
-- The id is not the Electron app's, so the two apps' notifications are
-  told apart. Both apps running means two notifications for a message.
-- No notifications on Linux or macOS.
+  name in the registry but no shortcut. gpui writes
+  `HKCU\Software\Classes\AppUserModelId\com.yates.better-beeper.rust`.
+  Stage 8's installer should put the id on its shortcut.
+- The process has an application id from this version on. A taskbar pin
+  made with an older version may show a second button until pinned again.
+- That a click reaches the app, brings a minimized window back and puts
+  the keyboard in the message box. A click while a dialog is open opens
+  the chat and leaves the keyboard in the dialog; the Electron app moves
+  it to the message box behind.
+- The id is not the Electron app's. Both apps running means two
+  notifications for a message.
+- A newer message in a chat takes the place of that chat's notification.
+  The Electron app stacks them.
 - The notification has no picture.
-- The settings in memory are used; the Electron app reads the file
-  again at most every 1.5 seconds.
+- An edit of, or a reaction to, someone else's message notifies too, as
+  in the Electron app.
+- Beeper is asked about the chat twice for a background message, once
+  for the notification and once for the list, as in the Electron app.
+- Not tested: a muted chat and changed settings through the session,
+  a click with a dialog open, the wiring in `lib.rs`.

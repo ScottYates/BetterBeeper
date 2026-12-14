@@ -1268,6 +1268,7 @@ impl Session {
         };
         let chat_id = chat_id.to_owned();
         let asked = chat_id.clone();
+        let epoch = self.epoch;
         let work = self
             .backend
             .run(move |service| async move { service.chats_get(&asked, None).await });
@@ -1276,17 +1277,24 @@ impl Session {
             let Some(Ok(chat)) = work.await else {
                 return;
             };
-            let chat: Option<bb_core::model::Chat> = serde_json::from_value(chat).ok();
-            this.update(cx, |this, _| {
+            // An answer that is not a chat is no answer.
+            let Ok(chat) = serde_json::from_value::<bb_core::model::Chat>(chat) else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                // Signed out meanwhile: the message is not this session's.
+                if this.epoch != epoch {
+                    return;
+                }
                 let toast = notify::toast(
                     &chat_id,
-                    chat.as_ref(),
+                    Some(&chat),
                     &entry,
                     &this.settings,
                     this.window_active,
                 );
-                if let (Some(toast), Some(toaster)) = (toast, &this.toaster) {
-                    toaster.show(&toast);
+                if let (Some(toast), Some(toaster)) = (toast, this.toaster.clone()) {
+                    toaster.show(&toast, cx);
                 }
             })
             .ok();

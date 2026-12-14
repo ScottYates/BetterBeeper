@@ -66,7 +66,10 @@ impl Shell {
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
             // A clicked notification asks for the message box.
-            if session.update(cx, |session, _| session.take_composer_focus()) {
+            // Not under an open dialog: the keyboard stays in it.
+            if session.update(cx, |session, _| session.take_composer_focus())
+                && !session.read(cx).covered()
+            {
                 this.thread_view
                     .update(cx, |view, cx| view.focus_box(window, cx));
             }

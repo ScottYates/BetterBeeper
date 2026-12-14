@@ -5,7 +5,6 @@
 //! `ui` draws.
 
 pub mod model;
-pub mod platform;
 pub mod store;
 pub mod ui;
 
@@ -103,33 +102,26 @@ pub fn run_with(
         let settings = session.read(cx).settings().clone();
         ui::theme::sync(&settings, true, cx);
 
-        // Desktop notifications, where there is a way to show them. A click
-        // on one brings the window to the front and opens its chat.
+        // Desktop notifications. A click on one brings the window to the
+        // front and opens its chat.
         let main_window = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::AnyWindowHandle>));
-        #[cfg(windows)]
-        {
-            let (clicks, mut clicked) = tokio::sync::mpsc::unbounded_channel::<String>();
-            let toaster = platform::toast_windows::WindowsToaster::new(PRODUCT, clicks);
-            session.update(cx, |session, _| {
-                session.set_toaster(std::rc::Rc::new(toaster))
-            });
+        cx.set_app_identity(store::notifier::APP_ID, PRODUCT);
+        session.update(cx, |session, _| {
+            session.set_toaster(std::rc::Rc::new(store::notifier::SystemToaster))
+        });
+        cx.on_system_notification_response({
             let (session, thread, main_window) =
                 (session.clone(), thread.clone(), main_window.clone());
-            cx.spawn(async move |cx| {
-                while let Some(chat_id) = clicked.recv().await {
-                    cx.update(|cx| {
-                        cx.activate(true);
-                        if let Some(window) = main_window.get() {
-                            window
-                                .update(cx, |_, window, _| window.activate_window())
-                                .ok();
-                        }
-                        store::notifier::clicked(&chat_id, &session, &thread, cx);
-                    });
+            move |response, cx| {
+                cx.activate(true);
+                if let Some(window) = main_window.get() {
+                    window
+                        .update(cx, |_, window, _| window.activate_window())
+                        .ok();
                 }
-            })
-            .detach();
-        }
+                store::notifier::clicked(&response.tag, &session, &thread, cx);
+            }
+        });
         let (window_bounds, display_id) = ui::window::opening_bounds(&settings, cx);
         let options = WindowOptions {
             window_bounds: Some(window_bounds),

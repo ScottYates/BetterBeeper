@@ -30,6 +30,8 @@ pub struct Toast {
 /// first entry.
 pub fn entry_of(frame: &Value) -> Option<&Value> {
     let entries = frame.get("entries")?.as_array()?;
+    // As the Electron app compares them: the entry's id as text against
+    // the names as they came, so a name that is a number matches nothing.
     let named = |entry: &&Value| {
         let id = match entry.get("id") {
             Some(Value::String(id)) => id.clone(),
@@ -39,13 +41,7 @@ pub fn entry_of(frame: &Value) -> Option<&Value> {
         frame
             .get("ids")
             .and_then(Value::as_array)
-            .is_some_and(|ids| {
-                ids.iter().any(|named| match named {
-                    Value::String(named) => *named == id,
-                    Value::Number(named) => named.to_string() == id,
-                    _ => false,
-                })
-            })
+            .is_some_and(|ids| ids.iter().any(|named| named.as_str() == Some(id.as_str())))
     };
     entries.iter().find(named).or_else(|| entries.first())
 }
@@ -80,7 +76,6 @@ pub fn toast(
     }
     let title = chat
         .and_then(|chat| chat.title.as_deref())
-        .map(str::trim)
         .filter(|title| !title.is_empty())
         .unwrap_or(NO_TITLE);
     let body = notification_body(&message, &settings.notify_preview);
@@ -111,9 +106,12 @@ mod tests {
     fn a_frame_is_about_the_entry_it_names_as_new() {
         let frame = json!({"ids": ["m2"], "entries": [{"id": "m1"}, {"id": "m2"}]});
         assert_eq!(entry_of(&frame).unwrap()["id"], "m2");
-        // A number for an id names the same message.
+        // An entry's id that is a number is read as text.
+        let frame = json!({"ids": ["2"], "entries": [{"id": 1}, {"id": 2}]});
+        assert_eq!(entry_of(&frame).unwrap()["id"], 2);
+        // A name that is a number matches nothing, as in the Electron app.
         let frame = json!({"ids": [2], "entries": [{"id": "1"}, {"id": "2"}]});
-        assert_eq!(entry_of(&frame).unwrap()["id"], "2");
+        assert_eq!(entry_of(&frame).unwrap()["id"], "1");
         // No names, or none that match: the first entry.
         let frame = json!({"ids": ["zz"], "entries": [{"id": "m1"}, {"id": "m2"}]});
         assert_eq!(entry_of(&frame).unwrap()["id"], "m1");
@@ -147,7 +145,7 @@ mod tests {
         let shown = toast("c1", Some(&sam), &entry, &quiet, false).unwrap();
         assert_eq!((shown.body.as_str(), shown.silent), ("New message", true));
         // A chat without a title, or one Beeper did not give.
-        let untitled = chat(json!({"id": "c1", "title": "  "}));
+        let untitled = chat(json!({"id": "c1", "title": ""}));
         let shown = toast("c1", Some(&untitled), &entry, &plain, false).unwrap();
         assert_eq!(shown.title, "Beeper");
         assert_eq!(
@@ -184,6 +182,12 @@ mod tests {
         let entry = json!({"id": "m1", "text": "x".repeat(400)});
         let shown = toast("c1", Some(&sam), &entry, &Settings::default(), false).unwrap();
         assert_eq!(shown.body.len(), 160);
+        // Counted as the Electron app counts: a character outside the
+        // basic plane is two, and one that would be cut in half is left out.
+        let wide = format!("{}\u{1F600}!", "x".repeat(159));
+        let entry = json!({"id": "m1", "text": wide});
+        let shown = toast("c1", Some(&sam), &entry, &Settings::default(), false).unwrap();
+        assert_eq!(shown.body, "x".repeat(159));
     }
 
     #[test]

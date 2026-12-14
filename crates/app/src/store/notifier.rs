@@ -8,10 +8,33 @@ use super::session::Session;
 use super::thread::ThreadStore;
 use crate::model::notify::Toast;
 
-/// Shows notifications. A click on one comes back to the app by whatever
-/// way the one that implements this was given.
+/// The id the window system knows the app by. Not the Electron app's: the
+/// two run side by side, and a notification says which one it came from.
+pub const APP_ID: &str = "com.yates.better-beeper.rust";
+
+/// Shows notifications.
 pub trait Toaster {
-    fn show(&self, toast: &Toast);
+    fn show(&self, toast: &Toast, cx: &mut App);
+}
+
+/// The window system's own notifications. The chat is the notification's
+/// tag: a click gives it back, and a newer message in the same chat takes
+/// the place of the one before.
+pub struct SystemToaster;
+
+impl Toaster for SystemToaster {
+    fn show(&self, toast: &Toast, cx: &mut App) {
+        cx.show_system_notification(system_notification(toast));
+    }
+}
+
+fn system_notification(toast: &Toast) -> gpui::SystemNotification {
+    gpui::SystemNotification {
+        tag: toast.chat_id.clone().into(),
+        title: toast.title.clone().into(),
+        body: toast.body.clone().into(),
+        actions: Vec::new(),
+    }
 }
 
 /// A notification was clicked: its chat opens and the keyboard goes to
@@ -50,7 +73,7 @@ mod tests {
     struct Shown(RefCell<Vec<Toast>>);
 
     impl Toaster for Shown {
-        fn show(&self, toast: &Toast) {
+        fn show(&self, toast: &Toast, _: &mut App) {
             self.0.borrow_mut().push(toast.clone());
         }
     }
@@ -97,6 +120,52 @@ mod tests {
                 silent: false,
             }]
         );
+    }
+
+    #[test]
+    fn the_system_notification_carries_the_chat_as_its_tag() {
+        let shown = system_notification(&Toast {
+            chat_id: "c1".into(),
+            title: "Sam".into(),
+            body: "hi".into(),
+            silent: false,
+        });
+        assert_eq!(
+            (
+                shown.tag.as_ref(),
+                shown.title.as_ref(),
+                shown.body.as_ref()
+            ),
+            ("c1", "Sam", "hi")
+        );
+        assert!(shown.actions.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_chat_beeper_gives_no_usable_answer_for_shows_nothing(cx: &mut TestAppContext) {
+        let (f, session, _thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        f.fake
+            .fail_next_on("GET", "/v1/chats/c1", 200, json!("not a chat"));
+        session.update(cx, |s, cx| {
+            s.set_window_active(false, cx);
+            s.notify_frame(&frame("c1", from_sam()), cx);
+        });
+        settle(cx, std::time::Duration::from_millis(500));
+        assert!(shown.0.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn signing_out_while_beeper_is_asked_stops_the_notification(cx: &mut TestAppContext) {
+        let (_f, session, _thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        session.update(cx, |s, cx| {
+            s.set_window_active(false, cx);
+            s.notify_frame(&frame("c1", from_sam()), cx);
+            s.sign_out(cx);
+        });
+        settle(cx, std::time::Duration::from_millis(500));
+        assert!(shown.0.borrow().is_empty());
     }
 
     #[gpui::test]
