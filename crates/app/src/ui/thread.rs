@@ -26,8 +26,8 @@ use crate::model::chat_actions::{
     HeaderButton, UNREAD_TIP, archive_button, mute_button, pin_button,
 };
 use crate::model::composer::{
-    ATTACH_TIP, DROP_LIMIT, PASTE_LIMIT, PLACEHOLDER, SEND_LABEL, UPLOADING_CHIP, enter_sends,
-    pasted_name, web_picture,
+    DROP_LIMIT, PASTE_LIMIT, PLACEHOLDER, SEND_LABEL, UPLOADING_CHIP, enter_sends, pasted_name,
+    web_picture,
 };
 use crate::model::format::{hue_for, initials};
 use crate::model::message_menu::{
@@ -72,9 +72,9 @@ pub struct ThreadView {
     popup: Option<Popup>,
     /// The picker of emoji for the message box is open.
     emoji_open: bool,
-    /// When a press outside the picker closed it. The same press, when
-    /// it is on the picker's button, must not open it again.
-    emoji_closed: Option<std::time::Instant>,
+    /// The pointer is over the picker's button. A press there is the
+    /// button's to handle, not a press outside the picker.
+    emoji_button_hovered: bool,
     picture_menu: Option<PictureMenu>,
     gifs: Entity<crate::ui::gif::GifPlayers>,
     /// The message whose deletion is being asked about.
@@ -235,6 +235,10 @@ impl ThreadView {
         let by_setting = session.read(cx).settings().send_on_enter;
         composer.update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
         cx.observe(&session, |this, session, cx| {
+            // A dialog or a menu over the thread: the emoji picker closes.
+            if session.read(cx).covered() {
+                this.close_emoji(cx);
+            }
             let by_setting = session.read(cx).settings().send_on_enter;
             if this.by_setting != by_setting {
                 this.by_setting = by_setting;
@@ -270,7 +274,7 @@ impl ThreadView {
             by_setting,
             popup: None,
             emoji_open: false,
-            emoji_closed: None,
+            emoji_button_hovered: false,
             picture_menu: None,
             gifs,
             asking_delete: None,
@@ -304,6 +308,7 @@ impl ThreadView {
             return;
         }
         self.picture_menu = None;
+        self.emoji_open = false;
         self.popup = Some(Popup {
             message_id: message_id.to_owned(),
             at,
@@ -328,6 +333,7 @@ impl ThreadView {
     /// A right click on a picture: its own menu, in place of the message's.
     pub fn open_picture_menu(&mut self, menu: PictureMenu, cx: &mut Context<Self>) {
         self.popup = None;
+        self.emoji_open = false;
         self.picture_menu = Some(menu);
         cx.notify();
     }
@@ -426,6 +432,7 @@ impl ThreadView {
                 self.focus_box(window, cx);
             }
             Action::React => {
+                self.emoji_open = false;
                 self.popup = Some(Popup {
                     picker: true,
                     ..popup
@@ -630,17 +637,22 @@ impl ThreadView {
         });
     }
 
-    /// Asks which files to attach, then uploads them.
-    /// The emoji button was pressed: the picker opens, or closes.
+    /// The emoji button was pressed: the picker opens, or closes. Another
+    /// popup of the thread closes: one at a time.
     fn toggle_emoji(&mut self, cx: &mut Context<Self>) {
-        let just_closed = self
-            .emoji_closed
-            .take()
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
-        if !just_closed {
-            self.emoji_open = !self.emoji_open;
+        self.emoji_open = !self.emoji_open;
+        if self.emoji_open {
+            self.popup = None;
+            self.picture_menu = None;
         }
         cx.notify();
+    }
+
+    /// Closes the emoji picker if it is open.
+    fn close_emoji(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.emoji_open) {
+            cx.notify();
+        }
     }
 
     /// Puts an emoji in the message box where the caret is, in place of
@@ -655,6 +667,7 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Asks which files to attach, then uploads them.
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         // An edit changes text only.
         if self.store.read(cx).editing().is_some() {
@@ -664,7 +677,7 @@ impl ThreadView {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some(ATTACH_TIP.into()),
+            prompt: Some(crate::model::composer::ATTACH_PROMPT.into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -718,6 +731,7 @@ impl ThreadView {
         }
         match action {
             Hover::React => {
+                self.emoji_open = false;
                 self.popup = Some(Popup {
                     message_id: message_id.to_owned(),
                     at,
@@ -929,6 +943,7 @@ impl ThreadView {
     /// The text in the box changed. When the user typed it, the open chat
     /// counts as read; text the app put there itself is not typing.
     fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        self.close_emoji(cx);
         let text = self.composer_text(cx);
         if self.composer_set.as_deref() == Some(text.as_str()) {
             return;
@@ -1039,6 +1054,7 @@ impl ThreadView {
         if chat != self.listed_chat {
             self.popup = None;
             self.picture_menu = None;
+            self.emoji_open = false;
             // The frames of the chat that was left are let go.
             self.gifs.update(cx, |gifs, cx| gifs.clear(cx));
             self.asking_delete = None;
@@ -2305,7 +2321,8 @@ impl Render for ThreadView {
                 .child(glyph)
         };
         // The emoji that can be put in the box, above their button.
-        let emoji_picker = self.emoji_open.then(|| {
+        let covered = self.session.read(cx).covered();
+        let emoji_picker = (self.emoji_open && !covered).then(|| {
             gpui::deferred(
                 div()
                     .absolute()
@@ -2323,9 +2340,10 @@ impl Render for ThreadView {
                         window.prevent_default()
                     })
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if std::mem::take(&mut this.emoji_open) {
-                            this.emoji_closed = Some(std::time::Instant::now());
-                            cx.notify();
+                        // On the button the press is the button's: it
+                        // closes the picker itself.
+                        if !this.emoji_button_hovered {
+                            this.close_emoji(cx);
                         }
                     }))
                     .flex()
@@ -2348,8 +2366,13 @@ impl Render for ThreadView {
                             }))
                     })),
             )
-            .with_priority(2)
+            .with_priority(1)
         });
+        let send_tip = if editing.is_some() {
+            crate::model::composer::SAVE_TIP
+        } else {
+            crate::model::composer::SEND_TIP
+        };
         let composer = open.then(|| {
             div()
                 .flex_none()
@@ -2361,10 +2384,11 @@ impl Render for ThreadView {
                 .bg(color(t.bg_elev))
                 .border_t_1()
                 .border_color(color(t.border_soft))
-                .child(
+                // An edit changes text only: no attaching during one.
+                .children(editing.is_none().then(|| {
                     tool("attach", "\u{1F4CE}", crate::model::composer::ATTACH_TIP)
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                )
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -2378,18 +2402,21 @@ impl Render for ThreadView {
                         .flex_none()
                         .child(
                             tool("emoji", "\u{1F642}", crate::model::composer::EMOJI_TIP)
+                                .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                                    this.emoji_button_hovered = *hovered;
+                                }))
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_emoji(cx))),
                         )
                         .children(emoji_picker),
                 )
-                .child(
+                .children(editing.is_none().then(|| {
                     tool(
                         "attach-image",
                         "\u{1F5BC}",
                         crate::model::composer::ATTACH_IMAGE_TIP,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                )
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+                }))
                 .child(
                     button(
                         "send",
@@ -2402,9 +2429,7 @@ impl Render for ThreadView {
                         false,
                         &t,
                     )
-                    .tooltip(|window, cx| {
-                        Tooltip::new(crate::model::composer::SEND_TIP).build(window, cx)
-                    })
+                    .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
         });
@@ -2443,6 +2468,13 @@ impl Render for ThreadView {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_tint))
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
                 this.drop_paths(files.paths().to_vec(), cx);
+            }))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                // Any key closes the emoji picker. Escape is left to the
+                // handler below, which then keeps the chat open.
+                if event.keystroke.key != "escape" {
+                    this.close_emoji(cx);
+                }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 // Ctrl+V with the focus on the thread and not in the box.
@@ -3489,6 +3521,69 @@ mod tests {
             view.read_with(&vcx, |view, cx| view.composer_text(cx)),
             format!("ab{}c", crate::model::message_menu::EMOJI[0])
         );
+        // In the middle: where the caret is, not at the end.
+        view.update_in(&mut vcx, |view, window, cx| {
+            view.set_composer_text("xy", window, cx);
+            view.composer.update(cx, |input, cx| {
+                input.set_cursor_position(gpui_component::input::Position::new(0, 1), window, cx);
+            });
+            view.insert_emoji("\u{2764}\u{FE0F}", window, cx);
+        });
+        draw(&mut vcx);
+        assert_eq!(
+            view.read_with(&vcx, |view, cx| view.composer_text(cx)),
+            "x\u{2764}\u{FE0F}y"
+        );
+        vcx.simulate_input("!");
+        draw(&mut vcx);
+        assert_eq!(
+            view.read_with(&vcx, |view, cx| view.composer_text(cx)),
+            "x\u{2764}\u{FE0F}!y"
+        );
+        // Typing closes the picker.
+        click(&mut vcx, "composer-emoji");
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_some());
+        vcx.simulate_input("z");
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_none());
+        // A message's menu opening closes it too: one popup at a time.
+        click(&mut vcx, "composer-emoji");
+        draw(&mut vcx);
+        view.update(&mut vcx, |view, cx| {
+            view.open_menu("mine", (10.0, 10.0), cx)
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_none());
+        view.update(&mut vcx, |view, cx| view.close_popup(cx));
+        // A dialog opening closes it, and it is not there under one.
+        click(&mut vcx, "composer-emoji");
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_some());
+        _session.update(&mut vcx, |s, cx| s.open_settings(cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_none());
+        _session.update(&mut vcx, |s, cx| s.close_settings(cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_none());
+        // Another chat: closed.
+        click(&mut vcx, "composer-emoji");
+        draw(&mut vcx);
+        _thread.update(&mut vcx, |t, cx| t.open("c1", cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-emoji-0").is_none());
+        _thread.update(&mut vcx, |t, cx| t.open("c2", cx));
+        draw(&mut vcx);
+        // An edit changes text only: no attach buttons during one, and the
+        // emoji button stays.
+        _thread.update(&mut vcx, |t, cx| t.start_edit("mine", cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-attach").is_none());
+        assert!(vcx.debug_bounds("composer-attach-image").is_none());
+        assert!(vcx.debug_bounds("composer-emoji").is_some());
+        _thread.update(&mut vcx, |t, cx| t.cancel_edit(cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-attach").is_some());
         // Escape closes the picker and not the chat.
         click(&mut vcx, "composer-emoji");
         draw(&mut vcx);

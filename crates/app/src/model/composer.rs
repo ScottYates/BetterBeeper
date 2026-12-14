@@ -88,6 +88,9 @@ pub const ATTACH_TIP: &str = "Attach a file";
 pub const ATTACH_IMAGE_TIP: &str = "Attach an image";
 pub const EMOJI_TIP: &str = "Insert emoji";
 pub const SEND_TIP: &str = "Send (Enter)";
+pub const SAVE_TIP: &str = "Save edit (Enter)";
+/// The file dialog's own button.
+pub const ATTACH_PROMPT: &str = "Attach files";
 pub const REMOVE_TIP: &str = "Remove";
 pub const DROP_HINT: &str = "Drop files to attach them";
 

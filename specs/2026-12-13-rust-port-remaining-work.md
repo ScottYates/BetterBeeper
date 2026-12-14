@@ -915,8 +915,16 @@ Message box buttons (rc.38):
   as in the Electron app.
 - An emoji put in with the button does not count as typing, so it does
   not mark the chat read. The Electron app's does not either.
-- The picker closes on Escape, a pick, a press outside or a second
-  press of its button. The Electron app also closes it on any key.
+- The picker closes on Escape, a pick, typing, a press outside, a
+  second press of its button, another popup or dialog opening, and a
+  change of chat. The Electron app closes it on any key; here the
+  arrow keys and other keys the box binds leave it open.
+- During an edit the two attach buttons are hidden and the Send
+  tooltip reads "Save edit (Enter)", as in the Electron app.
+- The glyphs differ: a paperclip for "+", and a "Send" label for the
+  up arrow.
+- Not measured: whether the picker fits at large text sizes in a
+  narrow window.
 - The "Update available" dialog title and "Hide this message" were the
   other texts not found; the first belongs to stage 8, the second is
   "Hide message" here.
