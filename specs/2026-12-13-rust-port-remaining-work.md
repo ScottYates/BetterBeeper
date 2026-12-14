@@ -684,3 +684,16 @@ From the rc.27 review (views and filters):
   The heading and the menu entries cannot be reached with Tab.
 - Not tested: the menu's place under the heading, the heading giving way
   in a narrow sidebar.
+
+From the rc.28 review (network marks):
+- A mark is drawn once at 96 pixels and shown at 11 or 12. Thin lines
+  (Nextcloud, Reddit) may look uneven at 100% scale. Not checked on a
+  real display.
+- The badge has no tooltip with the network's name; the Electron app's
+  has one.
+- The letters on a badge do not grow with the text size setting, like
+  the chat picture's own letters.
+- White on the disc of a chat whose network is exactly "X / Twitter" is
+  hard to read, as in the Electron app.
+- The chat heading's picture is 38 pixels; the Electron app's is 46.
+- Not tested: the badge in the chat heading.

@@ -170,7 +170,7 @@ pub fn glyph_for(network: &str) -> Option<&'static str> {
         return Some(glyph);
     }
     // "Signal (work)" is Signal.
-    let stripped = match (raw.ends_with(')'), raw.rfind('(')) {
+    let stripped = match (raw.ends_with(')'), raw.find('(')) {
         (true, Some(open)) => raw[..open].trim(),
         _ => raw.as_str(),
     };
@@ -216,6 +216,13 @@ pub fn svg(network: &str, colour: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_cut_at_its_first_parenthesis() {
+        assert_eq!(glyph_for("Signal (a) (b)"), Some("signal"));
+        assert_eq!(glyph_for("Signal (a (b))"), Some("signal"));
+        assert_eq!(glyph_for("Signal (work)"), Some("signal"));
+    }
 
     #[test]
     fn a_network_is_known_by_any_of_its_names() {

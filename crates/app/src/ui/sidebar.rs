@@ -515,8 +515,8 @@ impl Sidebar {
             .child(
                 div()
                     .absolute()
-                    .left(px(-4.))
-                    .bottom(px(-4.))
+                    .left(px(-2.))
+                    .bottom(px(-2.))
                     .debug_selector({
                         let id = row.id.clone();
                         move || format!("net-badge-{id}")

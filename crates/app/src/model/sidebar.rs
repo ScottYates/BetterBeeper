@@ -360,6 +360,36 @@ mod tests {
     }
 
     #[test]
+    fn a_row_says_which_network_its_badge_is_for() {
+        let state = state_with(json!([
+            {"id": "c1", "title": "A", "network": "Signal"},
+            {"id": "c2", "title": "B"},
+            {"id": "c3", "title": "C", "network": "Some Bridge"},
+        ]));
+        let all = rows(&state, View::Inbox, None, now());
+        let of = |id: &str| {
+            let row = all.iter().find(|row| row.id == id).unwrap();
+            (
+                row.network.clone(),
+                row.network_abbr.clone(),
+                row.network_color.clone(),
+            )
+        };
+        let signal = of("c1");
+        assert_eq!(signal.0, "Signal");
+        assert!(signal.2.starts_with('#'), "{}", signal.2);
+        // No network at all: Beeper's own badge, as in the Electron app.
+        assert_eq!(
+            of("c2"),
+            ("Beeper".to_owned(), "B".to_owned(), "#4a7dff".to_owned())
+        );
+        // A network nobody knows: its letters, on a colour that is not hex.
+        let unknown = of("c3");
+        assert_eq!(unknown.0, "Some Bridge");
+        assert!(!unknown.1.is_empty() && !unknown.2.starts_with('#'));
+    }
+
+    #[test]
     fn flags_drafts_and_large_counts() {
         let mut state = state_with(json!([
             {"id": "c1", "title": "", "unreadCount": 250, "isMuted": true, "draft": {"text": "half a &lt;thought&gt;"}},

@@ -1684,8 +1684,8 @@ impl Render for ThreadView {
                         .child(
                             div()
                                 .absolute()
-                                .left(px(-4.))
-                                .bottom(px(-4.))
+                                .left(px(-2.))
+                                .bottom(px(-2.))
                                 .debug_selector(|| "thread-net-badge".to_owned())
                                 .child(crate::ui::network_badge::network_badge(
                                     &network.name,

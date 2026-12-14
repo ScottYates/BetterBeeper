@@ -13,7 +13,7 @@ use gpui::{
 use crate::model::network_icons;
 use crate::ui::theme::{color, tokens};
 
-/// The marks that have been made into pictures, by network mark and colour.
+/// The marks that have been made into pictures, by network mark. They are all white.
 #[derive(Default)]
 struct Marks(HashMap<String, Arc<gpui::Image>>);
 
@@ -40,12 +40,37 @@ fn mark(network: &str, cx: &mut App) -> Option<Arc<gpui::Image>> {
 }
 
 fn hex(colour: &str) -> Option<gpui::Hsla> {
-    let value = u32::from_str_radix(colour.strip_prefix('#')?, 16).ok()?;
+    let digits = colour.strip_prefix('#')?;
+    if digits.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(digits, 16).ok()?;
     Some(gpui::rgb(value).into())
 }
 
-/// The badge for a network. `glyph` is the size of the mark; the disc is
-/// ten larger, as in the Electron app.
+/// The disc of a network that has no brand colour: `hsl(220 16% 40%)`, as
+/// in the Electron app. It is the same in both themes, so the white mark
+/// on it can always be read.
+const SLATE: gpui::Hsla = gpui::Hsla {
+    h: 220.0 / 360.0,
+    s: 0.16,
+    l: 0.40,
+    a: 1.0,
+};
+
+/// The disc's size, whatever the size of the mark on it.
+const DISC: f32 = 21.0;
+
+/// The colour of a network's disc: the one its mark needs, or its brand
+/// colour, or the slate.
+fn disc_colour(network: &str, brand: &str) -> gpui::Hsla {
+    network_icons::badge_background(network)
+        .and_then(hex)
+        .or_else(|| hex(brand))
+        .unwrap_or(SLATE)
+}
+
+/// The badge for a network. `glyph` is the size of the mark.
 pub fn network_badge(
     network: &str,
     abbr: &str,
@@ -54,11 +79,8 @@ pub fn network_badge(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let t = tokens(cx);
-    let disc = glyph + 10.0;
-    let background = network_icons::badge_background(network)
-        .and_then(hex)
-        .or_else(|| hex(brand))
-        .unwrap_or_else(|| color(t.bg_elev_2));
+    let disc = DISC;
+    let background = disc_colour(network, brand);
     let badge = div()
         .flex_none()
         .h(px(disc))
@@ -101,7 +123,16 @@ mod tests {
                 let drawn = image
                     .to_image_data(cx.svg_renderer())
                     .unwrap_or_else(|error| panic!("{name}: {error}"));
-                assert!(drawn.size(0).width.0 >= 48, "{name}");
+                assert!(drawn.size(0).width.0 >= 32, "{name}");
+                // A mark that parses but draws nothing would pass the line
+                // above, so count what was drawn.
+                let ink = drawn
+                    .as_bytes(0)
+                    .unwrap()
+                    .chunks(4)
+                    .filter(|pixel| pixel[3] > 0)
+                    .count();
+                assert!(ink > 100, "{name} drew {ink} pixels");
                 // Asked for again: the same picture, not a new one.
                 assert!(Arc::ptr_eq(&image, &mark(name, cx).unwrap()));
             }
@@ -112,5 +143,21 @@ mod tests {
                 &mark("X", cx).unwrap()
             ));
         });
+    }
+
+    #[test]
+    fn a_network_without_a_brand_colour_gets_the_slate_disc() {
+        // Core gives an unknown network this colour, which is not a hex one.
+        let slate = disc_colour("Slack", "hsl(220 16% 40%)");
+        assert_eq!(slate, SLATE);
+        assert_eq!(disc_colour("Some bridge", "nonsense"), SLATE);
+        // A known brand colour is used as it is.
+        assert_eq!(
+            disc_colour("Signal", "#3a76f0"),
+            gpui::Hsla::from(gpui::rgb(0x3a76f0))
+        );
+        // Only six digits are a colour here.
+        assert!(hex("#fff").is_none());
+        assert!(hex("#3a76f0").is_some());
     }
 }
