@@ -62,6 +62,8 @@ pub struct ThreadView {
     focus: FocusHandle,
     /// The message box.
     composer: Entity<TextareaState>,
+    /// The text the app last put in the box itself, as opposed to typed.
+    composer_set: Option<String>,
     /// What was typed in each chat and not sent, while the app runs.
     drafts: HashMap<String, String>,
     /// The sendOnEnter setting as the box was last told.
@@ -243,6 +245,9 @@ impl ThreadView {
                 if let InputEvent::PressEnter { secondary, shift } = event {
                     this.enter(*shift, *secondary, window, cx);
                 }
+                if matches!(event, InputEvent::Change) {
+                    this.composer_changed(cx);
+                }
             },
         )
         .detach();
@@ -255,6 +260,7 @@ impl ThreadView {
             listed: Vec::new(),
             focus: cx.focus_handle(),
             composer,
+            composer_set: None,
             drafts: HashMap::new(),
             by_setting,
             popup: None,
@@ -885,7 +891,21 @@ impl ThreadView {
         self.composer.read(cx).value().to_string()
     }
 
+    /// The text in the box changed. When the user typed it, the open chat
+    /// counts as read; text the app put there itself is not typing.
+    fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.composer_text(cx);
+        if self.composer_set.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.composer_set = None;
+        self.session
+            .update(cx, |session, cx| session.mark_read_on_typing(cx));
+    }
+
     pub fn set_composer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Remembered, so the change this makes is not taken for typing.
+        self.composer_set = Some(text.to_owned());
         self.composer.update(cx, |input, cx| {
             input.set_value(text.to_owned(), window, cx);
             // The end, not the start: typing goes on after a draft.
@@ -3237,6 +3257,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(editing(cx).as_deref(), Some("mine"));
+    }
+
+    #[gpui::test]
+    fn typing_in_the_box_marks_the_chat_read_and_a_restored_draft_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, session, _thread, window) = view_with_own(cx);
+        cx.run_until_parked();
+        let asked =
+            |f: &crate::store::testing::Fixture| f.fake.requests_to("/v1/chats/c2/read").len();
+        // Something arrived and was not marked read.
+        let unread = |cx: &mut TestAppContext| {
+            session.update(cx, |s, cx| {
+                s.state_mut(cx)
+                    .upsert_chat(&json!({"id": "c2", "unreadCount": 3}));
+            });
+        };
+        unread(cx);
+        let before = asked(&f);
+        // Text put in the box by the app is not typing.
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("a draft", window, cx);
+                view.focus_box(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(200));
+        assert_eq!(asked(&f), before, "a draft marked the chat read");
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        vcx.simulate_input("x");
+        vcx.run_until_parked();
+        crate::store::testing::until_true(&mut vcx, "marked read on typing", || asked(&f) > before);
     }
 
     #[gpui::test]

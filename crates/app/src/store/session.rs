@@ -20,6 +20,7 @@ use bb_core::model::{Account, Attachment, Chat};
 use bb_core::service::{Bootstrap, Discovery};
 use bb_core::settings::Settings;
 use bb_core::state::State;
+use bb_core::type_read::{TypeRead, should_mark_on_typing};
 use bb_core::unread::chat_is_unread;
 use bb_core::update::Release;
 use gpui::Context;
@@ -1370,28 +1371,44 @@ impl Session {
     /// Tells Beeper the open chat has been read, when the rules allow it:
     /// the window is in front, the chat is unread, and the setting is on.
     pub fn mark_active_read(&mut self, cx: &mut Context<Self>) {
-        self.mark_active_read_then(false, cx);
+        self.mark_active_read_then(false, false, cx);
+    }
+
+    /// The user typed in the message box. Typing a reply is reading the
+    /// message replied to, so the open chat is marked read if it is unread
+    /// and the setting is on. Whether the window is in front is not asked:
+    /// nobody types into a window that is not.
+    pub fn mark_read_on_typing(&mut self, cx: &mut Context<Self>) {
+        self.mark_active_read_then(false, true, cx);
     }
 
     /// What follows opening a chat: Beeper is told it was read, and then the
     /// chat is read again for what the list's summary does not carry. In
     /// that order, so the answer cannot bring back the old unread count.
     pub fn after_open(&mut self, cx: &mut Context<Self>) {
-        self.mark_active_read_then(true, cx);
+        self.mark_active_read_then(true, false, cx);
     }
 
-    fn mark_active_read_then(&mut self, refresh: bool, cx: &mut Context<Self>) {
+    fn mark_active_read_then(&mut self, refresh: bool, typing: bool, cx: &mut Context<Self>) {
         let Some(chat_id) = self.active_chat.clone() else {
             return;
         };
         let unread = self.state.chat(&chat_id).is_some_and(chat_is_unread);
-        let should = should_mark_on_return(FocusRead {
-            window_focused: self.window_active,
-            window_visible: self.window_active,
-            has_open_chat: true,
-            chat_unread: unread,
-            mark_read_enabled: self.settings.mark_read_on_open,
-        });
+        let should = if typing {
+            should_mark_on_typing(TypeRead {
+                has_open_chat: true,
+                chat_unread: unread,
+                mark_read_enabled: self.settings.mark_read_on_open,
+            })
+        } else {
+            should_mark_on_return(FocusRead {
+                window_focused: self.window_active,
+                window_visible: self.window_active,
+                has_open_chat: true,
+                chat_unread: unread,
+                mark_read_enabled: self.settings.mark_read_on_open,
+            })
+        };
         if !should || !self.marks_in_flight.insert(chat_id.clone()) {
             if refresh {
                 self.refresh_chat_summary(&chat_id, None, cx);

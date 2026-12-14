@@ -73,6 +73,7 @@ publish; their tags stay.
 | rc.30 | Desktop notifications |
 | rc.31 | Taskbar badge and flash |
 | rc.32 | Spellcheck in the message box |
+| rc.33 | Typing marks the chat read |
 
 ## Stage 3: composer
 
@@ -281,7 +282,7 @@ window bounds, single instance, tray if any), `notification-click.js`,
 - [x] 7.3 Taskbar badge and flash. Windows only, as the flash is in the
   Electron app.
 - [x] 7.4 Spellcheck in the message box. Windows only.
-- [ ] 7.5 Mark read on focus and on typing, by the Electron rules.
+- [x] 7.5 Mark read on focus and on typing, by the Electron rules.
 
 ## Stage 8: updater and installer
 
@@ -369,7 +370,6 @@ From the message box review (slice 3a):
 - After a sign-out during a send, or a removed chat, a failed send is
   reported as "the message arrived".
 - Tab types a tab character into the message.
-- Typing does not mark the chat read (stage 7.5).
 - Unsent text and the box survive a sign-out into the next account.
 - With sendOnEnter off, Enter then Ctrl+Enter on an empty box leaves a line
   break in it.

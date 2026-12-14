@@ -1845,6 +1845,49 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn typing_in_a_chat_marks_it_read(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        // Nothing open: typing marks nothing.
+        session.update(cx, |s, cx| s.mark_read_on_typing(cx));
+        // Opened in the background, so it is still unread.
+        session.update(cx, |s, cx| s.set_window_active(false, cx));
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        settle(cx, Duration::from_millis(300));
+        assert!(!f.marked_read("c1"));
+        // Typing a reply is reading what is replied to. It does not wait
+        // for the window to say it is in front.
+        session.update(cx, |s, cx| s.mark_read_on_typing(cx));
+        until_true(cx, "marked read on typing", || f.marked_read("c1"));
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|chat| chat.unread() == 0)
+        });
+        // Read already: typing on asks nothing more.
+        let asked = f.fake.requests_to("/v1/chats/c1/read").len();
+        session.update(cx, |s, cx| s.mark_read_on_typing(cx));
+        settle(cx, Duration::from_millis(300));
+        assert_eq!(f.fake.requests_to("/v1/chats/c1/read").len(), asked);
+    }
+
+    #[gpui::test]
+    fn typing_marks_nothing_read_with_the_setting_off(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        let mut patch = serde_json::Map::new();
+        patch.insert("markReadOnOpen".into(), json!(false));
+        session.update(cx, |s, cx| s.save_settings(patch, cx));
+        until(cx, &session, |s| !s.settings().mark_read_on_open);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        session.update(cx, |s, cx| s.mark_read_on_typing(cx));
+        settle(cx, Duration::from_millis(300));
+        assert!(!f.marked_read("c1"));
+    }
+
+    #[gpui::test]
     fn the_setting_can_turn_marking_read_off(cx: &mut TestAppContext) {
         let f = Fixture::signed_in(cx);
         let mut patch = serde_json::Map::new();
