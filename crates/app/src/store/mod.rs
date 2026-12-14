@@ -8,6 +8,7 @@ pub mod notifier;
 pub mod search;
 pub mod session;
 pub mod share;
+pub mod spelling;
 pub mod taskbar;
 pub mod thread;
 pub mod thread_search;

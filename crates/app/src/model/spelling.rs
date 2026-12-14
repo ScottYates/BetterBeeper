@@ -51,6 +51,53 @@ pub fn language_candidates(locale: &str) -> Vec<String> {
     candidates
 }
 
+/// The most words guesses are fetched for in one text. A draft in a
+/// language the checker does not know has every word wrong.
+pub const MAX_WORDS_GUESSED: usize = 40;
+
+/// The strings in a list as Windows gives one: each ended by a zero, the
+/// list by one more.
+pub fn multi_string(units: &[u16]) -> Vec<String> {
+    units
+        .split(|unit| *unit == 0)
+        .take_while(|part| !part.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+/// The languages to ask a checker for, best first: each language the user
+/// has set for Windows, then the language of the regional format, then
+/// the fallback.
+pub fn languages(preferred: &[String], locale: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for language in preferred.iter().map(String::as_str).chain([locale]) {
+        for candidate in language_candidates(language) {
+            if candidate != FALLBACK_LANGUAGE && !all.contains(&candidate) {
+                all.push(candidate);
+            }
+        }
+    }
+    all.push(FALLBACK_LANGUAGE.to_owned());
+    all
+}
+
+/// The distinct misspelled words of a text, in order, to fetch guesses
+/// for.
+pub fn words_to_guess<'a>(text: &'a str, ranges: &[Range<usize>]) -> Vec<&'a str> {
+    let mut words: Vec<&str> = Vec::new();
+    for range in ranges {
+        if let Some(word) = text.get(range.clone())
+            && !words.contains(&word)
+        {
+            words.push(word);
+            if words.len() == MAX_WORDS_GUESSED {
+                break;
+            }
+        }
+    }
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +154,39 @@ mod tests {
         assert_eq!(language_candidates("fr"), ["fr", "en-US"]);
         assert_eq!(language_candidates(""), ["en-US"]);
         assert_eq!(language_candidates("pt_BR\0"), ["pt_BR", "pt", "en-US"]);
+    }
+
+    #[test]
+    fn a_list_from_windows_is_read_up_to_its_end() {
+        let units: Vec<u16> = "en-US\0de-DE\0\0junk".encode_utf16().collect();
+        assert_eq!(multi_string(&units), ["en-US", "de-DE"]);
+        assert!(multi_string(&[0, 0]).is_empty());
+        assert!(multi_string(&[]).is_empty());
+        let open: Vec<u16> = "fr-FR".encode_utf16().collect();
+        assert_eq!(multi_string(&open), ["fr-FR"]);
+    }
+
+    #[test]
+    fn the_languages_set_for_windows_come_before_the_regional_format() {
+        // English Windows with German formats: English is checked.
+        let preferred = ["en-GB".to_owned()];
+        assert_eq!(
+            languages(&preferred, "de-DE"),
+            ["en-GB", "en", "de-DE", "de", "en-US"]
+        );
+        assert_eq!(languages(&[], "en-US\0"), ["en", "en-US"]);
+        assert_eq!(languages(&[], ""), ["en-US"]);
+        // A padded name is read as the name.
+        assert_eq!(language_candidates(" de-DE "), ["de-DE", "de", "en-US"]);
+    }
+
+    #[test]
+    fn guesses_are_fetched_once_for_a_word_and_not_for_too_many() {
+        let text = "teh cat teh dgo";
+        let ranges = [0..3, 8..11, 12..15, 2..99];
+        assert_eq!(words_to_guess(text, &ranges), ["teh", "dgo"]);
+        let many: String = (0..60).map(|i| format!("w{i:02} ")).collect();
+        let ranges: Vec<Range<usize>> = (0..60).map(|i| i * 4..i * 4 + 3).collect();
+        assert_eq!(words_to_guess(&many, &ranges).len(), MAX_WORDS_GUESSED);
     }
 }

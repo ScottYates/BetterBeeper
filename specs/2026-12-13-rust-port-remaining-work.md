@@ -779,9 +779,15 @@ test and was not run; only the build on Windows checks it:
 - That misspelled words are underlined and the box's menu offers guesses
   and "learn spelling", which adds the word to the user's Windows
   dictionary.
-- One language: the user's, else its language without the region, else
-  en-US. Chromium checks every language set in Windows.
-- The whole text is checked again on each change, on the main thread.
+- One language: the first of the languages set for Windows that has a
+  checker, then the regional format's, then en-US. Chromium checks every
+  language set in Windows. Whether Windows takes a language without its
+  region ("de") is not known.
+- The checker runs on a thread of its own, since its calls may wait on
+  another process. A word is underlined a moment after it is typed. The
+  whole text is checked again on each change; only the newest is.
+- A word said twice is not underlined.
+- Guesses are fetched for at most 40 different words of a text.
 - The menu's wording is the component's, not the Electron app's
   (`Add "word" to dictionary`), and a word without guesses says so.
 - No spellcheck on Linux or macOS.

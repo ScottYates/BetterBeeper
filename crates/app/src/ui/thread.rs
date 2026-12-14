@@ -193,12 +193,35 @@ impl ThreadView {
                 .placeholder(PLACEHOLDER)
         });
         // Misspelled words are underlined, and the box's menu offers what
-        // the system's checker suggests for one.
+        // the system's checker suggests for one. The checker answers from
+        // a thread of its own; each answer has the box drawn again.
         #[cfg(windows)]
-        if let Some(checker) = crate::platform::spell_windows::WindowsSpellChecker::for_user() {
+        {
+            use crate::store::spelling::SpellCache;
+            use gpui_component::input::SpellChecker;
+            let (answers, mut answered) = tokio::sync::mpsc::unbounded_channel();
+            let engine = crate::platform::spell_windows::WindowsSpelling::start(answers);
+            let cache = std::rc::Rc::new(SpellCache::new(Box::new(engine)));
+            let checker: std::rc::Rc<dyn SpellChecker> = cache.clone();
             composer.update(cx, |input, cx| {
-                input.set_spell_checker(Some(std::rc::Rc::new(checker)), cx)
+                input.set_spell_checker(Some(checker.clone()), cx)
             });
+            let composer = composer.downgrade();
+            cx.spawn(async move |_, cx| {
+                while let Some(checked) = answered.recv().await {
+                    if !cache.store(checked) {
+                        continue;
+                    }
+                    // Set again, which is how the box is told to ask again.
+                    let set = composer.update(cx, |input, cx| {
+                        input.set_spell_checker(Some(checker.clone()), cx)
+                    });
+                    if set.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
         // With the setting on, the box keeps a plain Enter for sending and
         // does not add a line for it.
