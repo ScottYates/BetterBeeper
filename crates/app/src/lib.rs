@@ -6,6 +6,7 @@
 
 pub mod model;
 pub mod platform;
+pub mod startup;
 pub mod store;
 pub mod ui;
 
@@ -60,8 +61,12 @@ pub fn run() {
         let outcome = bb_core::update_apply::apply(&handover, &bb_core::update_apply::ThisMachine);
         std::process::exit(outcome.code);
     }
+    startup::mark("process");
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
-        Ok((backend, events)) => run_with(backend, events, Launch::default()),
+        Ok((backend, events)) => {
+            startup::mark("service started");
+            run_with(backend, events, Launch::default())
+        }
         Err(error) => eprintln!("{PRODUCT}: could not start: {error}"),
     }
 }
@@ -91,8 +96,12 @@ pub fn run_with(
         jobs,
         views,
     } = launch;
-    gpui_platform::application().run(move |cx| {
+    let application = gpui_platform::application();
+    startup::mark("application made");
+    application.run(move |cx| {
+        startup::mark("application running");
         gpui_component::init(cx);
+        startup::mark("components ready");
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
         let thread = cx.new(|cx| store::thread::ThreadStore::new(session.clone(), cx));
         store::live::pump(events, session.clone(), thread.clone(), cx);
@@ -153,9 +162,12 @@ pub fn run_with(
         let thread_for_menu = thread.clone();
         let session_for_share = session.clone();
         let session_for_fold = session.clone();
+        startup::mark("window asked for");
         let opening = cx.open_window(options, {
             let session = session.clone();
             move |window, cx| {
+                startup::mark("window made");
+                window.on_next_frame(|_, _| startup::mark("first frame"));
                 // The viewer and the results window do not outlive the main
                 // window.
                 main_window.set(Some(window.window_handle()));

@@ -102,5 +102,19 @@ $lines += '|---|---|---|---|---|'
 foreach ($m in $medians) {
     $lines += "| $($m.Name) | $($m.WindowMs) | $($m.Processes) | $($m.WorkingMb) | $($m.PrivateMb) |"
 }
+# Where the Rust app's start goes: the app writes the milliseconds at
+# each step when BB_STARTUP_LOG names a file.
+$lines += ''
+$lines += '## Steps of the start of the Rust app (ms since the process began its work)'
+$lines += ''
+$log = Join-Path ([IO.Path]::GetTempPath()) 'bb-startup.txt'
+foreach ($run in 1..3) {
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $env:BB_STARTUP_LOG = $log
+    Measure-App 'Rust' $apps[0].File '' | Out-Null
+    Remove-Item Env:BB_STARTUP_LOG
+    $steps = (Get-Content $log | ForEach-Object { $p = $_ -split "`t"; "$($p[1]) $($p[0])" }) -join ', '
+    $lines += "- Run ${run}: $steps"
+}
 $lines | Set-Content -Path $Out -Encoding utf8
 $lines | ForEach-Object { Write-Host $_ }
