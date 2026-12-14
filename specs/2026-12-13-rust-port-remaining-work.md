@@ -845,3 +845,9 @@ Re-sync button and message network badge (rc.34), from the review:
   their chat's, which decides whether the badge ever shows.
 - Not tested: the lit button in the view, the badge in the view, the
   user's own name being left out of the store's rename.
+- Opening a chat now asks Beeper about it twice: once for its people and
+  once, after it is marked read, for its record. One request could
+  serve both.
+- `tools_that_cannot_be_read_leave_an_empty_list_and_a_late_answer_is_dropped`
+  failed once in a full local run and passed five times alone. Not
+  looked into.

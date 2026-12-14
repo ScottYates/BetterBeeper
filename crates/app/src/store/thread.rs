@@ -1761,17 +1761,24 @@ pub(crate) mod tests {
         let (f, session, thread) = opened_app(cx);
         f.fake.clear_requests();
         thread.update(cx, |t, cx| t.open("c1", cx));
+        // Opening also asks about the chat's people, at its own time and
+        // without taking an unread count from the answer. The reading
+        // that does take one comes after Beeper was told.
+        let asked = || -> Vec<String> {
+            f.fake
+                .requests()
+                .into_iter()
+                .map(|r| format!("{} {}", r.method, r.path))
+                .filter(|line| line == "POST /v1/chats/c1/read" || line == "GET /v1/chats/c1")
+                .collect()
+        };
         until_true(cx, "the chat read again", || {
-            !f.fake.requests_to("/v1/chats/c1").is_empty()
+            let asked = asked();
+            asked
+                .iter()
+                .position(|line| line.starts_with("POST"))
+                .is_some_and(|told| asked[told..].iter().any(|line| line.starts_with("GET")))
         });
-        let paths: Vec<String> = f
-            .fake
-            .requests()
-            .into_iter()
-            .map(|r| format!("{} {}", r.method, r.path))
-            .filter(|line| line == "POST /v1/chats/c1/read" || line == "GET /v1/chats/c1")
-            .collect();
-        assert_eq!(paths, ["POST /v1/chats/c1/read", "GET /v1/chats/c1"]);
         until(cx, &session, |s| {
             s.state().chat("c1").is_some_and(|c| c.unread() == 0)
         });
@@ -2287,6 +2294,13 @@ pub(crate) mod tests {
         let (f, session, thread) = opened_app(cx);
         thread.update(cx, |t, cx| t.open("c1", cx));
         until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        // Opening also asks about the chat's people. That request is let
+        // finish, so a test that shuts the fake or fails its next answer
+        // meets its own request.
+        until_true(cx, "the chat's people asked about", || {
+            !f.fake.requests_to("/v1/chats/c1").is_empty()
+        });
+        settle(cx, Duration::from_millis(150));
         (f, session, thread)
     }
 
