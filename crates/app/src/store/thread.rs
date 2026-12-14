@@ -1064,6 +1064,16 @@ impl ThreadStore {
     /// session says is open, and works the items out again when the
     /// messages changed.
     fn follow_session(&mut self, cx: &mut Context<Self>) {
+        // Beeper's answer about the chat that was just opened: its people
+        // are checked against it, and the names on its messages brought up
+        // to date, without a word.
+        if let Some((chat_id, fresh)) = self
+            .session
+            .update(cx, |session, _| session.take_opened_chat())
+        {
+            let epoch = self.session.read(cx).epoch();
+            self.apply_contact_info(&chat_id, &fresh, None, epoch, cx);
+        }
         let active = self.session.read(cx).active_chat().map(str::to_owned);
         // A message deleted on this device is not shown, so nothing is left
         // open on it: an edit would change it for everyone unseen.
@@ -1224,7 +1234,6 @@ impl ThreadStore {
             this.update(cx, |this, cx| {
                 this.session
                     .update(cx, |session, cx| session.after_open(cx));
-                this.check_people(chat_id.clone(), cx);
             })
             .ok();
         })
@@ -1490,29 +1499,6 @@ impl ThreadStore {
         self.refreshing.contains(chat_id)
     }
 
-    /// What opening a chat does about its people: Beeper is asked, and
-    /// the names on the messages are brought up to date, without a word.
-    fn check_people(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        let epoch = self.session.read(cx).epoch();
-        let backend = self.session.read(cx).backend().clone();
-        let work = backend.run({
-            let chat_id = chat_id.clone();
-            move |service| async move { service.chats_get(&chat_id, None).await.ok() }
-        });
-        cx.spawn(async move |this, cx| {
-            let Some(Some(fresh)) = work.await else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.session.read(cx).epoch() == epoch {
-                    this.apply_contact_info(&chat_id, &fresh, None, epoch, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Takes in what Beeper now says about a chat and its people: the
     /// chat's record, the names on the messages held, and the names in the
     /// stored history. With `announce`, what came of it is said, after the
@@ -1761,24 +1747,20 @@ pub(crate) mod tests {
         let (f, session, thread) = opened_app(cx);
         f.fake.clear_requests();
         thread.update(cx, |t, cx| t.open("c1", cx));
-        // Opening also asks about the chat's people, at its own time and
-        // without taking an unread count from the answer. The reading
-        // that does take one comes after Beeper was told.
-        let asked = || -> Vec<String> {
-            f.fake
-                .requests()
-                .into_iter()
-                .map(|r| format!("{} {}", r.method, r.path))
-                .filter(|line| line == "POST /v1/chats/c1/read" || line == "GET /v1/chats/c1")
-                .collect()
-        };
         until_true(cx, "the chat read again", || {
-            let asked = asked();
-            asked
-                .iter()
-                .position(|line| line.starts_with("POST"))
-                .is_some_and(|told| asked[told..].iter().any(|line| line.starts_with("GET")))
+            !f.fake.requests_to("/v1/chats/c1").is_empty()
         });
+        settle(cx, Duration::from_millis(300));
+        let paths: Vec<String> = f
+            .fake
+            .requests()
+            .into_iter()
+            .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|line| line == "POST /v1/chats/c1/read" || line == "GET /v1/chats/c1")
+            .collect();
+        // One reading, after Beeper was told. It serves the chat's record
+        // and the check of its people both.
+        assert_eq!(paths, ["POST /v1/chats/c1/read", "GET /v1/chats/c1"]);
         until(cx, &session, |s| {
             s.state().chat("c1").is_some_and(|c| c.unread() == 0)
         });
@@ -2153,7 +2135,8 @@ pub(crate) mod tests {
             "id": "c1", "title": "Samantha",
             "participants": {"items": [{"id": "@sam:beeper.com", "fullName": "Samantha"}]},
         }));
-        thread.update(cx, |t, cx| t.check_people("c1".to_owned(), cx));
+        // What opening does once the messages are there.
+        session.update(cx, |s, cx| s.after_open(cx));
         until(cx, &session, |s| {
             let held = s.state().messages("c1");
             !held.is_empty()

@@ -169,6 +169,9 @@ pub struct Session {
     /// on it, and whether it is flashing.
     taskbar: Option<std::rc::Rc<dyn crate::store::taskbar::Taskbar>>,
     badge_applied: Option<u32>,
+    /// Beeper's answer about the chat that was just opened, until the
+    /// thread takes it.
+    opened_chat: Option<(String, Value)>,
     flashing: bool,
     /// Counts sign-ins and sign-outs, so an answer that belongs to an
     /// earlier session is dropped.
@@ -338,6 +341,7 @@ impl Session {
             composer_focus_on_return: false,
             taskbar: None,
             badge_applied: None,
+            opened_chat: None,
             flashing: false,
             epoch: 0,
             chat_load: 0,
@@ -1442,7 +1446,7 @@ impl Session {
         let failed_lately = self.mark_failed_lately(&chat_id);
         if !should || failed_lately || !self.marks_in_flight.insert(chat_id.clone()) {
             if refresh {
-                self.refresh_chat_summary(&chat_id, None, cx);
+                self.read_chat(&chat_id, None, true, cx);
             }
             return;
         }
@@ -1466,7 +1470,7 @@ impl Session {
                     cx.notify();
                 }
                 if refresh {
-                    this.refresh_chat_summary(&chat_id, None, cx);
+                    this.read_chat(&chat_id, None, true, cx);
                 }
             })
             .ok();
@@ -1481,6 +1485,25 @@ impl Session {
         &mut self,
         chat_id: &str,
         preview: Option<Message>,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_chat(chat_id, preview, false, cx);
+    }
+
+    /// Beeper's answer about a chat that was just opened, handed over
+    /// once. The thread checks the chat's people against it, so opening
+    /// asks Beeper about the chat one time and not two.
+    pub fn take_opened_chat(&mut self) -> Option<(String, Value)> {
+        self.opened_chat.take()
+    }
+
+    /// Reads one chat again. With `opened`, the answer is also kept for
+    /// `take_opened_chat`.
+    fn read_chat(
+        &mut self,
+        chat_id: &str,
+        preview: Option<Message>,
+        opened: bool,
         cx: &mut Context<Self>,
     ) {
         if chat_id.is_empty() {
@@ -1507,6 +1530,9 @@ impl Session {
                     &chat_id,
                 );
                 this.state.put_chat(merged);
+                if opened {
+                    this.opened_chat = Some((chat_id.clone(), fresh.clone()));
+                }
                 this.subscribe_visible(cx);
                 // Beeper's answer may count a message that arrived while the
                 // chat was open and in front. Nothing else would clear that.
