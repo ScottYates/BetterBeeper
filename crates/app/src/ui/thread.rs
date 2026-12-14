@@ -235,6 +235,7 @@ impl ThreadView {
         let by_setting = session.read(cx).settings().send_on_enter;
         composer.update(cx, |input, cx| input.set_submit_on_enter(by_setting, cx));
         cx.observe(&session, |this, session, cx| {
+            this.drop_drafts_when_signed_out(cx);
             // A dialog or a menu over the thread: the emoji picker closes.
             if session.read(cx).covered() {
                 this.close_emoji(cx);
@@ -1031,6 +1032,14 @@ impl ThreadView {
 
     /// Tells the list what changed. Only the changed stretch is replaced,
     /// so rows that stayed the same keep their place on screen.
+    /// Signed out: what was typed belongs to the account that was left
+    /// and does not wait for the next one.
+    fn drop_drafts_when_signed_out(&mut self, cx: &mut Context<Self>) {
+        if self.session.read(cx).phase() == crate::store::session::Phase::Connect {
+            self.drafts.clear();
+        }
+    }
+
     fn follow_store(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let chat = store.chat_id().map(str::to_owned);
@@ -1111,11 +1120,6 @@ impl ThreadView {
                         self.drafts.insert(left, typed);
                     }
                 }
-                // Signed out: what was typed belongs to the account that
-                // was left and does not wait for the next one.
-                if self.session.read(cx).phase() == crate::store::session::Phase::Connect {
-                    self.drafts.clear();
-                }
                 let draft = chat
                     .as_ref()
                     .and_then(|chat| self.drafts.get(chat).cloned())
@@ -1154,6 +1158,7 @@ impl ThreadView {
                 });
             }
         }
+        self.drop_drafts_when_signed_out(cx);
         self.listed = fresh;
         cx.notify();
     }
@@ -2451,18 +2456,21 @@ impl Render for ThreadView {
             // left for the box to paste.
             // Up and Down in an empty or untouched box open and step an
             // edit. Otherwise they are the caret's.
-            // Tab moves on to the next control and types nothing, in the
-            // message box and in the search box alike.
+            // Tab types nothing into a message. The keyboard stays in the
+            // box: the buttons beside it cannot take it, and the next stop
+            // would be the divider. The search box keeps its own Tab.
             .capture_action(cx.listener(
-                |_, _: &gpui_component::input::IndentInline, window, cx| {
-                    window.focus_next(cx);
-                    cx.stop_propagation();
+                |this, _: &gpui_component::input::IndentInline, window, cx| {
+                    if !this.search_box_focused(window, cx) {
+                        cx.stop_propagation();
+                    }
                 },
             ))
             .capture_action(cx.listener(
-                |_, _: &gpui_component::input::OutdentInline, window, cx| {
-                    window.focus_prev(cx);
-                    cx.stop_propagation();
+                |this, _: &gpui_component::input::OutdentInline, window, cx| {
+                    if !this.search_box_focused(window, cx) {
+                        cx.stop_propagation();
+                    }
                 },
             ))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -3182,6 +3190,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unsent_text_of_a_closed_chat_does_not_outlive_a_sign_out(cx: &mut TestAppContext) {
+        let (_f, session, thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("half a thought", window, cx)
+            })
+            .unwrap();
+        // The chat is closed first, so nothing is open at the sign-out.
+        thread.update(cx, |t, cx| t.close(cx));
+        cx.run_until_parked();
+        window
+            .read_with(cx, |view, _| assert_eq!(view.drafts.len(), 1))
+            .unwrap();
+        session.update(cx, |s, cx| s.sign_out(cx));
+        cx.run_until_parked();
+        window
+            .read_with(cx, |view, _| {
+                assert!(view.drafts.is_empty(), "{:?}", view.drafts)
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn deleting_asks_first(cx: &mut TestAppContext) {
         let (f, session, _thread, window) = view_with_own(cx);
         let deletes = || {
@@ -3650,7 +3681,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_leaves_the_message_box_and_types_nothing(cx: &mut TestAppContext) {
+    fn tab_types_nothing_and_the_keyboard_stays_in_the_message_box(cx: &mut TestAppContext) {
         let (_f, _session, _thread, window) = view_with_own(cx);
         window
             .update(cx, |view, window, cx| {
@@ -3670,6 +3701,15 @@ mod tests {
                 .read_with(&vcx, |view, cx| view.composer_text(cx))
                 .unwrap(),
             "hello"
+        );
+        // What is typed next still goes into the box.
+        vcx.simulate_input("!");
+        vcx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(&vcx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "hello!"
         );
     }
 

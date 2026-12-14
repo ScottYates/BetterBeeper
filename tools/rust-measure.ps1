@@ -116,6 +116,7 @@ foreach ($run in 1..3) {
     $env:BB_STARTUP_LOG = $log
     Measure-App 'Rust' $apps[0].File '' | Out-Null
     Remove-Item Env:BB_STARTUP_LOG
+    if (-not (Test-Path $log)) { $lines += "- Run ${run}: the app wrote no steps"; continue }
     $steps = (Get-Content $log | ForEach-Object { $p = $_ -split "`t"; "$($p[1]) $($p[0])" }) -join ', '
     $lines += "- Run ${run}: $steps"
 }

@@ -33,6 +33,10 @@ pub fn avatar(initials: &str, hue: u16, picture: Option<PathBuf>, size: f32) -> 
                     .object_fit(ObjectFit::Cover)
                     .with_fallback(move || {
                         div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .debug_selector(|| "avatar-initials".to_owned())
                             .child(initials.clone())
                             .into_any_element()
@@ -70,7 +74,9 @@ mod tests {
             vcx.update(|window, cx| {
                 let _ = window.draw(cx);
             });
-            if vcx.debug_bounds("avatar-initials").is_some() {
+            if let Some(initials) = vcx.debug_bounds("avatar-initials") {
+                // They fill the circle, so the letters sit in its middle.
+                assert_eq!(initials.size, gpui::size(px(32.), px(32.)));
                 shown = true;
                 break;
             }

@@ -184,6 +184,8 @@ pub struct Session {
     update_download: u64,
     /// The helper has the update; the app is to quit.
     quit_wanted: bool,
+    /// A failed save of the settings was told and none has worked since.
+    save_failure_said: bool,
     /// The message box should take the keyboard: now, and once more when
     /// the window comes to the front.
     composer_focus_asked: bool,
@@ -367,6 +369,7 @@ impl Session {
             update_progress: Default::default(),
             update_download: 0,
             quit_wanted: false,
+            save_failure_said: false,
             composer_focus_asked: false,
             composer_focus_on_return: false,
             taskbar: None,
@@ -1454,13 +1457,19 @@ impl Session {
             this.update(cx, |this, cx| {
                 this.saving = false;
                 // A save that failed is said: the dialog is closed by now
-                // and what was chosen is not kept.
-                if let Some(Err(error)) = &saved {
-                    this.say(
-                        format!("The settings could not be saved: {error}"),
-                        true,
-                        cx,
-                    );
+                // and what was chosen is not kept. It is said once until a
+                // save works again, since every move of the window saves.
+                match &saved {
+                    Some(Err(error)) if !this.save_failure_said => {
+                        this.save_failure_said = true;
+                        this.say(
+                            format!("The settings could not be saved: {error}"),
+                            true,
+                            cx,
+                        );
+                    }
+                    Some(Ok(_)) => this.save_failure_said = false,
+                    _ => {}
                 }
                 if let Some(next) = this.waiting_save.take() {
                     // What was just saved is already out of date here.
@@ -2797,6 +2806,43 @@ mod tests {
             "light"
         );
         assert_eq!(f.backend.service().settings_get().text_scale, 1.3);
+    }
+
+    #[gpui::test]
+    fn settings_that_cannot_be_written_are_said_so_once(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        // A folder where the settings file should be: no write can succeed.
+        let file = f.backend.service().dirs().data.join("settings.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(&file).unwrap();
+        let patch = |theme: &str| {
+            let mut patch = serde_json::Map::new();
+            patch.insert("theme".to_owned(), json!(theme));
+            patch
+        };
+        session.update(cx, |s, cx| s.save_settings(patch("light"), cx));
+        until(cx, &session, |s| s.toast().is_some());
+        let said = session.read_with(cx, |s, _| {
+            let toast = s.toast().unwrap();
+            assert!(toast.error);
+            assert!(
+                toast.text.starts_with("The settings could not be saved"),
+                "{}",
+                toast.text
+            );
+            s.toasts
+        });
+        // The next saves fail too, as every move of the window would. It
+        // is not said again.
+        session.update(cx, |s, cx| s.save_settings(patch("dark"), cx));
+        until(cx, &session, |s| !s.saving);
+        assert_eq!(session.read_with(cx, |s, _| s.toasts), said);
+        // After a save that worked, a failure is news again.
+        std::fs::remove_dir_all(&file).unwrap();
+        session.update(cx, |s, cx| s.save_settings(patch("light"), cx));
+        until(cx, &session, |s| s.settings().theme == "light");
+        std::fs::create_dir_all(&file).ok();
     }
 
     #[gpui::test]

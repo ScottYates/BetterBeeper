@@ -355,23 +355,26 @@ again. An installed copy uses the installer as answered.
   were not each tested again.
 - [x] 9.2 Memory and start-up measurements against the Electron app.
   Measured by the "Rust measurements" workflow (`tools/rust-measure.ps1`)
-  on a GitHub Windows runner, run 49400750258, rc.40 against Electron
-  1.39.3 run from source. Five runs each after one that is not counted,
-  both on the connect screen because there is no Beeper there. Medians:
+  on a GitHub Windows runner, run 49409926614, the Rust app against
+  Electron 1.39.3 run from source. Five runs each after one that is not
+  counted, both on the connect screen because there is no Beeper there.
+  Medians:
 
   | App | Window (ms) | Processes | Working set (MB) | Private bytes (MB) |
   |---|---|---|---|---|
-  | Rust | 1303 | 1 | 56.2 | 25.1 |
-  | Electron | 817 | 4 | 322.9 | 155.5 |
+  | Rust | 134 | 1 | 56.2 | 25.1 |
+  | Electron | 550 | 4 | 323.6 | 155.2 |
 
   Memory: the Rust app holds about a sixth of the Electron app's.
-  Start-up: the Rust app took longer until it had a window, 1.3 s
-  against 0.8 s. What the two numbers mean differs: Electron has a
-  window handle before anything is drawn in it, and the runner has no
-  graphics card, so gpui starts on the software renderer. Not measured:
-  the time until the first picture is drawn, either app on a machine
-  with a graphics card, and memory with chats loaded. Where the 1.3 s
-  goes is not known yet.
+  Start-up: the Rust app has its window after about 0.13 s, the Electron
+  app after about 0.55 s. The first run of this measurement said 1.3 s
+  against 0.8 s; that was the measuring script, which listed every
+  process on the machine at each look. The two times are not the same
+  moment: the Electron app shows its window once the page is ready to be
+  shown, the Rust app's window can count before it is drawn. The Rust
+  app's own record (`BB_STARTUP_LOG`) puts its first frame 5 to 30 ms
+  after the window. Not measured: either app on a machine with a
+  graphics card, and memory with chats loaded.
 - [x] 9.3 Deferred findings below are closed or reported.
 
 Stage 10 (switch in place, remove the Electron sources) waits for Scott's
@@ -1092,3 +1095,16 @@ Updater (rc.40), from the review, not fixed:
 - The first update anyone can watch from start to end is rc.40 to the
   build after it. CI runs the helper for both kinds of copy, and with
   the app running, but not the download and not the click.
+
+Fixes of rc.41, from the review, not fixed:
+- Tab still types a tab character in the note box of the share dialog.
+- Tab in the message box does nothing. In the Electron app it moves to
+  the emoji, picture and send buttons, which here cannot take the
+  keyboard.
+- A chat picture that could not be read stays as initials until the app
+  is started again, also when the file is whole by then: gpui remembers
+  the failed read.
+- A failed settings save shows the system's own words. It is said once
+  until a save works again.
+- The "first frame" mark of the start-up record is taken when the frame
+  is asked for, before it is drawn.
