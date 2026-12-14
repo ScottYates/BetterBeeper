@@ -135,6 +135,18 @@ jobs:
           # number after the three of the version: 2.0.0-rc.39 is 2.0.0.39.
           setup="$PRODUCT-$VERSION-x64-setup.exe"
           quad="${VERSION%%-*}.${VERSION##*.}"
+          # NSIS is not on the path of every Windows image. Look in its usual
+          # folder, and install it with the image's package manager if it is
+          # not there at all.
+          nsis_dir="/c/Program Files (x86)/NSIS"
+          if ! command -v makensis >/dev/null; then
+            if [ ! -x "$nsis_dir/makensis.exe" ]; then
+              echo "NSIS is not on this image; installing it."
+              choco install nsis -y --no-progress
+            fi
+            export PATH="$nsis_dir:$PATH"
+          fi
+          echo "makensis: $(command -v makensis), version $(makensis -VERSION)"
           makensis -V2 \
             "-DVERSION=$VERSION" \
             "-DVERSION_QUAD=$quad" \
