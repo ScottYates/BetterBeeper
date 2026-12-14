@@ -15,24 +15,52 @@ use serde_json::Value;
 
 use super::format::{hue_for, initials, list_time};
 
-/// Which chats the list shows.
+/// Which chats the list shows: the Electron app's filters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
+    /// Everything that is not archived. The filter chip says "All".
     #[default]
     Inbox,
     Unread,
+    /// Not archived and not low priority. The filter chip says "Inbox".
+    Primary,
     Archive,
 }
 
-impl View {
-    pub const ALL: [View; 3] = [View::Inbox, View::Unread, View::Archive];
+pub const VIEW_MENU_TIP: &str = "Switch view";
+pub const FILTERS_TIP: &str = "Filter chats";
+pub const FILTERS_GLYPH: &str = "\u{2261}";
 
+impl View {
+    /// The filter chips, in their order.
+    pub const ALL: [View; 4] = [View::Inbox, View::Unread, View::Primary, View::Archive];
+
+    /// The entries of the menu on the heading.
+    pub const MENU: [View; 3] = [View::Inbox, View::Unread, View::Archive];
+
+    /// What the filter chip says.
     pub fn label(self) -> &'static str {
         match self {
-            View::Inbox => "Inbox",
+            View::Inbox => "All",
             View::Unread => "Unread",
+            View::Primary => "Inbox",
             View::Archive => "Archive",
         }
+    }
+
+    /// What the sidebar's heading says while this filter is on.
+    pub fn heading(self) -> &'static str {
+        match self {
+            View::Unread => "Unread",
+            View::Archive => "Archive",
+            View::Inbox | View::Primary => "Inbox",
+        }
+    }
+
+    /// The filter the filter button moves on to.
+    pub fn next(self) -> View {
+        let at = View::ALL.iter().position(|view| *view == self).unwrap_or(0);
+        View::ALL[(at + 1) % View::ALL.len()]
     }
 }
 
@@ -137,6 +165,10 @@ pub fn rows(
         .filter(|chat| match view {
             View::Inbox => !state.is_archived(chat),
             View::Unread => chat.unread() > 0,
+            View::Primary => {
+                !state.is_archived(chat)
+                    && chat.extra.get("isLowPriority").and_then(Value::as_bool) != Some(true)
+            }
             View::Archive => state.is_archived(chat),
         })
         .collect();
@@ -472,5 +504,50 @@ mod tests {
             mark_all_text(0, 5),
             ("Could not mark 5 chats read".to_owned(), true)
         );
+    }
+
+    #[test]
+    fn the_filters_and_what_the_heading_says_for_each() {
+        let labels: Vec<&str> = View::ALL.iter().map(|view| view.label()).collect();
+        assert_eq!(labels, ["All", "Unread", "Inbox", "Archive"]);
+        let headings: Vec<&str> = View::ALL.iter().map(|view| view.heading()).collect();
+        assert_eq!(headings, ["Inbox", "Unread", "Inbox", "Archive"]);
+        let menu: Vec<&str> = View::MENU.iter().map(|view| view.heading()).collect();
+        assert_eq!(menu, ["Inbox", "Unread", "Archive"]);
+        // The filter button goes round them.
+        let mut view = View::Inbox;
+        let mut round = Vec::new();
+        for _ in 0..5 {
+            view = view.next();
+            round.push(view);
+        }
+        assert_eq!(
+            round,
+            [
+                View::Unread,
+                View::Primary,
+                View::Archive,
+                View::Inbox,
+                View::Unread
+            ]
+        );
+    }
+
+    #[test]
+    fn the_inbox_filter_leaves_out_low_priority_chats() {
+        let mut state = State::new();
+        state
+            .upsert_chat(&json!({"id": "a", "title": "A", "lastActivity": "2026-12-11T10:00:00Z"}));
+        state.upsert_chat(&json!({"id": "low", "title": "Low", "isLowPriority": true,
+            "lastActivity": "2026-12-11T11:00:00Z"}));
+        state.upsert_chat(&json!({"id": "old", "title": "Old", "isArchived": true}));
+        let ids = |view| -> Vec<String> {
+            rows(&state, view, None, now())
+                .into_iter()
+                .map(|row| row.id)
+                .collect()
+        };
+        assert_eq!(ids(View::Inbox), ["low", "a"]);
+        assert_eq!(ids(View::Primary), ["a"]);
     }
 }

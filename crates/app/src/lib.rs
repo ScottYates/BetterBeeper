@@ -47,6 +47,8 @@ pub struct Launch {
     pub new_chat: Option<String>,
     /// Shows made-up sync jobs in the sidebar's panel.
     pub jobs: bool,
+    /// Shows the row of filters and opens the menu of views.
+    pub views: bool,
 }
 
 pub fn run() {
@@ -79,6 +81,7 @@ pub fn run_with(
         members,
         new_chat,
         jobs,
+        views,
     } = launch;
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
@@ -272,6 +275,13 @@ pub fn run_with(
                         }
                     })
                     .detach();
+                }
+                if views {
+                    let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
+                    sidebar.update(cx, |sidebar, cx| {
+                        sidebar.toggle_filters(cx);
+                        sidebar.toggle_view_menu(cx);
+                    });
                 }
                 if let Some(text) = filter {
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();

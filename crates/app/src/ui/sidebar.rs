@@ -14,8 +14,8 @@ use crate::model::chat_actions::archive_button;
 use crate::model::format::{hue_for, initials};
 use crate::model::search::{self, Hit};
 use crate::model::sidebar::{
-    ChatRow, FILTER_PLACEHOLDER, View, empty_note, filter_count, live_label, narrowed,
-    no_match_note, row_for, rows,
+    ChatRow, FILTER_PLACEHOLDER, FILTERS_GLYPH, FILTERS_TIP, VIEW_MENU_TIP, View, empty_note,
+    filter_count, live_label, narrowed, no_match_note, row_for, rows,
 };
 use crate::store::avatars::Avatars;
 use crate::store::search::{ResultRow, SearchStore};
@@ -32,6 +32,10 @@ pub struct Sidebar {
     session: Entity<Session>,
     avatars: Entity<Avatars>,
     view: View,
+    /// The row of filters is shown.
+    filters_open: bool,
+    /// The menu on the heading is open.
+    view_menu: bool,
     rows: Vec<ChatRow>,
     /// The text the list is narrowed by, and how many rows there were
     /// before it was.
@@ -69,6 +73,8 @@ impl Sidebar {
             session,
             avatars,
             view: View::Inbox,
+            filters_open: false,
+            view_menu: false,
             rows: Vec::new(),
             filter: String::new(),
             total: 0,
@@ -119,6 +125,33 @@ impl Sidebar {
 
     /// Switches the list to another view. The open chat is closed, as in
     /// the Electron app.
+    /// Whether the row of filters is shown.
+    pub fn filters_open(&self) -> bool {
+        self.filters_open
+    }
+
+    /// The filter button.
+    pub fn toggle_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_open = !self.filters_open;
+        cx.notify();
+        // Opening the row also moves on to the next filter, as in the
+        // Electron app: a second way to go round them.
+        if self.filters_open {
+            self.set_view(self.view.next(), cx);
+        }
+    }
+
+    /// Whether the menu on the heading is open.
+    pub fn view_menu_open(&self) -> bool {
+        self.view_menu
+    }
+
+    /// Opens or closes the menu on the heading.
+    pub fn toggle_view_menu(&mut self, cx: &mut Context<Self>) {
+        self.view_menu = !self.view_menu;
+        cx.notify();
+    }
+
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         self.session
@@ -644,6 +677,55 @@ impl Render for Sidebar {
         // The Electron app fills account badges beside the name and keeps
         // them hidden. They are not drawn here.
         let anything_unread = self.session.read(cx).anything_unread();
+        // The menu on the heading: the three views, the one on show ticked.
+        let view_menu =
+            self.view_menu.then(|| {
+                let on = self.view.heading();
+                gpui::deferred(
+                    gpui::anchored().snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .mt(px(30.))
+                            .w(px(t.scaled(180.)))
+                            .p(px(5.))
+                            .rounded(px(8.))
+                            .bg(color(t.bg_elev))
+                            .border_1()
+                            .border_color(color(t.border))
+                            .text_size(px(t.scaled(13.)))
+                            .font_weight(FontWeight::NORMAL)
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                if this.view_menu {
+                                    this.view_menu = false;
+                                    cx.notify();
+                                }
+                            }))
+                            .children(View::MENU.into_iter().enumerate().map(|(n, view)| {
+                                div()
+                                    .id(("view-menu", n))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(t.bg_hover)))
+                                    .debug_selector(move || format!("view-menu-{}", view.heading()))
+                                    .child(view.heading())
+                                    .children((view.heading() == on).then(|| {
+                                        div().text_color(color(t.accent)).child("\u{2713}")
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.view_menu = false;
+                                        cx.stop_propagation();
+                                        this.set_view(view, cx);
+                                    }))
+                            })),
+                    ),
+                )
+                .with_priority(1)
+            });
         let header = div()
             .flex()
             .items_center()
@@ -662,10 +744,32 @@ impl Render for Sidebar {
                     .gap(px(8.))
                     .child(
                         div()
+                            .id("view-switch")
                             .flex_none()
-                            .text_size(px(t.scaled(20.)))
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.view.label()),
+                            .flex()
+                            .items_baseline()
+                            .gap(px(5.))
+                            .px(px(4.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .when_active(self.view_menu, color(t.bg_hover))
+                            .tooltip(|window, cx| Tooltip::new(VIEW_MENU_TIP).build(window, cx))
+                            .debug_selector(|| "view-switch".to_owned())
+                            .child(
+                                div()
+                                    .text_size(px(t.scaled(20.)))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(self.view.heading()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(t.scaled(11.)))
+                                    .text_color(color(t.text_faint))
+                                    .child("\u{25BE}"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx)))
+                            .children(view_menu),
                     ),
             )
             .child(
@@ -729,6 +833,24 @@ impl Render for Sidebar {
                     }))
                     .child(
                         div()
+                            .id("toggle-filters")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_color(color(if self.filters_open {
+                                t.accent
+                            } else {
+                                t.text_dim
+                            }))
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .tooltip(|window, cx| Tooltip::new(FILTERS_TIP).build(window, cx))
+                            .debug_selector(|| "toggle-filters".to_owned())
+                            .child(FILTERS_GLYPH)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_filters(cx))),
+                    )
+                    .child(
+                        div()
                             .id("refresh-chats")
                             .px_2()
                             .py_1()
@@ -769,6 +891,7 @@ impl Render for Sidebar {
                     let active = view == self.view;
                     div()
                         .id(view.label())
+                        .debug_selector(move || format!("chip-{}", view.label()))
                         .px(px(11.))
                         .py(px(4.))
                         .rounded(px(999.))
@@ -1059,7 +1182,7 @@ impl Render for Sidebar {
             .bg(color(t.bg_elev))
             .child(header)
             .children(search_row)
-            .child(chips)
+            .children(self.filters_open.then_some(chips))
             .children(filter_row)
             .child(list)
             .children(jobs_list)
@@ -1382,5 +1505,63 @@ mod tests {
         draw(&mut vcx);
         assert!(vcx.debug_bounds("mark-all-read").is_none());
         assert!(!session.read_with(&vcx, |s, _| s.anything_unread()));
+    }
+
+    #[gpui::test]
+    fn the_heading_opens_a_menu_of_views_and_the_filter_button_shows_the_filters(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, _session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let view = |vcx: &mut gpui::VisualTestContext| {
+            window.read_with(vcx, |sidebar, _| sidebar.view()).unwrap()
+        };
+        draw(&mut vcx);
+        // The filters are away until they are asked for.
+        assert!(vcx.debug_bounds("chip-Unread").is_none());
+        let filters = vcx.debug_bounds("toggle-filters").expect("a filter button");
+        vcx.simulate_click(filters.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        // Shown, and moved on to the next filter, as in the Electron app.
+        assert!(vcx.debug_bounds("chip-Unread").is_some());
+        assert_eq!(view(&mut vcx), View::Unread);
+        let inbox = vcx.debug_bounds("chip-Inbox").expect("the Inbox filter");
+        vcx.simulate_click(inbox.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert_eq!(view(&mut vcx), View::Primary);
+        // Hidden again: the filter stays as it is.
+        vcx.simulate_click(filters.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("chip-Unread").is_none());
+        assert_eq!(view(&mut vcx), View::Primary);
+
+        // The heading is a menu of the views.
+        assert!(vcx.debug_bounds("view-menu-Archive").is_none());
+        let heading = vcx.debug_bounds("view-switch").expect("the heading");
+        vcx.simulate_click(heading.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        let archive = vcx.debug_bounds("view-menu-Archive").expect("the menu");
+        vcx.simulate_click(archive.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert_eq!(view(&mut vcx), View::Archive);
+        assert!(
+            vcx.debug_bounds("view-menu-Archive").is_none(),
+            "the menu closed"
+        );
+        // A press beside the open menu closes it and changes nothing.
+        vcx.simulate_click(heading.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("view-menu-Inbox").is_some());
+        vcx.simulate_click(gpui::point(px(150.), px(400.)), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("view-menu-Inbox").is_none());
+        assert_eq!(view(&mut vcx), View::Archive);
     }
 }

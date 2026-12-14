@@ -67,6 +67,7 @@ publish; their tags stay.
 | rc.24 | Contacts in the share dialog |
 | rc.25 | Jobs panel |
 | rc.26 | MCP tools list, mark all read |
+| rc.27 | View menu and filter button |
 
 ## Stage 3: composer
 
@@ -249,10 +250,12 @@ Electron sources: `modals.js`, `participants.js`, `contact-refresh.js`,
   when a chat has something unread. It marks four chats at a time and
   says once how it went. The Electron app also fills a badge an account
   beside the name and keeps them hidden; they are not drawn here.
-- [ ] 6.7 The view menu on the sidebar's heading ("Inbox" with a caret) and
-  the filter button that shows and hides the row of filters. The row is
-  always shown now. Compare the filters themselves: the Electron app has
-  All, Unread, Inbox and Archive.
+- [x] 6.7 The sidebar's heading is a menu of the views (Inbox, Unread,
+  Archive). A filter button shows and hides the row of filters (All,
+  Unread, Inbox, Archive); the row is hidden until asked for, and
+  showing it moves on to the next filter, as in the Electron app. The
+  Inbox filter leaves out low-priority chats. The chip of the filter
+  that is on is lit; the Electron app lights "All" while "Inbox" is on.
 
 ## Stage 7: Windows integration
 

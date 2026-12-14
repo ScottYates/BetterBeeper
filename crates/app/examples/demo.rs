@@ -281,6 +281,7 @@ fn main() {
             members: std::env::var("BB_DEMO_MEMBERS").is_ok(),
             new_chat: std::env::var("BB_DEMO_NEW_CHAT").ok(),
             jobs: std::env::var("BB_DEMO_JOBS").is_ok(),
+            views: std::env::var("BB_DEMO_VIEWS").is_ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
         },
     );
