@@ -162,6 +162,7 @@ jobs:
 
       - name: Try the installer
         shell: pwsh
+        timeout-minutes: 10
         env:
           VERSION: ${{ steps.version.outputs.version }}
           SETUP: ${{ steps.package.outputs.setup }}

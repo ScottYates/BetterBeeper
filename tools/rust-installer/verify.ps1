@@ -22,10 +22,25 @@ function Check([bool]$ok, [string]$what) {
     if ($ok) { Write-Host "ok    $what" } else { throw "FAILED $what" }
 }
 
+# Runs a program and waits for it alone. Start-Process -Wait also waits for
+# every program the first one started, and the installer starts the app.
+function Run([string]$file, [string]$arguments) {
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $file
+    $info.Arguments = $arguments
+    $info.UseShellExecute = $false
+    $process = [Diagnostics.Process]::Start($info)
+    if (-not $process.WaitForExit(300000)) {
+        $process.Kill()
+        throw "FAILED $file $arguments did not end within five minutes"
+    }
+    return $process.ExitCode
+}
+
 function Install([string]$label) {
     # /D must be last and takes no quotes, also for a path with spaces.
-    $run = Start-Process -FilePath $Setup -ArgumentList '/S', "/D=$dir" -Wait -PassThru
-    Check ($run.ExitCode -eq 0) "${label}: the installer ended with 0 (was $($run.ExitCode))"
+    $code = Run $Setup "/S /D=$dir"
+    Check ($code -eq 0) "${label}: the installer ended with 0 (was $code)"
 }
 
 function AppIdOf([string]$shortcut) {
@@ -60,11 +75,11 @@ Check ($entry.EstimatedSize -gt 1000) "Installed apps: a size ($($entry.Estimate
 # install waits and then gives up with 2. The updater relies on that code.
 $held = [IO.File]::Open($exe, 'Open', 'Read', 'None')
 try {
-    $blocked = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
+    $blocked = Run $Setup '/S'
 } finally {
     $held.Close()
 }
-Check ($blocked.ExitCode -eq 2) "app running: the installer gave up with 2 (was $($blocked.ExitCode))"
+Check ($blocked -eq 2) "app running: the installer gave up with 2 (was $blocked)"
 Check (Test-Path $exe) 'app running: the program was left as it was'
 
 # An update: the same installer again, with no folder named. It must find
@@ -72,8 +87,8 @@ Check (Test-Path $exe) 'app running: the program was left as it was'
 # was deleted first, and an update must not bring it back. /RUN starts the
 # app when the install is done, as the updater asks.
 Remove-Item $desktop
-$again = Start-Process -FilePath $Setup -ArgumentList '/S', '/RUN' -Wait -PassThru
-Check ($again.ExitCode -eq 0) "update: the installer ended with 0 (was $($again.ExitCode))"
+$again = Run $Setup '/S /RUN'
+Check ($again -eq 0) "update: the installer ended with 0 (was $again)"
 $started = $null
 foreach ($try in 1..40) {
     $started = Get-Process | Where-Object { $_.Path -eq $exe }
@@ -90,8 +105,8 @@ Check ((AppIdOf $startMenu) -eq $appId) 'update: the shortcut still carries the 
 
 # Removal. "_?=" keeps the uninstaller from copying itself away, so it can
 # be waited for.
-$gone = Start-Process -FilePath $uninstaller -ArgumentList '/S', "_?=$dir" -Wait -PassThru
-Check ($gone.ExitCode -eq 0) "uninstall: ended with 0 (was $($gone.ExitCode))"
+$gone = Run $uninstaller "/S _?=$dir"
+Check ($gone -eq 0) "uninstall: ended with 0 (was $gone)"
 Check (-not (Test-Path $exe)) 'uninstall: the program is gone'
 Check (-not (Test-Path $startMenu)) 'uninstall: the Start menu shortcut is gone'
 Check (-not (Test-Path $key)) 'uninstall: the entry in Installed apps is gone'
