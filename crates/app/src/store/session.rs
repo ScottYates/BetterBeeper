@@ -110,8 +110,8 @@ pub enum UpdateState {
     Available(Release),
     /// The update is on its way to this machine.
     Downloading(Release),
-    /// The update is here, checked, at this path.
-    Ready(Release, std::path::PathBuf),
+    /// The update is here, checked, at this path, for this kind of copy.
+    Ready(Release, std::path::PathBuf, bb_core::update::Copy),
     Failed(String),
 }
 
@@ -128,7 +128,7 @@ impl UpdateState {
             UpdateState::Downloading(release) => {
                 format!("Downloading {} {}...", crate::PRODUCT, release.version)
             }
-            UpdateState::Ready(release, _) => format!(
+            UpdateState::Ready(release, _, _) => format!(
                 "{} {} is downloaded. Restart to install it.",
                 crate::PRODUCT,
                 release.version
@@ -482,13 +482,13 @@ impl Session {
 
     /// The file that updates this copy, when a newer build was found and
     /// this copy can update itself.
-    fn update_file(&self) -> Option<(Release, bb_core::update::Download)> {
+    fn update_file(&self) -> Option<(Release, bb_core::update::Download, bb_core::update::Copy)> {
         let UpdateState::Available(release) = &self.update else {
             return None;
         };
         let copy = self.updater.as_ref()?.copy()?;
         let download = release.download(copy)?.clone();
-        Some((release.clone(), download))
+        Some((release.clone(), download, copy))
     }
 
     /// Whether the newer build that was found can be downloaded and
@@ -519,7 +519,7 @@ impl Session {
     /// Downloads the newer build and checks it. Nothing is installed yet.
     pub fn download_update(&mut self, cx: &mut Context<Self>) {
         use std::sync::atomic::Ordering::Relaxed;
-        let Some((release, download)) = self.update_file() else {
+        let Some((release, download, copy)) = self.update_file() else {
             return;
         };
         self.update = UpdateState::Downloading(release.clone());
@@ -568,19 +568,22 @@ impl Session {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 if this.update_download != mine {
-                    // Dismissed meanwhile. The file is not kept.
-                    if let Some(Ok(file)) = answer {
-                        let _ = std::fs::remove_file(file);
-                    }
+                    // Dismissed meanwhile. The file stays until the next
+                    // start: a later download may be the same file.
                     return;
                 }
-                this.update = match answer {
-                    Some(Ok(file)) => UpdateState::Ready(release, file),
-                    Some(Err(error)) => UpdateState::Failed(error.to_string()),
-                    None => UpdateState::Failed("The update was not installed.".to_owned()),
-                };
-                // The user asked for this, so its end is shown.
-                this.update_asked = true;
+                match answer {
+                    Some(Ok(file)) => this.update = UpdateState::Ready(release, file, copy),
+                    failed => {
+                        // The newer build is still offered, to try again.
+                        this.update = UpdateState::Available(release);
+                        let why = match failed {
+                            Some(Err(error)) => error.to_string(),
+                            _ => "The update was not installed.".to_owned(),
+                        };
+                        this.say(why, true, cx);
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -591,14 +594,10 @@ impl Session {
     /// Hands the downloaded update to the helper and asks the app to
     /// quit. The helper installs it and starts the app again.
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
-        let UpdateState::Ready(_, file) = &self.update else {
+        let UpdateState::Ready(_, file, copy) = &self.update else {
             return;
         };
-        let Some((updater, copy)) = self
-            .updater
-            .clone()
-            .and_then(|updater| Some((updater.clone(), updater.copy()?)))
-        else {
+        let Some(updater) = self.updater.clone() else {
             return;
         };
         let result = self
@@ -607,7 +606,7 @@ impl Session {
             .dirs()
             .data
             .join(crate::store::updater::RESULT_FILE);
-        match updater.hand_over(copy, file, &result) {
+        match updater.hand_over(*copy, file, &result) {
             Ok(()) => self.quit_wanted = true,
             Err(why) => {
                 self.update = UpdateState::Failed(why);

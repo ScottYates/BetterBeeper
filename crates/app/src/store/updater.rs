@@ -184,9 +184,10 @@ pub mod tests {
         let data = f.backend.service().dirs().data.clone();
         let file = data.join(UPDATE_DIR).join("App-99.0.0-x64.exe");
         session.update(cx, |s, cx| {
-            let UpdateState::Ready(release, at) = s.update().clone() else {
+            let UpdateState::Ready(release, at, copy) = s.update().clone() else {
                 panic!("{:?}", s.update())
             };
+            assert_eq!(copy, Copy::Portable);
             assert_eq!(release.version, "99.0.0");
             assert_eq!(at, file);
             assert_eq!(
@@ -221,7 +222,7 @@ pub mod tests {
             !matches!(s.update(), UpdateState::Downloading(_))
         });
         session.read_with(cx, |s, _| {
-            let UpdateState::Ready(_, at) = s.update() else {
+            let UpdateState::Ready(_, at, Copy::Installed) = s.update() else {
                 panic!("{:?}", s.update())
             };
             assert!(at.ends_with("App-99.0.0-x64-setup.exe"));
@@ -240,12 +241,20 @@ pub mod tests {
             !matches!(s.update(), UpdateState::Downloading(_))
         });
         session.update(cx, |s, cx| {
+            let toast = s.toast().expect("a toast");
             assert_eq!(
-                s.update_banner().as_deref(),
-                Some("The update was not installed: the download does not match its checksum.")
+                toast.text,
+                "The update was not installed: the download does not match its checksum."
             );
+            assert!(toast.error);
             s.install_update(cx);
             assert!(!s.take_quit());
+            // The newer build is still offered, to be tried again.
+            assert!(s.can_install_update());
+            assert_eq!(
+                s.update_banner().as_deref(),
+                Some("Better Beeper Rust 99.0.0 is available.")
+            );
         });
         assert!(updater.handed.borrow().is_empty());
     }

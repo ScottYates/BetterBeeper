@@ -875,11 +875,13 @@ mod tests {
             )
         });
         draw(&mut vcx);
-        // A wrong checksum was served: nothing to install, and it says so.
+        // A wrong checksum was served: nothing to install, it says so, and
+        // the download is offered again.
         assert!(vcx.debug_bounds("update-install").is_none());
+        assert!(vcx.debug_bounds("update-download").is_some());
         assert!(
             session
-                .read_with(&vcx, |s, _| s.update_banner())
+                .read_with(&vcx, |s, _| s.toast().map(|toast| toast.text.clone()))
                 .is_some_and(|text| text.contains("checksum"))
         );
 

@@ -970,3 +970,20 @@ Installer (rc.39), from the review, not fixed:
   3.13.0; the package is pinned by version, not by hash.
 - A shown install was never run. CI runs silent installs only. Whether
   taskbar pins survive an update needs a real desktop.
+
+Updater (rc.40), from the review, not fixed:
+- A second running copy of the app removes the first one's download when
+  it starts, because the update folder is emptied at every start. There
+  is no single-instance guard.
+- A portable copy in a folder it may not write learns that only after
+  the restart: the helper says the program cannot be replaced and starts
+  the app again. Nothing checks the folder before the app quits.
+- A redirect is held to https only by reqwest's `https_only`; no test
+  covers redirects or the size cap.
+- A check that answers while a download runs is dropped by a guard that
+  has no test of its own.
+- The helper is a copy of an unsigned program that runs from the app
+  data folder. Whether an antivirus objects is not known.
+- The first update anyone can watch from start to end is rc.40 to the
+  build after it. CI runs the helper for both kinds of copy, and with
+  the app running, but not the download and not the click.

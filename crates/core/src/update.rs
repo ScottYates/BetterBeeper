@@ -100,7 +100,13 @@ fn download_named(assets: &[Value], ending: &str, downloads: &str) -> Option<Dow
     };
     let ours = |asset: &Value| {
         text(asset, "browser_download_url")
-            .filter(|url| url.starts_with(downloads))
+            // Nothing that could climb out of the folder the address
+            // starts in once it is read as an address.
+            .filter(|url| {
+                url.starts_with(downloads)
+                    && !url.contains("..")
+                    && !url.contains(['\\', '%', '?', '#', '@'])
+            })
             .map(str::to_owned)
     };
     let file = assets
@@ -138,6 +144,9 @@ pub async fn fetch(
     let client = reqwest::Client::builder()
         .connect_timeout(CHECK_TIMEOUT)
         .timeout(DOWNLOAD_TIMEOUT)
+        // GitHub sends a release file on to another of its hosts. No
+        // step of that may leave https.
+        .https_only(download.url.starts_with("https://"))
         .user_agent(concat!("better-beeper-rust/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|err| failed(err.to_string()))?;
@@ -160,11 +169,15 @@ pub async fn fetch(
     };
 
     // The checksum first: without one nothing is downloaded.
-    let sums = get(download.checksum_url.clone())
-        .await?
-        .bytes()
-        .await
-        .map_err(|err| failed(err.to_string()))?;
+    let mut sums = Vec::new();
+    let mut body = get(download.checksum_url.clone()).await?.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        sums.extend_from_slice(&chunk.map_err(|err| failed(err.to_string()))?);
+        if sums.len() > 4096 {
+            break;
+        }
+    }
+    drop(body);
     let wanted = (sums.len() <= 4096)
         .then(|| String::from_utf8_lossy(&sums).into_owned())
         .and_then(|text| checksum_in(&text))
@@ -178,7 +191,15 @@ pub async fn fetch(
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(|err| failed(err.to_string()))?;
-    let part = dir.join(format!("{}.part", download.name));
+    // A name of its own, so that two downloads of one file do not write
+    // into each other.
+    static PARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let part = dir.join(format!(
+        "{}.{}-{}.part",
+        download.name,
+        std::process::id(),
+        PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let written = async {
         let mut file = tokio::fs::File::create(&part)
             .await
@@ -411,6 +432,24 @@ mod tests {
         let found = newest_rust_release(&elsewhere, "1.0.0").unwrap();
         assert_eq!(found.setup, None);
         assert_eq!(found.program, None);
+        // An address that starts right and then climbs out of this
+        // project's releases.
+        for climb in [
+            "../../../../evil/repo/releases/download/t/",
+            "..%2f",
+            "a\\..\\",
+            "%2e%2e/",
+        ] {
+            let url = |name: &str| format!("{DOWNLOADS}{climb}{name}");
+            let climbing = json!([{"tag_name": "rust-v2.0.0", "assets": [
+                {"name": "A-x64-setup.exe", "browser_download_url": url("A-x64-setup.exe")},
+                {"name": "A-x64-setup.exe.sha256", "browser_download_url": at("A-x64-setup.exe.sha256")}]}]);
+            assert_eq!(
+                newest_rust_release(&climbing, "1.0.0").unwrap().setup,
+                None,
+                "{climb}"
+            );
+        }
         // A name that could leave the folder it is saved in.
         let odd = json!([{"tag_name": "rust-v2.0.0", "assets": [
             {"name": "..\\evil-x64-setup.exe", "browser_download_url": at("e-x64-setup.exe")},
@@ -472,6 +511,31 @@ mod tests {
         assert_eq!(seen.last(), Some(&(300_000, 300_000)));
         // Nothing else is left in the folder.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_downloads_of_one_file_at_once_do_not_spoil_each_other() {
+        let fake = crate::testing::FakeBeeper::start().await;
+        let body = vec![3u8; 2_000_000];
+        let download = served(&fake, &body, &body);
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = tokio::join!(
+            fetch(&download, dir.path(), |_, _| {}),
+            fetch(&download, dir.path(), |_, _| {})
+        );
+        assert_eq!(std::fs::read(a.unwrap()).unwrap(), body);
+        assert_eq!(std::fs::read(b.unwrap()).unwrap(), body);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_checksum_file_that_is_far_too_long_is_not_read_to_its_end() {
+        let fake = crate::testing::FakeBeeper::start().await;
+        let download = served(&fake, b"body", b"body");
+        fake.serve_bytes("/files/app-x64.exe.sha256", vec![b'a'; 3_000_000]);
+        let dir = tempfile::tempdir().unwrap();
+        let error = fetch(&download, dir.path(), |_, _| {}).await.unwrap_err();
+        assert!(error.to_string().contains("checksum"), "{error}");
     }
 
     #[tokio::test]

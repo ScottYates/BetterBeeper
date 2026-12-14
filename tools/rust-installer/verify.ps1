@@ -136,6 +136,25 @@ Check ((Get-Item $exe).LastWriteTime -gt (Get-Date '2021-01-01')) 'updater, inst
 Check (-not (Test-Path $staged)) 'updater, installed: the downloaded installer was removed'
 Check (StopApp $exe) 'updater, installed: the app was started again'
 
+# The updater while the app still runs, as it does for a moment after it
+# handed over: the helper waits for it to go and then installs.
+$staged = Join-Path $work 'staged-setup-2.exe'
+Copy-Item $Setup $staged
+Remove-Item $note
+(Get-Item $exe).LastWriteTime = Get-Date '2020-01-01'
+Start-Process -FilePath $exe
+Start-Sleep -Seconds 3
+$waiting = [Diagnostics.Process]::Start($helper, "--apply-update installed `"$staged`" `"$exe`" `"$note`"")
+Start-Sleep -Seconds 4
+Check (-not $waiting.HasExited) 'updater, app running: the helper waits'
+Check (-not (Test-Path $note)) 'updater, app running: nothing is written down yet'
+Check (StopApp $exe) 'updater, app running: the app was running'
+Check ($waiting.WaitForExit(120000)) 'updater, app running: the helper ended once the app was gone'
+$said = Get-Content $note -Raw
+Check ($said -eq "0`t") "updater, app running: the note says installed (was '$said')"
+Check ((Get-Item $exe).LastWriteTime -gt (Get-Date '2021-01-01')) 'updater, app running: the program was replaced'
+Check (StopApp $exe) 'updater, app running: the app was started again'
+
 # The updater, portable copy: the helper swaps the program file itself.
 $portable = Join-Path $work 'portable'
 New-Item -ItemType Directory -Force $portable | Out-Null

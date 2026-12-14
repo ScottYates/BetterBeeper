@@ -57,8 +57,8 @@ pub fn run() {
     // app again, and open no window.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if let Some(handover) = bb_core::update_apply::Handover::from_args(&args) {
-        bb_core::update_apply::apply(&handover, &bb_core::update_apply::ThisMachine);
-        return;
+        let outcome = bb_core::update_apply::apply(&handover, &bb_core::update_apply::ThisMachine);
+        std::process::exit(outcome.code);
     }
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
         Ok((backend, events)) => run_with(backend, events, Launch::default()),

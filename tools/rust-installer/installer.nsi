@@ -17,9 +17,12 @@
 ;
 ; Switches of the finished installer:
 ;   /S          install without showing anything
-;   /D=<path>   the folder to install into (must be the last switch)
-;   /RUN        start the app when a silent install is done; the updater
-;               uses it
+;   /D=<path>   the folder to install into (must be the last switch, and
+;               without quotes)
+;   /RUN        start the app when a silent install is done
+;
+; The app's own updater runs this installer with /S and /D= and starts
+; the app itself.
 
 Unicode true
 ManifestDPIAware true
