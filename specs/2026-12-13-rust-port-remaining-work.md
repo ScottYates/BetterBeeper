@@ -56,6 +56,7 @@ item that is not marked done.
 | rc.18 | Save attachments: menu entry and row button |
 | rc.19 | Picture menu: open, save, copy image, copy address |
 | rc.20 | Animated GIFs: three loops, pause and play from the menu |
+| rc.21 | A chat picture that is a GIF is not drawn |
 
 ## Stage 3: composer
 
@@ -185,11 +186,13 @@ parts of `thread.js`.
   for all of them (the ones drawn longest ago are read again when needed),
   one file read at a time. A GIF that cannot be read within the limits is
   named, not drawn, and is not given to the viewer.
-- [ ] 5.1b Chat and sender pictures, and the viewer, get the same check as
-  pictures in a thread: a GIF is not given to gpui's picture element
-  unchecked (see the rc.20 review).
-- [ ] 5.2 Video and audio rows: thumbnail or icon, duration, open in the
-  system player.
+- [x] 5.1b A chat or sender picture that is a GIF is not drawn (initials
+  are shown). The Electron app draws it. The viewer is only given a GIF
+  the thread read whole within its limits. Other kinds of picture still
+  go to gpui's picture element unchecked.
+- [x] 5.2 Video and audio rows: icon, name and size, opened in the system
+  player (Scott's choice; the Electron app plays a video in place). The
+  Electron app shows no duration and no thumbnail for a file row.
 - [x] 5.3 Save an attachment to a place the user chooses: "Download
   attachment" / "Download all (N)" in the message menu, and a save button
   on a file row. The Electron app shows no progress either; a toast says
@@ -200,8 +203,9 @@ parts of `thread.js`.
   such menu yet. Not checked on Windows: which apps accept the copied
   picture (gpui offers it as PNG, not as a bitmap).
   A video row has the save button already.
-- [ ] 5.4 Stickers, voice notes and link previews, as far as the Electron app
-  shows them.
+- [x] 5.4 Stickers, voice notes and link previews: the Electron app has no
+  special drawing for any of them. A sticker is a picture and a voice
+  note is a file row, here as there.
 
 ## Stage 6: people, new chat, jobs, tools
 
