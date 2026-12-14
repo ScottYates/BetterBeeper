@@ -1111,6 +1111,11 @@ impl ThreadView {
                         self.drafts.insert(left, typed);
                     }
                 }
+                // Signed out: what was typed belongs to the account that
+                // was left and does not wait for the next one.
+                if self.session.read(cx).phase() == crate::store::session::Phase::Connect {
+                    self.drafts.clear();
+                }
                 let draft = chat
                     .as_ref()
                     .and_then(|chat| self.drafts.get(chat).cloned())
@@ -2446,6 +2451,20 @@ impl Render for ThreadView {
             // left for the box to paste.
             // Up and Down in an empty or untouched box open and step an
             // edit. Otherwise they are the caret's.
+            // Tab moves on to the next control and types nothing, in the
+            // message box and in the search box alike.
+            .capture_action(cx.listener(
+                |_, _: &gpui_component::input::IndentInline, window, cx| {
+                    window.focus_next(cx);
+                    cx.stop_propagation();
+                },
+            ))
+            .capture_action(cx.listener(
+                |_, _: &gpui_component::input::OutdentInline, window, cx| {
+                    window.focus_prev(cx);
+                    cx.stop_propagation();
+                },
+            ))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.arrow_key(true, window, cx) {
                     cx.stop_propagation();
@@ -3132,6 +3151,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unsent_text_does_not_outlive_a_sign_out(cx: &mut TestAppContext) {
+        let (_f, session, thread, window) = view_with_own(cx);
+        // Text waiting in another chat, and text in the box.
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("for the first chat", window, cx)
+            })
+            .unwrap();
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("half a thought", window, cx)
+            })
+            .unwrap();
+
+        session.update(cx, |s, cx| s.sign_out(cx));
+        cx.run_until_parked();
+        window
+            .read_with(cx, |view, cx| {
+                assert_eq!(view.composer_text(cx), "");
+                assert!(view.drafts.is_empty(), "{:?}", view.drafts);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn deleting_asks_first(cx: &mut TestAppContext) {
         let (f, session, _thread, window) = view_with_own(cx);
         let deletes = || {
@@ -3597,6 +3647,30 @@ mod tests {
         click(&mut vcx, "composer-emoji");
         draw(&mut vcx);
         assert!(vcx.debug_bounds("composer-emoji-0").is_none());
+    }
+
+    #[gpui::test]
+    fn tab_leaves_the_message_box_and_types_nothing(cx: &mut TestAppContext) {
+        let (_f, _session, _thread, window) = view_with_own(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_composer_text("hello", window, cx);
+                view.focus_box(window, cx);
+            })
+            .unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(&vcx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "hello"
+        );
     }
 
     #[gpui::test]

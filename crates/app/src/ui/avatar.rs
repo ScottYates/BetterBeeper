@@ -3,7 +3,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{Div, FontWeight, ObjectFit, ParentElement, Styled, StyledImage, div, hsla, img, px};
+use gpui::{
+    Div, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Styled,
+    StyledImage, div, hsla, img, px,
+};
 
 /// Draws an avatar `size` pixels across.
 pub fn avatar(initials: &str, hue: u16, picture: Option<PathBuf>, size: f32) -> Div {
@@ -20,7 +23,59 @@ pub fn avatar(initials: &str, hue: u16, picture: Option<PathBuf>, size: f32) -> 
         .items_center()
         .justify_center();
     match picture {
-        Some(path) => circle.child(img(path).size(px(size)).object_fit(ObjectFit::Cover)),
+        Some(path) => {
+            // A file that cannot be read as a picture gives way to the
+            // initials.
+            let initials = initials.to_owned();
+            circle.child(
+                img(path)
+                    .size(px(size))
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(move || {
+                        div()
+                            .debug_selector(|| "avatar-initials".to_owned())
+                            .child(initials.clone())
+                            .into_any_element()
+                    }),
+            )
+        }
         None => circle.child(initials.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext, Window};
+
+    use super::*;
+
+    struct One(PathBuf);
+
+    impl Render for One {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            avatar("AB", 10, Some(self.0.clone()), 32.0)
+        }
+    }
+
+    #[gpui::test]
+    fn a_picture_that_cannot_be_read_gives_way_to_the_initials(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.png");
+        std::fs::write(&broken, b"this is not a picture").unwrap();
+        let window = cx.add_window(|_, _| One(broken));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let mut shown = false;
+        for _ in 0..200 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            if vcx.debug_bounds("avatar-initials").is_some() {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(shown, "the initials were never drawn");
     }
 }

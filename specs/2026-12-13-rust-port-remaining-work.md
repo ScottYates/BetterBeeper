@@ -81,6 +81,7 @@ publish; their tags stay.
 | rc.38 | Emoji button and tooltips at the message box |
 | rc.39 | Installer (setup.exe) beside the portable zip; icon in the program |
 | rc.40 | The app downloads and installs a newer build itself, installed or portable |
+| rc.41 | Four fixes from the sorted list: Tab in the message box, unsent text at sign-out, failed settings save, unreadable chat picture |
 
 ## Stage 3: composer
 
@@ -392,13 +393,14 @@ app, or plainly wrong:
 2. The notification sound setting does nothing on Windows; gpui's
    notification is always silent (rc.30).
 3. Typing still goes into the message box while the settings dialog or a
-   menu is open, and Tab types a tab character into a message (slice 3a).
-4. Unsent text stays in the box across a sign-out into the next account
-   (slice 3a).
-5. Settings: Save closes the dialog before the write is confirmed and a
-   failed write is silent; "Clear list" clears before the save (rc.2).
-6. A chat picture that fails to load shows an empty circle, not the
-   initials (rc.21).
+   menu is open (slice 3a). Fixed in rc.41: Tab no longer types a tab
+   character; it moves on to the next control.
+4. Fixed in rc.41: unsent text no longer stays across a sign-out.
+5. Settings: Save closes the dialog before the write is confirmed, and
+   "Clear list" clears before the save (rc.2). Fixed in rc.41: a write
+   that fails is said in a toast.
+6. Fixed in rc.41: a chat picture that cannot be read gives way to the
+   initials.
 7. AltGr characters do not start the quick filter, which matters on
    keyboards that need AltGr for letters (rc.14).
 8. Conversation search reaches a far match by reading every page between,

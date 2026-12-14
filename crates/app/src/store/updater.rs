@@ -349,6 +349,29 @@ pub mod tests {
         assert!(!data.join(UPDATE_DIR).exists());
     }
 
+    #[gpui::test]
+    fn settings_that_cannot_be_written_are_said_so(cx: &mut TestAppContext) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        // A folder where the settings file should be: no write can succeed.
+        let file = f.backend.service().dirs().data.join("settings.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(&file).unwrap();
+        let mut patch = serde_json::Map::new();
+        patch.insert("theme".to_owned(), json!("light"));
+        session.update(cx, |s, cx| s.save_settings(patch, cx));
+        until(cx, &session, |s| s.toast().is_some());
+        session.read_with(cx, |s, _| {
+            let toast = s.toast().unwrap();
+            assert!(toast.error);
+            assert!(
+                toast.text.starts_with("The settings could not be saved"),
+                "{}",
+                toast.text
+            );
+        });
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_helper_is_a_copy_of_the_app_started_with_the_handover() {

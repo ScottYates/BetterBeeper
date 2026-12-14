@@ -1453,6 +1453,15 @@ impl Session {
             let saved = work.await;
             this.update(cx, |this, cx| {
                 this.saving = false;
+                // A save that failed is said: the dialog is closed by now
+                // and what was chosen is not kept.
+                if let Some(Err(error)) = &saved {
+                    this.say(
+                        format!("The settings could not be saved: {error}"),
+                        true,
+                        cx,
+                    );
+                }
                 if let Some(next) = this.waiting_save.take() {
                     // What was just saved is already out of date here.
                     this.write_settings(next, cx);
