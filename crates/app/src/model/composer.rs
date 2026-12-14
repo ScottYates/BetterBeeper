@@ -84,7 +84,10 @@ pub fn pending_message(
 /// The most a pasted file may weigh, and a dropped one.
 pub const PASTE_LIMIT: u64 = 25 * 1024 * 1024;
 pub const DROP_LIMIT: u64 = 100 * 1024 * 1024;
-pub const ATTACH_TIP: &str = "Attach files";
+pub const ATTACH_TIP: &str = "Attach a file";
+pub const ATTACH_IMAGE_TIP: &str = "Attach an image";
+pub const EMOJI_TIP: &str = "Insert emoji";
+pub const SEND_TIP: &str = "Send (Enter)";
 pub const REMOVE_TIP: &str = "Remove";
 pub const DROP_HINT: &str = "Drop files to attach them";
 

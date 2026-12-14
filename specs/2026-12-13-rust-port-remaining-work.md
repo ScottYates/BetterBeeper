@@ -78,6 +78,7 @@ publish; their tags stay.
 | rc.35 | One request for a chat on opening |
 | rc.36 | Divider: double click and arrow keys |
 | rc.37 | Edit menu, search entries, full screen |
+| rc.38 | Emoji button and tooltips at the message box |
 
 ## Stage 3: composer
 
@@ -322,11 +323,14 @@ answers, work on stage 9.1. The questions:
   pass, rc.37: the menus and shortcuts of both `main.js` files. Missing
   and now ported: Search and Search Chats and Messages in the Chat
   menu, the Edit menu, Toggle Full Screen with F11. Left out on
-  purpose: Reload and the developer tools. Still to walk, file by
-  file:
-  `ui.js` (tooltip dwell and flip), `sidebar.js`, `thread.js`,
-  `viewer.js`, `proxy-config.js`, and the README's Configuration and
-  "Behaviours that are easy to break" sections.
+  purpose: Reload and the developer tools. Fourth pass, rc.38: every
+  function of `sidebar.js`, `thread.js`, `viewer.js`, `ui.js` and the
+  renderer's `main.js` was matched to the port, and every tooltip and
+  label text of the Electron app was looked for in the port. Missing
+  and now ported: the emoji button beside the message box, the second
+  attach button, and the tooltips of the box's buttons. Still to walk:
+  `proxy-config.js` and the README's Configuration and "Behaviours
+  that are easy to break" sections.
 - [ ] 9.2 Memory and start-up measurements against the Electron app.
 - [ ] 9.3 Deferred findings below are closed or reported.
 
@@ -905,3 +909,14 @@ Menus (rc.37), with its review:
 - The Edit menu's entries are never greyed out. With the keyboard in no
   text box they do nothing.
 - Not checked on a real desktop: full screen on Windows.
+
+Message box buttons (rc.38):
+- The attach button and the picture button open the same file dialog,
+  as in the Electron app.
+- An emoji put in with the button does not count as typing, so it does
+  not mark the chat read. The Electron app's does not either.
+- The picker closes on Escape, a pick, a press outside or a second
+  press of its button. The Electron app also closes it on any key.
+- The "Update available" dialog title and "Hide this message" were the
+  other texts not found; the first belongs to stage 8, the second is
+  "Hide message" here.
