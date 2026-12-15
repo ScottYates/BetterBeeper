@@ -28,6 +28,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 dirs = "6"
 open = "5"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp"] }
+# libmpv, which plays videos, is loaded from a file when one is opened.
+libloading = "0.8"
+# The copy of libmpv the Windows program carries is packed.
+flate2 = "1"
 
 [dev-dependencies]
 better-beeper-core = { path = "../core", features = ["test-support"] }
