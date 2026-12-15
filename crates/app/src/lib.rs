@@ -73,7 +73,7 @@ pub fn run() {
     // One copy at a time. Started while another copy runs, this one has
     // asked that one to show its window, and ends here.
     #[cfg(windows)]
-    if !platform::one_copy_windows::this_copy_runs() {
+    if !platform::one_copy_windows::this_copy_runs(model::one_copy::after_update(&args)) {
         return;
     }
     startup::mark("process");

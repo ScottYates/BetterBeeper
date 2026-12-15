@@ -35,11 +35,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART, GetCursorPos, GetMessageW, HICON,
-    ICONINFO, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW, MF_STRING, MSG, PostMessageW,
-    RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
-    SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    ICONINFO, IDI_APPLICATION, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, LoadIconW,
+    MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, ReplyMessage, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, ShowWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -253,6 +253,8 @@ unsafe extern "system" fn proc(
         Nothing,
         Orders(Vec<Order>),
         Open,
+        /// Another copy of the app asks for the main window.
+        Asked,
         Menu,
         Again,
         Leave,
@@ -274,7 +276,7 @@ unsafe extern "system" fn proc(
         }
         // The app was started again while it runs: its window is shown,
         // as at a click on the icon.
-        other if state.show != 0 && other == state.show => Next::Open,
+        other if state.show != 0 && other == state.show => Next::Asked,
         _ => Next::Nothing,
     })
     .unwrap_or(Next::Nothing);
@@ -286,6 +288,20 @@ unsafe extern "system" fn proc(
                 }
             }
             Next::Open => open(),
+            Next::Asked => {
+                // The answer is given only when the window can be shown:
+                // it is there and takes messages. The copy that asked
+                // then leaves. It is answered before the window is
+                // shown, so that it does not wait for that.
+                let main = with(|state| state.main).unwrap_or_default();
+                if IsWindow(Some(main)).as_bool() && !IsHungAppWindow(main).as_bool() {
+                    let answer = LRESULT(crate::platform::one_copy_windows::ANSWER);
+                    let _ = ReplyMessage(answer);
+                    open();
+                    return answer;
+                }
+                return LRESULT(0);
+            }
             Next::Menu => menu(window),
             Next::Again => show(),
             Next::Leave => remove(),

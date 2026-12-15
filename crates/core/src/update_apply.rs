@@ -15,6 +15,10 @@ use crate::update::Copy;
 
 /// The first argument of a helper run.
 pub const FLAG: &str = "--apply-update";
+/// The argument the helper starts the app with afterwards. The app
+/// then knows that the copy it may still find running is the one that
+/// is ending for the update, and waits for it to go.
+pub const AFTER_FLAG: &str = "--after-update";
 /// How long the helper waits for the app to be gone.
 pub const WAIT: Duration = Duration::from_secs(60);
 
@@ -298,7 +302,10 @@ impl Machine for ThisMachine {
     }
 
     fn start(&self, target: &Path) -> io::Result<()> {
-        std::process::Command::new(target).spawn().map(|_| ())
+        std::process::Command::new(target)
+            .arg(AFTER_FLAG)
+            .spawn()
+            .map(|_| ())
     }
 }
 

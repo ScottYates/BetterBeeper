@@ -7,24 +7,36 @@
 //! yet, or be ending and about to let the name go, so the second tries
 //! for a while.
 
+/// Whether the app was started by the update helper: its arguments,
+/// without the program's name, are that one flag.
+pub fn after_update(args: &[std::ffi::OsString]) -> bool {
+    matches!(args, [flag] if flag == bb_core::update_apply::AFTER_FLAG)
+}
+
 /// What a copy that found the name taken does in the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The other copy was asked to show its window: this one leaves.
     Leave,
-    /// This copy runs: the other one went away, or never answered. A
-    /// copy that hangs must not keep the app from being started.
+    /// This copy runs: the other one went away, or never answered. The
+    /// other copy answers only while its main window is there and takes
+    /// messages, so one that hangs or is ending does not keep the app
+    /// from being started.
     Run,
 }
 
-/// How often the other copy is tried, and how long between tries, in
-/// thousandths of a second. Three seconds in all.
+/// How often the other copy is tried: for about three seconds.
 pub const TRIES: u32 = 30;
+/// How often a copy started after an update tries for the name, which
+/// the copy that is ending still holds: for about fifteen seconds.
+pub const TRIES_AFTER_UPDATE: u32 = 150;
+/// How long between tries, in thousandths of a second.
 pub const PAUSE_MS: u64 = 100;
 
-/// Tries until the other copy has been asked (`ask` gives true) or the
+/// Tries until the other copy has answered (`ask` gives true) or the
 /// name could be taken after all (`claim` gives true). `pause` waits
-/// between tries.
+/// between tries. A copy started after an update passes an `ask` that
+/// is always false: it never leaves.
 pub fn settle(
     tries: u32,
     mut ask: impl FnMut() -> bool,
@@ -93,6 +105,38 @@ mod tests {
             || {},
         );
         assert_eq!((outcome, claimed.get()), (Outcome::Run, 2));
+    }
+
+    #[test]
+    fn the_other_copy_is_asked_before_the_name_is_tried() {
+        // Both would work: asking comes first, so the copy leaves.
+        let order = std::cell::RefCell::new(Vec::new());
+        let outcome = settle(
+            3,
+            || {
+                order.borrow_mut().push("ask");
+                true
+            },
+            || {
+                order.borrow_mut().push("claim");
+                true
+            },
+            || {},
+        );
+        assert_eq!((outcome, order.into_inner()), (Outcome::Leave, vec!["ask"]));
+        // With no tries at all the copy runs.
+        assert_eq!(settle(0, || true, || true, || {}), Outcome::Run);
+    }
+
+    #[test]
+    fn a_copy_started_after_an_update_is_known_by_its_one_argument() {
+        let args = |list: &[&str]| -> Vec<std::ffi::OsString> {
+            list.iter().map(std::ffi::OsString::from).collect()
+        };
+        assert!(after_update(&args(&["--after-update"])));
+        assert!(!after_update(&args(&[])));
+        assert!(!after_update(&args(&["--after-update", "more"])));
+        assert!(!after_update(&args(&["--apply-update"])));
     }
 
     #[test]

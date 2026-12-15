@@ -6,21 +6,34 @@
 //! The first copy holds a named mutex until its process ends. Windows
 //! lets go of it then, however the process ended. A second copy finds
 //! the first one's window (the hidden one that owns the icon in the
-//! notification area, which every copy has) and posts it a message. The
-//! first copy then shows its main window as a click on the icon would.
+//! notification area, which every copy has) and sends it a message. The
+//! first copy answers with `ANSWER` when its main window is there and
+//! takes messages, and then shows it as a click on the icon would. A
+//! copy that is ending or hangs gives no such answer, and neither does
+//! an older version or another program with a window of that class.
+//!
+//! A copy the update helper starts never leaves. The copy it replaces
+//! may still be ending, and would answer.
 //!
 //! The name is of the session: two people signed in to one machine each
 //! have their copy.
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
-    RegisterWindowMessageW,
+    AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, RegisterWindowMessageW,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::model::one_copy::{Outcome, PAUSE_MS, TRIES, settle};
+use crate::model::one_copy::{Outcome, PAUSE_MS, TRIES, TRIES_AFTER_UPDATE, settle};
+
+/// What a copy answers to the message when it will show its window.
+pub const ANSWER: isize = 0x4242_0001;
+/// How long an answer is waited for, in thousandths of a second.
+const ANSWER_WAIT_MS: u32 = 500;
 
 /// The class of the window every copy has. `tray_windows` makes it.
 pub const WINDOW_CLASS: PCWSTR = w!("BetterBeeperRustTray");
@@ -53,39 +66,75 @@ fn claim() -> bool {
     }
 }
 
-/// Asks the copy that runs to show its main window. False when it has
-/// no window to ask yet, or the message could not be posted.
+/// Takes a hold on the name whoever has it, until the process ends. A
+/// copy that runs although another did not let go is then still found
+/// by the next one.
+fn hold() {
+    unsafe {
+        let _ = CreateMutexW(None, false, NAME);
+    }
+}
+
+/// Asks the copy that runs to show its main window. True when one
+/// answered that it will. Every window of the class is asked in turn.
 fn ask() -> bool {
     unsafe {
         let message = show_message();
         if message == 0 {
             return false;
         }
-        let Ok(window) = FindWindowW(WINDOW_CLASS, PCWSTR::null()) else {
-            return false;
-        };
-        if window.is_invalid() {
-            return false;
+        let mut last: Option<HWND> = None;
+        // No more windows than could sensibly be there.
+        for _ in 0..16 {
+            let Ok(window) = FindWindowExW(None, last, WINDOW_CLASS, PCWSTR::null()) else {
+                return false;
+            };
+            if window.is_invalid() {
+                return false;
+            }
+            // This copy was just started by the user and may bring a
+            // window to the front. It passes that on to the other copy.
+            let mut process = 0u32;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            if process != 0 {
+                let _ = AllowSetForegroundWindow(process);
+            }
+            let mut answer = 0usize;
+            let sent = SendMessageTimeoutW(
+                window,
+                message,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                ANSWER_WAIT_MS,
+                Some(&mut answer),
+            );
+            if sent.0 != 0 && answer as isize == ANSWER {
+                return true;
+            }
+            last = Some(window);
         }
-        // This copy was just started by the user and may bring a window
-        // to the front. It passes that on to the copy that runs.
-        let mut process = 0u32;
-        GetWindowThreadProcessId(window, Some(&mut process));
-        if process != 0 {
-            let _ = AllowSetForegroundWindow(process);
-        }
-        PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)).is_ok()
+        false
     }
 }
 
 /// Called once, when the app starts. True when this copy is to run.
-/// False when another copy runs and was asked to show its window: this
-/// one then ends without opening anything.
-pub fn this_copy_runs() -> bool {
+/// False when another copy runs and answered that it will show its
+/// window: this one then ends without opening anything. `after_update`
+/// says the update helper started this copy.
+pub fn this_copy_runs(after_update: bool) -> bool {
     if claim() {
         return true;
     }
-    settle(TRIES, ask, claim, || {
-        std::thread::sleep(std::time::Duration::from_millis(PAUSE_MS))
-    }) == Outcome::Run
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(PAUSE_MS));
+    let outcome = if after_update {
+        settle(TRIES_AFTER_UPDATE, || false, claim, pause)
+    } else {
+        settle(TRIES, ask, claim, pause)
+    };
+    if outcome == Outcome::Leave {
+        return false;
+    }
+    hold();
+    true
 }

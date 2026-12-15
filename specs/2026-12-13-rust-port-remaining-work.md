@@ -1439,18 +1439,26 @@ rc.52, from the review, not fixed:
 rc.53, one copy at a time.
 - On Windows the first copy holds a named mutex of the session
   (`Local\BetterBeeperRust.OneCopy`) until its process ends. A copy
-  started while it runs posts a message to the first copy's hidden
+  started while it runs sends a message to the first copy's hidden
   window (the one that owns the icon in the notification area) and
-  ends. The first copy shows its main window as a click on the icon
-  would: out of the notification area, restored if minimized, and to
-  the front.
-- The second copy tries for three seconds. The first may still be
-  starting, with no window to ask, or be ending. If the first never
-  answers and never lets the name go, the second runs: a copy that
-  hangs does not keep the app from being started.
+  waits half a second for the answer.
+- The first copy answers only when its main window is there and takes
+  messages. It then shows that window as a click on the icon would: out
+  of the notification area, restored if minimized, and to the front.
+  The second copy ends when it has that answer.
+- A copy that is ending or hangs does not answer. Neither does an older
+  version or the demo. The second copy tries for about three seconds,
+  taking the name if it has come free, and then runs. It holds the name
+  from then on, so the next start finds it.
 - The update helper (`--apply-update`) and the video self-test are not
-  held to one copy. The helper starts the app again only when the old
-  copy's file is free, which is after its process has ended.
+  held to one copy. The helper starts the app with `--after-update`.
+  That copy never leaves: it waits up to fifteen seconds for the name
+  and then runs. The copy it replaces may still be ending when the
+  helper could not wait for its file (a file that cannot be written).
+  This holds from an update that starts at rc.53; the helper of an
+  older copy does not pass the argument.
+- A first copy that runs as administrator, or as another user in the
+  same session, is not reached: a second copy runs beside it.
 - Not run on a Windows desktop. The Windows calls are checked for
   types; when the second copy leaves or runs is tested
   (`model::one_copy`).
@@ -1458,7 +1466,9 @@ rc.53, one copy at a time.
 - To look at on Windows: start the app twice (one window, brought to
   the front); start it while the window is in the notification area;
   start it right after Quit; "Restart and install" still brings the app
-  back.
+  back; a start from a script may only flash the taskbar button.
+
+Known to fail now and then:
 - `refreshing_a_chat_puts_the_peoples_new_names_on_its_messages` failed
   once on the Linux runner for rc.52 and passes about 39 times in 40
   here on one core. The test is older than rc.52. Not traced to its
