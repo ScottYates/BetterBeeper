@@ -1459,3 +1459,11 @@ rc.53, one copy at a time.
   the front); start it while the window is in the notification area;
   start it right after Quit; "Restart and install" still brings the app
   back.
+- `refreshing_a_chat_puts_the_peoples_new_names_on_its_messages` failed
+  once on the Linux runner for rc.52 and passes about 39 times in 40
+  here on one core. The test is older than rc.52. Not traced to its
+  end: the new names are put on the held messages first and the toast
+  the test waits for comes after the store was written, and in between
+  the sync that "refresh" queues can bring the messages again as Beeper
+  has them, with the old names. If that is the cause, the app has the
+  same gap: a refresh could show old names until the next one.
