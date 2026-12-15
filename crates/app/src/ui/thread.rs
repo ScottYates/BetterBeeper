@@ -2069,12 +2069,22 @@ impl Render for ThreadView {
                 "thread-list-frame",
                 &self.list,
                 &self.drag,
+                // The space above the first row and under the last is part
+                // of those rows. As padding of the list it is counted by
+                // gpui and not by the scroll bar, and the two then disagree
+                // about where the end is.
                 list(
                     self.list.clone(),
-                    cx.processor(|this, ix: usize, _, cx| this.render_item(ix, cx)),
+                    cx.processor(|this, ix: usize, _, cx| {
+                        let last = this.store.read(cx).items().len().saturating_sub(1);
+                        div()
+                            .when(ix == 0, |row| row.pt(px(10.)))
+                            .when(ix == last, |row| row.pb(px(10.)))
+                            .child(this.render_item(ix, cx))
+                            .into_any_element()
+                    }),
                 )
-                .flex_1()
-                .py(px(10.)),
+                .flex_1(),
                 cx,
             )
             .into_any_element(),
@@ -4338,6 +4348,65 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_drag_at_the_newest_message_leaves_the_chat_following_new_ones(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        cx.update(gpui_component::init);
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| ThreadView::new(thread, session, avatars, window, cx)
+        });
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let frame = vcx.debug_bounds("thread-list-frame").expect("the frame");
+        let offset = |vcx: &mut gpui::VisualTestContext| {
+            use gpui_component::scroll::ScrollbarHandle;
+            window
+                .update(vcx, |view, _, _| {
+                    f32::from(ScrollbarHandle::offset(&view.list).y)
+                })
+                .unwrap()
+        };
+        let at_bottom = offset(&mut vcx);
+        // The pointer goes up a little: there is nothing further down, so
+        // the list stays where it is.
+        let none = gpui::Modifiers::default();
+        let right = gpui::MouseButton::Right;
+        let from = frame.center();
+        let to = gpui::point(from.x, from.y - px(30.));
+        vcx.simulate_mouse_down(from, right, none);
+        vcx.simulate_mouse_move(to, Some(right), none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_up(to, right, none);
+        draw(&mut vcx);
+        assert_eq!(offset(&mut vcx), at_bottom, "nothing is hidden at the end");
+        // A message that arrives now is shown.
+        let items = thread.read_with(&vcx, |t, _| t.items().len());
+        f.deliver("c1", json!({"id": "new-1", "senderID": "x", "text": "fresh", "timestamp": chrono::Utc::now().timestamp_millis()}));
+        until(&mut vcx, &thread, |t| t.items().len() > items);
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let row = vcx
+            .debug_bounds("row-new-1")
+            .expect("the new message is drawn");
+        assert!(
+            row.origin.y + row.size.height <= frame.origin.y + frame.size.height,
+            "the new message is in view: {row:?} in {frame:?}"
+        );
+    }
+
+    #[gpui::test]
     fn a_jump_puts_the_message_at_the_top_whichever_way_it_goes(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_app(cx);
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
@@ -4450,18 +4519,23 @@ mod tests {
         assert_eq!(follow, Some(docked_rect(&shifted, (420, 560))));
         let corner = docked_rect(&shifted, (420, 560));
 
-        // Pulled off: it stays there, and the place is saved a moment later.
+        // Pulled off. Nothing is decided while it is still moving.
         let away = Rect {
             x: 40,
             y: 60,
             width: 500,
             height: 400,
         };
-        assert_eq!(cx.update(|cx| results::moved(away, cx)), None);
-        assert_eq!(cx.update(results::place), Some((away, false)));
-        assert_eq!(saved(cx), None, "not saved while it is still moving");
+        let on_the_way = Rect { x: 300, ..away };
+        cx.update(|cx| results::moved(on_the_way, cx));
+        cx.update(|cx| results::moved(away, cx));
+        assert_eq!(cx.update(results::place), Some((corner, true)));
+        assert_eq!(saved(cx), None);
+        // At rest it is off the dock, and that is saved.
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert_eq!(cx.update(results::place), Some((away, false)));
         until(cx, &session, |s| {
             s.settings().search_results_bounds.is_some()
         });
@@ -4474,6 +4548,13 @@ mod tests {
         );
         // The main window moves: the window that was pulled off stays.
         assert_eq!(cx.update(|cx| results::main_moved(main, cx)), None);
+        // A minimized main window is not a place to go to.
+        let gone = Rect {
+            x: -32000,
+            y: -32000,
+            ..main
+        };
+        assert_eq!(cx.update(|cx| results::main_moved(gone, cx)), None);
 
         // Closed and opened again: where it was left, at its size.
         close(cx);
@@ -4481,17 +4562,19 @@ mod tests {
         assert_eq!(cx.update(results::place), Some((away, false)));
         assert_eq!(cx.update(results::window_rect), Some(away));
 
-        // Dropped near its corner: it docks, and is put onto the corner.
+        // Dropped near its corner: once at rest it docks, and is to be put
+        // onto the corner.
         let corner_here = docked_rect(&main, (500, 400));
         let near = Rect {
             x: corner_here.x + 10,
             y: corner_here.y - 10,
             ..corner_here
         };
-        assert_eq!(cx.update(|cx| results::moved(near, cx)), Some(corner_here));
-        assert_eq!(cx.update(results::place), Some((corner_here, true)));
+        cx.update(|cx| results::moved(near, cx));
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert_eq!(cx.update(results::place), Some((corner_here, true)));
         until(cx, &session, |s| {
             s.settings()
                 .search_results_bounds
@@ -4502,7 +4585,27 @@ mod tests {
                     docked: true,
                 })
         });
-        let _ = corner;
+
+        // A report that follows a move by the app is where the window is,
+        // not a move by hand: nothing is undocked and nothing is saved.
+        cx.update(results::expect_report);
+        let reported = Rect {
+            x: corner_here.x + 9,
+            y: corner_here.y + 30,
+            ..corner_here
+        };
+        cx.update(|cx| results::moved(reported, cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert_eq!(cx.update(results::place), Some((reported, true)));
+        assert_eq!(
+            saved(cx),
+            Some(Saved {
+                rect: corner_here,
+                docked: true
+            })
+        );
         close(cx);
     }
 

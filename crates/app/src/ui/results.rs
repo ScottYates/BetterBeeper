@@ -36,10 +36,7 @@ impl ResultsView {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         // Moved or sized, by hand or by the app.
         cx.observe_window_bounds(window, |_, window, cx| {
-            let now = rect_of(window.bounds());
-            if let Some(rect) = moved(now, cx) {
-                crate::platform::window::move_to(window, rect);
-            }
+            moved(rect_of(window.bounds()), cx);
         })
         .detach();
         ResultsView {
@@ -89,8 +86,8 @@ impl Render for ResultsView {
                 self.scrolled.handle.scroll_to_item(index);
             }
         }
-        // The window has no title bar of the system's: this row is what
-        // it is moved by, and it has the button that closes it.
+        // Under the system's title bar, which moves and closes the window:
+        // whose matches these are, and how many.
         let header = div()
             .id("results-header")
             .flex()
@@ -102,9 +99,6 @@ impl Render for ResultsView {
             .border_b_1()
             .border_color(color(t.border))
             .bg(color(t.bg_elev))
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                window.start_window_move();
-            })
             .child(
                 div()
                     .flex_1()
@@ -122,28 +116,6 @@ impl Render for ResultsView {
                             .text_color(color(t.text_dim))
                             .child(results.summary.clone()),
                     ),
-            )
-            .child(
-                div()
-                    .id("results-close")
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_color(color(t.text_dim))
-                    .hover(|style| style.bg(color(t.bg_hover)))
-                    .child("\u{2715}")
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, window, cx| {
-                        // This window is the one being drawn, so it is
-                        // taken down directly.
-                        let state = cx.default_global::<Open>();
-                        state.generation += 1;
-                        state.opening = false;
-                        state.handle = None;
-                        window.remove_window();
-                    }),
             );
         let rows = results.lines.iter().enumerate().map(|(index, line)| {
             let current = results.current.as_deref() == Some(line.id.as_str());
@@ -249,6 +221,12 @@ struct Open {
     /// Where the app last put the window or last found it. A report of
     /// this place is not a move by hand.
     put: Option<Rect>,
+    /// Where the window last said it was.
+    latest: Option<Rect>,
+    /// Until when a report is the answer to a move by the app. The window
+    /// system puts a window a few pixels from where it was asked to, and
+    /// that is not the person moving it.
+    expecting: Option<std::time::Instant>,
     /// Where the main window was last seen.
     main: Option<Rect>,
     session: Option<Entity<Session>>,
@@ -259,8 +237,11 @@ struct Open {
 
 impl Global for Open {}
 
-/// How long the window has to rest before its place is saved.
-const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the window has to rest before it is decided where it is:
+/// docked or not, and what to save. Not while it is being dragged.
+const REST: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long after a move by the app a report is taken for its answer.
+const ANSWER: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Whether the results window is on screen or on its way.
 pub fn is_open(cx: &mut App) -> bool {
@@ -304,53 +285,104 @@ pub fn window_rect(cx: &mut App) -> Option<Rect> {
         .ok()
 }
 
-/// The results window is at `now`, moved or sized by hand or by the app.
-/// What it is now is kept, and saved once it rests. Gives the place to
-/// move it to when it docked onto its corner.
-pub fn moved(now: Rect, cx: &mut App) -> Option<Rect> {
+/// The results window says it is at `now`, moved or sized by hand or by
+/// the app. What that means is decided once it rests.
+pub fn moved(now: Rect, cx: &mut App) {
     let state = cx.default_global::<Open>();
-    let main = state.main?;
-    let kept = results_window::after_move(&now, state.put.as_ref(), state.docked, &main)?;
-    state.docked = kept.docked;
-    state.put = Some(kept.rect);
+    state.latest = Some(now);
     state.moves += 1;
-    let (mine, session) = (state.moves, state.session.clone());
+    let mine = state.moves;
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(SAVE_AFTER).await;
+        cx.background_executor().timer(REST).await;
         cx.update(|cx| {
-            let state = cx.default_global::<Open>();
-            if state.moves != mine {
-                return;
-            }
-            if let Some(session) = session {
-                session.update(cx, |session, cx| session.save_settings(kept.patch(), cx));
+            if cx.default_global::<Open>().moves == mine {
+                rested(cx);
             }
         });
     })
     .detach();
-    (kept.rect != now).then_some(kept.rect)
+}
+
+/// A move by the app is on its way: the next report is its answer.
+fn expect(cx: &mut App) {
+    let until = cx.background_executor().now() + ANSWER;
+    cx.default_global::<Open>().expecting = Some(until);
+}
+
+/// As after a move by the app, for tests: the test window does not move.
+#[cfg(test)]
+pub fn expect_report(cx: &mut App) {
+    expect(cx);
+}
+
+/// Moves the window, where the window system lets the app.
+fn put_at(rect: Rect, cx: &mut App) {
+    let Some(handle) = cx.default_global::<Open>().handle else {
+        return;
+    };
+    if crate::platform::window::CAN_MOVE {
+        expect(cx);
+    }
+    handle
+        .update(cx, |_, window, _| {
+            crate::platform::window::move_to(window, rect)
+        })
+        .ok();
+}
+
+/// The window has come to rest. Decides whether it is docked, puts it
+/// onto its corner if it was dropped near it, and saves what it is.
+fn rested(cx: &mut App) {
+    let now = cx.background_executor().now();
+    let state = cx.default_global::<Open>();
+    let (Some(at), Some(main)) = (state.latest, state.main) else {
+        return;
+    };
+    if state.expecting.take().is_some_and(|until| now <= until) {
+        // The answer to a move by the app: this is where the window is.
+        state.put = Some(at);
+        return;
+    }
+    let Some(kept) = results_window::after_move(&at, state.put.as_ref(), state.docked, &main)
+    else {
+        return;
+    };
+    state.docked = kept.docked;
+    state.put = Some(kept.rect);
+    let session = state.session.clone();
+    if kept.rect != at {
+        put_at(kept.rect, cx);
+    }
+    if let Some(session) = session {
+        session.update(cx, |session, cx| session.save_settings(kept.patch(), cx));
+    }
 }
 
 /// The main window is at `main` now. Gives the place a docked results
 /// window goes to, and moves it there.
 pub fn main_moved(main: Rect, cx: &mut App) -> Option<Rect> {
+    // A minimized window reports a place far off the screen.
+    if crate::model::window::looks_minimized(
+        main.x as f32,
+        main.y as f32,
+        main.width as f32,
+        main.height as f32,
+    ) {
+        return None;
+    }
     let state = cx.default_global::<Open>();
     state.main = Some(main);
     if !state.docked {
         return None;
     }
-    let handle = state.handle?;
+    state.handle?;
     let was = state.put?;
     let rect = results_window::docked_rect(&main, (was.width, was.height));
     if rect == was {
         return None;
     }
     state.put = Some(rect);
-    handle
-        .update(cx, |_, window, _| {
-            crate::platform::window::move_to(window, rect)
-        })
-        .ok();
+    put_at(rect, cx);
     Some(rect)
 }
 
@@ -420,13 +452,20 @@ pub fn open(search: Entity<ThreadSearch>, main: Main, cx: &mut App) {
                     state.handle = Some(handle);
                     state.docked = place.docked;
                     state.put = Some(place.rect);
+                    state.latest = None;
+                    state.expecting = None;
                     state.main = Some(main.rect);
                     state.session = Some(main.session.clone());
                     // It stays over the main window and has no button of
-                    // its own on the taskbar.
+                    // its own on the taskbar. It is put where it belongs
+                    // once more: the window system opens a framed window
+                    // a little off from where it was asked to.
+                    if crate::platform::window::CAN_MOVE {
+                        expect(cx);
+                    }
                     handle
                         .update(cx, |_, window, _| {
-                            crate::platform::window::adopt(window, main.native)
+                            crate::platform::window::adopt(window, main.native, place.rect)
                         })
                         .ok();
                 }

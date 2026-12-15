@@ -49,9 +49,12 @@ impl Drag {
     }
 
     /// The click was taken, by a menu inside another one's area. The
-    /// outer one then finds no click.
+    /// outer one then finds no click. The press itself ends at the
+    /// release like any other.
     pub fn spent(&self) {
-        self.release();
+        if let Some(press) = self.0.borrow_mut().as_mut() {
+            press.dragged = true;
+        }
     }
 
     fn pressed(&self) -> bool {

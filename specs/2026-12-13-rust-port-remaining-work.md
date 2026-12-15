@@ -1154,3 +1154,18 @@ Not seen on a real desktop, any of it: the look of the scroll bars, the
 feel of the drag, and all of the results window's Windows part (owning,
 following the main window, the snap). On systems other than Windows the
 results window opens in its corner but does not follow the main window.
+
+rc.43, from the review, not fixed:
+- The results window is created shown and then hidden, made the main
+  window's own and shown again. A short blink and a taskbar button that
+  comes and goes are to be expected.
+- On monitors with different scaling the docked place is off: gpui counts
+  each window in pixels of its own scale.
+- While the right button is held at the top of a chat and older messages
+  arrive, the next move of the pointer goes to the top of the new page.
+- No test sees a scroll bar drawn; CI's screenshot shows both. Nothing
+  tests the Windows calls. The check against a feedback loop between the
+  app's moves and the window's reports is a time window of one second,
+  not a proof.
+- The header inside the results window still names the chat and counts
+  the matches under the system's title bar, which says "Matches".

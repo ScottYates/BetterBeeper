@@ -1353,9 +1353,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_chat_list_scrolls_with_the_right_button_held_and_has_a_scroll_bar(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_chat_list_scrolls_with_the_right_button_held(cx: &mut TestAppContext) {
         let f = Fixture::signed_in_with_chats(cx, 150);
         let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
