@@ -56,6 +56,11 @@ pub struct ThreadView {
     session: Entity<Session>,
     avatars: Entity<Avatars>,
     list: ListState,
+    /// The list's right-button press: a drag scrolls, a click is a menu.
+    drag: crate::ui::scroll::Drag,
+    /// The first row that showed at the last draw, to see the top being
+    /// reached by the scroll bar or a drag. gpui only tells of the wheel.
+    first_shown: Option<usize>,
     /// The chat and the items the list was last told about.
     listed_chat: Option<String>,
     listed: Vec<(String, u64)>,
@@ -182,6 +187,7 @@ impl ThreadView {
         })
         .detach();
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
+        let drag = crate::ui::scroll::Drag::new();
         let weak = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
             let first = event.visible_range.start;
@@ -266,6 +272,8 @@ impl ThreadView {
             session,
             avatars,
             list,
+            drag,
+            first_shown: None,
             listed_chat: None,
             listed: Vec::new(),
             focus: cx.focus_handle(),
@@ -1061,6 +1069,7 @@ impl ThreadView {
         }
         self.was_editing = editing;
         if chat != self.listed_chat {
+            self.first_shown = None;
             self.popup = None;
             self.picture_menu = None;
             self.emoji_open = false;
@@ -1161,6 +1170,17 @@ impl ThreadView {
         self.drop_drafts_when_signed_out(cx);
         self.listed = fresh;
         cx.notify();
+    }
+
+    /// Looks at where the list stands at a draw. Moving it by the scroll bar
+    /// or by a drag does not call the scroll handler, so reaching the top
+    /// that way is seen here.
+    fn watch_top(&mut self, cx: &mut Context<Self>) {
+        let first = self.list.logical_scroll_top().item_ix;
+        let was = self.first_shown.replace(first);
+        if first == 0 && was.is_some_and(|was| was > 0) {
+            self.scrolled_to(0, cx);
+        }
     }
 
     /// The list was scrolled so that item `first` is the first one visible.
@@ -1386,15 +1406,21 @@ impl ThreadView {
                         open: attachment.open,
                         at: (0.0, 0.0),
                     };
+                    // At the release, and only when the press did not
+                    // travel: holding the right button and dragging
+                    // scrolls the list.
                     let picture = picture
                         .debug_selector(|| format!("picture-{}-{n}", row.id))
-                        .on_mouse_down(
+                        .on_mouse_up(
                             gpui::MouseButton::Right,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                                if !this.drag.clicked() {
+                                    return;
+                                }
                                 let at = (f32::from(event.position.x), f32::from(event.position.y));
                                 this.open_picture_menu(PictureMenu { at, ..menu.clone() }, cx);
                                 // The message's own menu stays shut.
-                                cx.stop_propagation();
+                                this.drag.spent();
                             }),
                         );
                     return match view {
@@ -1740,12 +1766,14 @@ impl ThreadView {
         };
         line.group("msg-row")
             .debug_selector(|| format!("row-{}", row.id))
-            .on_mouse_down(
+            .on_mouse_up(
                 gpui::MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                    if !this.drag.clicked() {
+                        return;
+                    }
                     let at = (f32::from(event.position.x), f32::from(event.position.y));
                     this.open_menu(&id, at, cx);
-                    cx.stop_propagation();
                 }),
             )
             .into_any_element()
@@ -1773,6 +1801,7 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_top(cx);
         let t = tokens(cx);
         let store = self.store.read(cx);
         let status = store.status();
@@ -2036,12 +2065,18 @@ impl Render for ThreadView {
             (ThreadStatus::Failed, true) => note(FAILED_TEXT),
             (ThreadStatus::Empty, _) => div().flex_1().into_any_element(),
             (ThreadStatus::Ready, true) => note(EMPTY_TEXT),
-            (ThreadStatus::Ready | ThreadStatus::Failed, false) => list(
-                self.list.clone(),
-                cx.processor(|this, ix: usize, _, cx| this.render_item(ix, cx)),
+            (ThreadStatus::Ready | ThreadStatus::Failed, false) => crate::ui::scroll::frame(
+                "thread-list-frame",
+                &self.list,
+                &self.drag,
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, ix: usize, _, cx| this.render_item(ix, cx)),
+                )
+                .flex_1()
+                .py(px(10.)),
+                cx,
             )
-            .flex_1()
-            .py(px(10.))
             .into_any_element(),
         };
 
@@ -3877,6 +3912,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_right_click_opens_the_menu_and_a_right_drag_scrolls_instead(cx: &mut TestAppContext) {
+        let (_f, _session, _thread, window) = view_with_own(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("thread-list-frame").is_some());
+        let row = vcx.debug_bounds("row-mine").expect("the row is drawn");
+        let none = gpui::Modifiers::default();
+        let right = gpui::MouseButton::Right;
+        let menu = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .read_with(vcx, |view, _| view.popup().is_some())
+                .unwrap()
+        };
+        // Pressed, dragged and released: no menu.
+        let away = gpui::point(row.center().x, row.center().y - px(60.));
+        vcx.simulate_mouse_down(row.center(), right, none);
+        draw(&mut vcx);
+        assert!(!menu(&mut vcx), "the menu waits for the release");
+        vcx.simulate_mouse_move(away, Some(right), none);
+        vcx.simulate_mouse_up(away, right, none);
+        draw(&mut vcx);
+        assert!(!menu(&mut vcx), "a drag is not a click");
+        // Pressed and released in place: the menu.
+        let row = vcx.debug_bounds("row-mine").expect("the row is drawn");
+        vcx.simulate_mouse_down(row.center(), right, none);
+        vcx.simulate_mouse_up(row.center(), right, none);
+        draw(&mut vcx);
+        assert!(menu(&mut vcx));
+    }
+
+    #[gpui::test]
     fn deleting_here_the_message_that_is_edited_ends_the_edit(cx: &mut TestAppContext) {
         let (_f, _session, thread, window) = view_with_own(cx);
         window
@@ -4209,6 +4281,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dragging_the_list_to_its_top_asks_for_older_messages(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        cx.update(gpui_component::init);
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| ThreadView::new(thread, session, avatars, window, cx)
+        });
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        let service = f.backend.service().clone();
+        f.block_on(service.history_drain());
+        until(cx, &thread, |t| t.has_more());
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        draw(&mut vcx);
+        // The chat opens at its newest message, with older ones above.
+        let first = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .update(vcx, |view, _, _| view.list.logical_scroll_top().item_ix)
+                .unwrap()
+        };
+        assert!(first(&mut vcx) > 0, "the view starts below the top");
+        assert!(!thread.read_with(&vcx, |t, _| t.loading_older()));
+        let before = thread.read_with(&vcx, |t, _| t.items().len());
+        let frame = vcx.debug_bounds("thread-list-frame").expect("the frame");
+        let none = gpui::Modifiers::default();
+        let right = gpui::MouseButton::Right;
+        // Drag after drag from the upper part of the list to its lower
+        // part: the list follows the pointer until its top shows.
+        let from = gpui::point(frame.center().x, frame.origin.y + px(40.));
+        let to = gpui::point(from.x, frame.origin.y + frame.size.height - px(40.));
+        for _ in 0..12 {
+            vcx.simulate_mouse_down(from, right, none);
+            vcx.simulate_mouse_move(gpui::point(from.x, from.y + px(10.)), Some(right), none);
+            draw(&mut vcx);
+            vcx.simulate_mouse_move(to, Some(right), none);
+            draw(&mut vcx);
+            vcx.simulate_mouse_up(to, right, none);
+            draw(&mut vcx);
+            if thread.read_with(&vcx, |t, _| t.items().len() > before || t.loading_older()) {
+                break;
+            }
+        }
+        // Older messages are fetched and put above.
+        until(&mut vcx, &thread, |t| t.items().len() > before);
+    }
+
+    #[gpui::test]
     fn a_jump_puts_the_message_at_the_top_whichever_way_it_goes(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_app(cx);
         let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
@@ -4404,6 +4533,11 @@ mod tests {
             gpui::MouseButton::Right,
             gpui::Modifiers::default(),
         );
+        vcx.simulate_mouse_up(
+            place.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
         vcx.run_until_parked();
         let (menu, popup) = window
             .update(&mut vcx, |view, _, _| {
@@ -4586,6 +4720,11 @@ mod tests {
             gpui::MouseButton::Right,
             gpui::Modifiers::default(),
         );
+        vcx.simulate_mouse_up(
+            first.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
         vcx.run_until_parked();
         vcx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -4615,6 +4754,11 @@ mod tests {
 
         // The still one has the plain menu.
         vcx.simulate_mouse_down(
+            second.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
             second.center(),
             gpui::MouseButton::Right,
             gpui::Modifiers::default(),

@@ -12,6 +12,7 @@ pub mod network_badge;
 pub mod new_chat;
 pub mod results;
 pub mod rich_text;
+pub mod scroll;
 pub mod settings;
 pub mod share;
 pub mod shell;

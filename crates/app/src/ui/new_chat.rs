@@ -25,6 +25,7 @@ pub struct NewChatDialog {
     search: Entity<InputState>,
     /// The dialog as a whole, to tell when the keyboard leaves it.
     focus: gpui::FocusHandle,
+    scroll: crate::ui::scroll::Scrolled,
 }
 
 impl NewChatDialog {
@@ -59,6 +60,7 @@ impl NewChatDialog {
         // Typing goes to the search, as in the Electron dialog.
         search.update(cx, |input, cx| input.focus(window, cx));
         Self {
+            scroll: crate::ui::scroll::Scrolled::default(),
             session,
             avatars,
             store,
@@ -261,13 +263,18 @@ impl Render for NewChatDialog {
                     .child(line(status)),
             )
             .child(
-                div()
-                    .id("new-chat-results")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .children(rows),
+                self.scroll.frame(
+                    "new-chat-frame",
+                    div()
+                        .id("new-chat-results")
+                        .track_scroll(&self.scroll.handle)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .children(rows),
+                    cx,
+                ),
             )
             .child(
                 div()

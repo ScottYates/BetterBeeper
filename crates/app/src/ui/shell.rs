@@ -27,6 +27,9 @@ pub enum Showing {
 }
 
 pub struct Shell {
+    /// The scroll state of the two panels the shell draws itself.
+    tools_scroll: crate::ui::scroll::Scrolled,
+    members_scroll: crate::ui::scroll::Scrolled,
     session: Entity<Session>,
     connect: Entity<ConnectScreen>,
     main: Entity<MainLayout>,
@@ -196,6 +199,8 @@ impl Shell {
             settings: None,
             share: None,
             new_chat: None,
+            tools_scroll: crate::ui::scroll::Scrolled::default(),
+            members_scroll: crate::ui::scroll::Scrolled::default(),
             avatars,
             focus,
             thread,
@@ -635,7 +640,7 @@ impl Render for Shell {
             .with_priority(1)
         }));
         // The list of MCP tools.
-        let tools = crate::ui::mcp_tools::panel(&self.session, cx);
+        let tools = crate::ui::mcp_tools::panel(&self.session, &self.tools_scroll, cx);
         let root = root.children(tools.map(|panel| {
             deferred(
                 div()
@@ -664,7 +669,8 @@ impl Render for Shell {
             .with_priority(1)
         }));
         // The list of people, on the same kind of layer.
-        let members = crate::ui::members::panel(&self.session, &self.avatars, cx);
+        let members =
+            crate::ui::members::panel(&self.session, &self.avatars, &self.members_scroll, cx);
         let root = root.children(members.map(|panel| {
             deferred(
                 div()

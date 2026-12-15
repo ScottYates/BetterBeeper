@@ -13,7 +13,11 @@ use crate::ui::button::{Kind, button};
 use crate::ui::theme::{color, tokens};
 
 /// The dialog, when the session says the list is open.
-pub fn panel(session: &Entity<Session>, cx: &mut App) -> Option<AnyElement> {
+pub fn panel(
+    session: &Entity<Session>,
+    scroll: &crate::ui::scroll::Scrolled,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let t = tokens(cx);
     let list = session.read(cx).tools()?.clone();
     let note = |text: String| {
@@ -54,35 +58,40 @@ pub fn panel(session: &Entity<Session>, cx: &mut App) -> Option<AnyElement> {
                     .child(TITLE),
             )
             .child(
-                div()
-                    .id("tools-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .when(list.loading, |body| body.child(note(LOADING.to_owned())))
-                    .when(!list.loading && count == 0, |body| {
-                        body.child(note(NONE.to_owned()))
-                    })
-                    .when(count > 0, |body| {
-                        body.child(note(mcp_tools::heading(count)))
-                    })
-                    .children(list.rows.into_iter().map(|row| {
-                        let selector = row.name.clone();
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .debug_selector(move || format!("tool-{selector}"))
-                            .child(div().font_weight(FontWeight::MEDIUM).child(row.name))
-                            .when(!row.description.is_empty(), |item| {
-                                item.child(
-                                    div()
-                                        .text_size(px(t.scaled(12.)))
-                                        .text_color(color(t.text_dim))
-                                        .child(row.description),
-                                )
-                            })
-                    })),
+                scroll.frame(
+                    "tools-frame",
+                    div()
+                        .id("tools-list")
+                        .track_scroll(&scroll.handle)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .when(list.loading, |body| body.child(note(LOADING.to_owned())))
+                        .when(!list.loading && count == 0, |body| {
+                            body.child(note(NONE.to_owned()))
+                        })
+                        .when(count > 0, |body| {
+                            body.child(note(mcp_tools::heading(count)))
+                        })
+                        .children(list.rows.into_iter().map(|row| {
+                            let selector = row.name.clone();
+                            div()
+                                .px(px(8.))
+                                .py(px(6.))
+                                .debug_selector(move || format!("tool-{selector}"))
+                                .child(div().font_weight(FontWeight::MEDIUM).child(row.name))
+                                .when(!row.description.is_empty(), |item| {
+                                    item.child(
+                                        div()
+                                            .text_size(px(t.scaled(12.)))
+                                            .text_color(color(t.text_dim))
+                                            .child(row.description),
+                                    )
+                                })
+                        })),
+                    cx,
+                ),
             )
             .child(
                 div()

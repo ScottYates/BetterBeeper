@@ -20,6 +20,7 @@ use crate::ui::theme::{color, tokens};
 pub fn panel(
     session: &Entity<Session>,
     avatars: &Entity<Avatars>,
+    scroll: &crate::ui::scroll::Scrolled,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let t = tokens(cx);
@@ -136,17 +137,22 @@ pub fn panel(
                     .child(title),
             )
             .child(
-                div()
-                    .id("members-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .when(rows.is_empty(), |list| list.child(note(NOBODY.to_owned())))
-                    .children(rows)
-                    .when(hidden > 0, |list| {
-                        list.child(note(participants::hidden_note(hidden)))
-                    }),
+                scroll.frame(
+                    "members-frame",
+                    div()
+                        .id("members-list")
+                        .track_scroll(&scroll.handle)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .when(rows.is_empty(), |list| list.child(note(NOBODY.to_owned())))
+                        .children(rows)
+                        .when(hidden > 0, |list| {
+                            list.child(note(participants::hidden_note(hidden)))
+                        }),
+                    cx,
+                ),
             )
             .child(
                 div()

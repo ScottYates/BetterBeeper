@@ -54,6 +54,9 @@ pub struct Sidebar {
     /// The box's text when it last changed.
     last_typed: String,
     results_scroll: gpui::ScrollHandle,
+    /// The right-button drag of each list.
+    drag: crate::ui::scroll::Drag,
+    results_drag: crate::ui::scroll::Drag,
 }
 
 impl Sidebar {
@@ -70,6 +73,8 @@ impl Sidebar {
             typed: 0,
             last_typed: String::new(),
             results_scroll: gpui::ScrollHandle::new(),
+            drag: crate::ui::scroll::Drag::new(),
+            results_drag: crate::ui::scroll::Drag::new(),
             session,
             avatars,
             view: View::Inbox,
@@ -1016,7 +1021,14 @@ impl Render for Sidebar {
                     )
             });
         let list: AnyElement = if searching_for {
-            self.render_results(cx)
+            crate::ui::scroll::frame(
+                "search-results-frame",
+                &self.results_scroll,
+                &self.results_drag,
+                self.render_results(cx),
+                cx,
+            )
+            .into_any_element()
         } else if self.rows.is_empty() {
             div()
                 .flex_1()
@@ -1026,7 +1038,7 @@ impl Render for Sidebar {
                 .child(note)
                 .into_any_element()
         } else {
-            uniform_list(
+            let rows = uniform_list(
                 "chat-list",
                 self.rows.len(),
                 cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
@@ -1037,8 +1049,9 @@ impl Render for Sidebar {
                 }),
             )
             .track_scroll(&self.scroll)
-            .flex_1()
-            .into_any_element()
+            .flex_1();
+            crate::ui::scroll::frame("chat-list-frame", &self.scroll, &self.drag, rows, cx)
+                .into_any_element()
         };
 
         let (jobs, job_names) = self.session.read(cx).jobs_view();
@@ -1337,6 +1350,68 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(ids(&window, cx).len(), 150);
         assert_eq!(ids(&window, cx)[0], "chat-000");
+    }
+
+    #[gpui::test]
+    fn the_chat_list_scrolls_with_the_right_button_held_and_has_a_scroll_bar(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in_with_chats(cx, 150);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        cx.update(gpui_component::init);
+        let window = cx.add_window({
+            let session = session.clone();
+            move |_, cx| Sidebar::new(session, avatars, cx)
+        });
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 150);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let list = vcx
+            .debug_bounds("chat-list-frame")
+            .expect("the list's frame");
+        let offset = |vcx: &mut gpui::VisualTestContext| {
+            use gpui_component::scroll::ScrollbarHandle;
+            window
+                .read_with(vcx, |sidebar, _| f32::from(sidebar.scroll.offset().y))
+                .unwrap()
+        };
+        assert_eq!(offset(&mut vcx), 0.0);
+        let none = gpui::Modifiers::default();
+        let right = gpui::MouseButton::Right;
+        let from = list.center();
+        // The pointer goes up by 150: the list shows what is further down.
+        let to = gpui::point(from.x, from.y - px(150.));
+        vcx.simulate_mouse_down(from, right, none);
+        vcx.simulate_mouse_move(to, Some(right), none);
+        draw(&mut vcx);
+        assert_eq!(offset(&mut vcx), -150.0);
+        // The drag goes on when the pointer has left the list.
+        let outside = gpui::point(from.x, list.origin.y - px(20.));
+        vcx.simulate_mouse_move(outside, Some(right), none);
+        draw(&mut vcx);
+        assert_eq!(
+            offset(&mut vcx),
+            f32::from(outside.y - from.y),
+            "followed outside the list"
+        );
+        // Back down past where it began: the list stops at its top.
+        let below = gpui::point(from.x, from.y + px(80.));
+        vcx.simulate_mouse_move(below, Some(right), none);
+        vcx.simulate_mouse_up(below, right, none);
+        draw(&mut vcx);
+        assert_eq!(offset(&mut vcx), 0.0);
+        // With the button up, moving the pointer scrolls nothing.
+        vcx.simulate_mouse_move(to, None, none);
+        draw(&mut vcx);
+        assert_eq!(offset(&mut vcx), 0.0);
     }
 
     #[gpui::test]

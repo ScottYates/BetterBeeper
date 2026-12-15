@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontWeight, Global, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, PlatformDisplay, Render, ScrollHandle,
+    InteractiveElement, IntoElement, ParentElement, PlatformDisplay, Render,
     StatefulInteractiveElement, Styled, StyledText, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size,
 };
@@ -21,7 +21,7 @@ use crate::ui::theme::{color, tokens};
 
 pub struct ResultsView {
     search: Entity<ThreadSearch>,
-    scroll: ScrollHandle,
+    scrolled: crate::ui::scroll::Scrolled,
     /// The match the list was last scrolled to.
     shown: Option<String>,
     /// The window's title as it was last set.
@@ -33,7 +33,7 @@ impl ResultsView {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         ResultsView {
             search,
-            scroll: ScrollHandle::new(),
+            scrolled: crate::ui::scroll::Scrolled::default(),
             shown: None,
             title: String::new(),
         }
@@ -75,7 +75,7 @@ impl Render for ResultsView {
                 .iter()
                 .position(|line| Some(&line.id) == results.current.as_ref())
             {
-                self.scroll.scroll_to_item(index);
+                self.scrolled.handle.scroll_to_item(index);
             }
         }
         // The window has no title bar of the system's: this row is what
@@ -187,13 +187,17 @@ impl Render for ResultsView {
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(&id, cx)))
         });
         root.child(header).child(
-            div()
-                .id("matches")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .children(rows),
+            self.scrolled.frame(
+                "matches-frame",
+                div()
+                    .id("matches")
+                    .track_scroll(&self.scrolled.handle)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+                cx,
+            ),
         )
     }
 }
