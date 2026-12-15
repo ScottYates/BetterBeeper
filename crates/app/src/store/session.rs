@@ -42,6 +42,17 @@ pub const INBOX_REFRESH_AGE_MS: i64 = 60_000;
 /// How many chats the live stream follows, besides the open one.
 pub const SUBSCRIBE_LIMIT: usize = 50;
 
+/// How the save asked for by the settings dialog is going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DialogSave {
+    /// Nothing was asked for.
+    Idle,
+    Saving,
+    Saved,
+    /// It could not be saved, and why.
+    Failed(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Starting,
@@ -220,6 +231,8 @@ pub struct Session {
     menu_open: bool,
     /// The list of keys is open.
     shortcuts_open: bool,
+    /// How the save asked for by the settings dialog is going.
+    dialog_save: DialogSave,
     toast: Option<Toast>,
     share: Option<(Message, Option<Chat>)>,
     members: Option<Members>,
@@ -321,6 +334,7 @@ impl Session {
             settings_open: false,
             menu_open: false,
             shortcuts_open: false,
+            dialog_save: DialogSave::Idle,
             toast: None,
             share: None,
             members: None,
@@ -1105,6 +1119,27 @@ impl Session {
         self.settings_open
     }
 
+    pub fn dialog_save(&self) -> &DialogSave {
+        &self.dialog_save
+    }
+
+    /// Saves what the settings dialog changed. With nothing changed the
+    /// dialog closes. Otherwise it stays, and `dialog_save` says how the
+    /// save goes.
+    pub fn save_from_dialog(
+        &mut self,
+        patch: serde_json::Map<String, Value>,
+        cx: &mut Context<Self>,
+    ) {
+        if patch.is_empty() {
+            self.close_settings(cx);
+            return;
+        }
+        self.dialog_save = DialogSave::Saving;
+        cx.notify();
+        self.save_settings(patch, cx);
+    }
+
     pub fn shortcuts_open(&self) -> bool {
         self.shortcuts_open
     }
@@ -1132,6 +1167,7 @@ impl Session {
     }
 
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.dialog_save = DialogSave::Idle;
         if self.settings_open {
             self.settings_open = false;
             cx.notify();
@@ -1500,7 +1536,18 @@ impl Session {
                 if let Some(next) = this.waiting_save.take() {
                     // What was just saved is already out of date here.
                     this.write_settings(next, cx);
-                } else if let Some(Ok(settings)) = saved {
+                    return;
+                }
+                // The last write is the one the dialog waits for.
+                if this.dialog_save == DialogSave::Saving {
+                    this.dialog_save = match &saved {
+                        Some(Ok(_)) => DialogSave::Saved,
+                        Some(Err(error)) => DialogSave::Failed(error.to_string()),
+                        None => DialogSave::Failed("the app is shutting down".to_owned()),
+                    };
+                    cx.notify();
+                }
+                if let Some(Ok(settings)) = saved {
                     this.apply_settings(settings);
                     cx.notify();
                 }

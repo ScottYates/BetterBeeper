@@ -38,13 +38,13 @@ use crate::model::message_menu::{
 };
 use crate::model::picture_menu::{self, PictureAction};
 use crate::model::thread::{
-    Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, JUMP_TIP, LOADING_TEXT, MISSING_TEXT, MessageRow,
-    MetaBit, OWN_NAME, ThreadItem, UNKNOWN_NAME, UNREAD_LINE, picture_box, shown_in_viewer,
-    subtitle, unseen_after, unseen_label,
+    Body, DELETED_TEXT, DISCARD_LABEL, EMPTY_TEXT, FAILED_TEXT, JUMP_TIP, LOADING_TEXT,
+    MISSING_TEXT, MessageRow, MetaBit, OWN_NAME, RETRY_LABEL, ThreadItem, UNKNOWN_NAME,
+    UNREAD_LINE, picture_box, shown_in_viewer, subtitle, unseen_after, unseen_label,
 };
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
-use crate::store::thread::{ThreadStatus, ThreadStore};
+use crate::store::thread::{Preview, ThreadStatus, ThreadStore};
 use crate::ui::avatar::avatar;
 use crate::ui::button::{Kind, button};
 use crate::ui::rich_text;
@@ -1790,6 +1790,39 @@ impl ThreadView {
                             .child(*label)
                             .into_any_element(),
                         MetaBit::Seen { text, .. } => div().child(text.clone()).into_any_element(),
+                        MetaBit::Failed { retry } => {
+                            let link = |name: &'static str, label: &'static str| {
+                                let id = row.id.clone();
+                                div()
+                                    .id(gpui::SharedString::from(format!("{name}-{}", row.id)))
+                                    .debug_selector(move || format!("{name}-{id}"))
+                                    .cursor_pointer()
+                                    .text_color(color(t.accent))
+                                    .hover(|style| style.underline())
+                                    .child(label)
+                            };
+                            let (again, away) = (row.id.clone(), row.id.clone());
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .children(retry.then(|| {
+                                    link("retry-send", RETRY_LABEL).on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.store.update(cx, |store, cx| {
+                                                store.retry_send(&again, cx)
+                                            });
+                                        },
+                                    ))
+                                }))
+                                .child(link("discard-send", DISCARD_LABEL).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            store.discard_failed(&away, cx)
+                                        });
+                                    },
+                                )))
+                                .into_any_element()
+                        }
                         MetaBit::Links { first_url, .. } => {
                             let url = first_url.clone();
                             let open = open.clone();
@@ -1872,7 +1905,7 @@ impl ThreadView {
             .w_full()
             .min_w_0()
             .px(px(20.))
-            .pb(px(5.))
+            .pb(px(t.dense(5., 1.)))
             // A message that was jumped to is lit across its row.
             .when(self.store.read(cx).lit() == Some(row.id.as_str()), |line| {
                 line.bg(color(t.accent_soft))
@@ -2597,6 +2630,23 @@ impl Render for ThreadView {
                         .border_1()
                         .border_color(color(t.border))
                         .text_size(px(t.scaled(12.5)))
+                        // A picture is shown small before its name.
+                        .children(self.store.read(cx).preview(&attachment.upload_id).map(
+                            |preview| {
+                                let picture = match preview {
+                                    Preview::File(path) => gpui::img(path.clone()),
+                                    Preview::Bytes(image) => gpui::img(image.clone()),
+                                };
+                                let id = attachment.upload_id.clone();
+                                div()
+                                    .debug_selector(move || format!("chip-picture-{id}"))
+                                    .flex_none()
+                                    .size(px(t.scaled(28.)))
+                                    .rounded(px(5.))
+                                    .overflow_hidden()
+                                    .child(picture.size_full().object_fit(gpui::ObjectFit::Cover))
+                            },
+                        ))
                         .child(div().min_w_0().truncate().child(attachment.chip()))
                         .child(
                             div()

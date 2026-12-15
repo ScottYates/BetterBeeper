@@ -24,6 +24,8 @@ pub const DELETED_TEXT: &str = "This message was deleted";
 pub const MISSING_TEXT: &str = "Attachment could not be downloaded";
 pub const EMPTY_TEXT: &str = "No messages here yet.";
 pub const UNREAD_LINE: &str = "New messages";
+pub const RETRY_LABEL: &str = "Retry";
+pub const DISCARD_LABEL: &str = "Delete";
 pub const JUMP_TIP: &str = "Go to the newest message";
 /// Who wrote a message of the user's own, in text copied with names.
 pub const OWN_NAME: &str = "Me";
@@ -243,6 +245,11 @@ pub enum MetaBit {
     Seen {
         text: String,
         title: String,
+    },
+    /// A bubble of this app's whose send failed: it can be taken away,
+    /// and sent again when it has text.
+    Failed {
+        retry: bool,
     },
     /// The links of the message, by address.
     Links {
@@ -484,6 +491,14 @@ fn meta_of(message: &Message, chat: &Chat, zone: FixedOffset) -> Vec<MetaBit> {
             bits.push(MetaBit::Status {
                 state,
                 label: status_label(state),
+            });
+        }
+        if bb_core::send_status::is_local_failure(message) {
+            bits.push(MetaBit::Failed {
+                retry: message
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty()),
             });
         }
     }
@@ -974,12 +989,26 @@ mod tests {
                 label: "\u{23F3} sending\u{2026}"
             }]
         );
+        // A bubble of this app's that failed can be sent again or taken
+        // away. One with no text has nothing to send again.
+        let failed = MetaBit::Status {
+            state: SendState::Failed,
+            label: "\u{2715} failed",
+        };
         assert_eq!(
             bits(json!({"id": "local-1", "text": "x", "isSender": true, "sendStatus": "failed"})),
-            vec![MetaBit::Status {
-                state: SendState::Failed,
-                label: "\u{2715} failed"
-            }]
+            vec![failed.clone(), MetaBit::Failed { retry: true }]
+        );
+        assert_eq!(
+            bits(json!({"id": "local-1", "text": "", "isSender": true, "sendStatus": "failed"})),
+            vec![failed.clone(), MetaBit::Failed { retry: false }]
+        );
+        // A failure Beeper reports on a real message is not this app's
+        // bubble: it cannot be taken away here.
+        assert_eq!(
+            bits(json!({"id": "9", "text": "x", "isSender": true,
+                "sendStatus": {"status": "FAIL_RETRIABLE"}})),
+            vec![failed]
         );
         assert_eq!(
             bits(json!({"id": "1", "text": "x", "editedTimestamp": "2026-12-11T09:00:00Z"})),

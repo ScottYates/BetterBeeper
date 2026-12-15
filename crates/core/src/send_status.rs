@@ -32,6 +32,12 @@ impl SendState {
     }
 }
 
+/// Whether the message is a bubble this app put in for a send that
+/// failed. Beeper's own report of a failure is an object, not this flag.
+pub fn is_local_failure(message: &Message) -> bool {
+    matches!(&message.send_status, Some(Value::String(flag)) if flag == FAILED)
+}
+
 pub fn send_state(message: &Message) -> SendState {
     match &message.send_status {
         None | Some(Value::Null) => SendState::Sent,

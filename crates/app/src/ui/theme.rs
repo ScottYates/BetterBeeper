@@ -57,7 +57,8 @@ pub fn sync(settings: &bb_core::settings::Settings, force: bool, cx: &mut App) {
         gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
     );
     let appearance = ThemeSetting::from_setting(&settings.theme).resolve(dark);
-    let wanted = Tokens::new(appearance, text_scale_from_setting(settings.text_scale));
+    let wanted = Tokens::new(appearance, text_scale_from_setting(settings.text_scale))
+        .with_compact(settings.compact_density);
     if force
         || cx
             .try_global::<Current>()

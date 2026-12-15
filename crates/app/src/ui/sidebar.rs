@@ -28,6 +28,14 @@ use bb_core::state::chat_title;
 /// The height of one row: a 38 px avatar with 8 px above and below, and
 /// 2 px between rows.
 pub const ROW_HEIGHT: f32 = 56.0;
+/// The height of a chat's row with compact rows.
+pub const COMPACT_ROW_HEIGHT: f32 = 44.0;
+
+/// How high a chat's row is: it grows with the text and is lower with
+/// compact rows.
+pub fn row_height(t: &crate::model::theme::Tokens) -> f32 {
+    t.dense(ROW_HEIGHT, COMPACT_ROW_HEIGHT) * t.scale.max(1.0)
+}
 
 pub struct Sidebar {
     session: Entity<Session>,
@@ -629,7 +637,7 @@ impl Sidebar {
         let avatar_wrap = div()
             .relative()
             .flex_none()
-            .child(avatar(&row.initials, row.hue, picture, 38.0))
+            .child(avatar(&row.initials, row.hue, picture, t.dense(38.0, 30.0)))
             .child(
                 div()
                     .absolute()
@@ -713,7 +721,7 @@ impl Sidebar {
 
         div()
             .id(gpui::SharedString::from(format!("chat-{id}")))
-            .h(px(ROW_HEIGHT * t.scale.max(1.0)))
+            .h(px(row_height(&t)))
             .px(px(8.))
             .pb(px(2.))
             .child(
@@ -1776,6 +1784,30 @@ mod tests {
             None
         );
         assert!(!session.read_with(&vcx, |s, _| s.menu_open()));
+    }
+
+    #[gpui::test]
+    fn compact_rows_are_lower(cx: &mut TestAppContext) {
+        let (_f, session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let height = |vcx: &mut gpui::VisualTestContext, compact: bool| {
+            vcx.update(|_, cx| {
+                let settings = bb_core::settings::Settings {
+                    compact_density: compact,
+                    ..session.read(cx).settings().clone()
+                };
+                crate::ui::theme::sync(&settings, true, cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+            vcx.debug_bounds("chat-row-c1").expect("a row").size.height
+        };
+        assert_eq!(height(&mut vcx, false), px(ROW_HEIGHT));
+        assert_eq!(height(&mut vcx, true), px(COMPACT_ROW_HEIGHT));
     }
 
     #[gpui::test]

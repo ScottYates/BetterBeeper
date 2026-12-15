@@ -8,12 +8,12 @@ use gpui::{
 };
 
 use crate::model::settings::{
-    DELETED_HINT, DRAG_DIRECTIONS, DRAG_HINT, DRAG_SPEEDS, Draft, HISTORY_HINT,
+    COMPACT_LABEL, DELETED_HINT, DRAG_DIRECTIONS, DRAG_HINT, DRAG_SPEEDS, Draft, HISTORY_HINT,
     NOTIFY_PENDING_HINT, NOTIFY_PREVIEWS, THEMES, UPDATES_HINT, connection_line,
     deleted_count_text, history_rows, restored_text, version_label,
 };
 use crate::model::theme::{TEXT_SCALES, Tokens, text_scale_label};
-use crate::store::session::{Session, UpdateState};
+use crate::store::session::{DialogSave, Session, UpdateState};
 use crate::ui::button::{Kind, button};
 use crate::ui::theme::{color, tokens};
 
@@ -27,7 +27,12 @@ pub struct SettingsDialog {
     history: Option<Option<HistoryStatus>>,
     /// What clearing the deleted list said.
     note: Option<String>,
+    /// The choices are saved and the dialog is about to close.
+    closing: bool,
 }
+
+/// How long "Saved" is shown before the dialog closes.
+pub const SAVED_SHOWN: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl SettingsDialog {
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
@@ -36,6 +41,19 @@ impl SettingsDialog {
             // The text size can change under the open dialog (Ctrl with
             // plus or minus). The dialog follows unless a size was
             // picked in it.
+            // Saved: said for a moment, then the dialog closes.
+            if *session.read(cx).dialog_save() == DialogSave::Saved && !this.closing {
+                this.closing = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SAVED_SHOWN).await;
+                    this.update(cx, |this, cx| {
+                        this.session
+                            .update(cx, |session, cx| session.close_settings(cx));
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             let now = session.read(cx).text_scale();
             if now != this.opened.text_scale {
                 if this.draft.text_scale == this.opened.text_scale {
@@ -65,6 +83,7 @@ impl SettingsDialog {
             draft,
             history: None,
             note: None,
+            closing: false,
         }
     }
 
@@ -81,13 +100,12 @@ impl SettingsDialog {
         self.history.as_ref()
     }
 
-    /// Saves the choices and closes the dialog.
+    /// Saves the choices. The dialog closes when they are saved, a
+    /// moment after saying so, and stays open when they could not be.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         let patch = self.draft.patch_since(&self.opened);
-        self.session.update(cx, |session, cx| {
-            session.save_settings(patch, cx);
-            session.close_settings(cx);
-        });
+        self.session
+            .update(cx, |session, cx| session.save_from_dialog(patch, cx));
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -484,6 +502,15 @@ impl Render for SettingsDialog {
             .child(row("Theme", theme, &t))
             .child(row("Text size", text_size, &t))
             .child(check(
+                "compact-rows",
+                draft.compact,
+                COMPACT_LABEL,
+                false,
+                &t,
+                cx,
+                |draft| draft.compact = !draft.compact,
+            ))
+            .child(check(
                 "send-on-enter",
                 draft.send_on_enter,
                 "Press Enter to send (Shift+Enter for a new line)",
@@ -577,6 +604,8 @@ impl Render for SettingsDialog {
             .child(about)
             .children((!update_text.is_empty()).then(|| hint(update_text, &t)));
 
+        let saving = self.session.read(cx).dialog_save().clone();
+        let busy = matches!(saving, DialogSave::Saving | DialogSave::Saved);
         let footer = div()
             .flex()
             .justify_end()
@@ -585,14 +614,43 @@ impl Render for SettingsDialog {
             .py(px(12.))
             .border_t_1()
             .border_color(color(t.border_soft))
+            .items_center()
+            // How the save went, beside the buttons.
+            .children(match &saving {
+                DialogSave::Idle => None,
+                DialogSave::Saving => Some(
+                    div()
+                        .flex_1()
+                        .text_color(color(t.text_dim))
+                        .child("Saving\u{2026}"),
+                ),
+                DialogSave::Saved => Some(
+                    div()
+                        .flex_1()
+                        .debug_selector(|| "settings-saved".to_owned())
+                        .text_color(color(t.success))
+                        .child("\u{2713} Saved"),
+                ),
+                DialogSave::Failed(why) => Some(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(color(t.danger))
+                        .child(format!("Could not save: {why}")),
+                ),
+            })
             .child(
                 button("settings-cancel", "Cancel", Kind::Ghost, false, &t)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
-            .child(
-                button("settings-save", "Save", Kind::Primary, false, &t)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-            );
+            .child({
+                let save = button("settings-save", "Save", Kind::Primary, busy, &t);
+                if busy {
+                    save
+                } else {
+                    save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                }
+            });
 
         div()
             .w(px(t.scaled(560.).min(760.)))
@@ -647,13 +705,86 @@ mod tests {
                 dialog.save(cx);
             })
             .unwrap();
+        // The dialog stays until the choices are saved, says so, and then
+        // closes by itself.
+        assert!(session.read_with(cx, |s, _| s.settings_open()));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.dialog_save().clone()),
+            DialogSave::Saving
+        );
+        until(cx, &session, |s| *s.dialog_save() == DialogSave::Saved);
+        assert!(session.read_with(cx, |s, _| s.settings_open()));
+        cx.executor()
+            .advance_clock(SAVED_SHOWN + std::time::Duration::from_millis(50));
+        cx.run_until_parked();
         assert!(!session.read_with(cx, |s, _| s.settings_open()));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.dialog_save().clone()),
+            DialogSave::Idle
+        );
         let service = f.backend.service().clone();
         until_true(cx, "the settings saved", || {
             let saved = service.settings_get();
             saved.theme == "light" && saved.text_scale == 1.3 && !saved.mark_read_on_open
         });
         until(cx, &session, |s| s.text_scale() == 1.3);
+    }
+
+    #[gpui::test]
+    fn a_save_that_fails_leaves_the_dialog_open_and_says_why(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.open_settings(cx));
+        let window = cx.add_window({
+            let session = session.clone();
+            move |_, cx| SettingsDialog::new(session, cx)
+        });
+        cx.run_until_parked();
+        // A folder where the settings file should be: no write can succeed.
+        let file = f.backend.service().dirs().data.join("settings.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(&file).unwrap();
+        window
+            .update(cx, |dialog, _, cx| {
+                dialog.draft_mut(cx).theme = "light".into();
+                dialog.save(cx);
+            })
+            .unwrap();
+        until(cx, &session, |s| {
+            matches!(s.dialog_save(), DialogSave::Failed(_))
+        });
+        cx.executor().advance_clock(SAVED_SHOWN * 4);
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.settings_open()));
+        // What was chosen is still in the dialog, and Save can be tried
+        // again once the trouble is gone.
+        std::fs::remove_dir_all(&file).unwrap();
+        window
+            .update(cx, |dialog, _, cx| {
+                assert_eq!(dialog.draft().theme, "light");
+                dialog.save(cx);
+            })
+            .unwrap();
+        until(cx, &session, |s| *s.dialog_save() == DialogSave::Saved);
+        cx.executor()
+            .advance_clock(SAVED_SHOWN + std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(!session.read_with(cx, |s, _| s.settings_open()));
+        assert_eq!(f.backend.service().settings_get().theme, "light");
+    }
+
+    #[gpui::test]
+    fn saving_with_nothing_changed_closes_at_once(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.open_settings(cx));
+        let window = cx.add_window({
+            let session = session.clone();
+            move |_, cx| SettingsDialog::new(session, cx)
+        });
+        cx.run_until_parked();
+        window.update(cx, |dialog, _, cx| dialog.save(cx)).unwrap();
+        assert!(!session.read_with(cx, |s, _| s.settings_open()));
     }
 
     #[gpui::test]

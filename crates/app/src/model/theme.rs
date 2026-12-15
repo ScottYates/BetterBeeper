@@ -92,6 +92,8 @@ pub struct Tokens {
     pub radius_lg: f32,
     /// The text size setting: 1.0 is the default size.
     pub scale: f32,
+    /// Less room around the rows of the chat list and the messages.
+    pub compact: bool,
 }
 
 /// The text sizes the settings offer, as the Electron app lists them.
@@ -150,6 +152,17 @@ impl Tokens {
         }
     }
 
+    /// The same tokens with compact rows, or without.
+    pub fn with_compact(mut self, compact: bool) -> Tokens {
+        self.compact = compact;
+        self
+    }
+
+    /// A length that is `roomy` as a rule and `tight` with compact rows.
+    pub fn dense(&self, roomy: f32, tight: f32) -> f32 {
+        if self.compact { tight } else { roomy }
+    }
+
     /// A length that grows with the text size.
     pub fn scaled(&self, px: f32) -> f32 {
         px * self.scale
@@ -180,6 +193,7 @@ impl Tokens {
             radius: 10.0,
             radius_lg: 16.0,
             scale: 1.0,
+            compact: false,
         };
         match appearance {
             Appearance::Dark => dark,
@@ -282,6 +296,9 @@ mod tests {
         assert_eq!(text_scale_step(0.9, false), 0.9);
         assert_eq!(text_scale_step(1.2, true), 1.3);
         assert_eq!(text_scale_step(1.2, false), 1.15);
+        let tight = Tokens::new(Appearance::Dark, 1.0).with_compact(true);
+        assert_eq!((tight.dense(56., 44.), tight.scaled(10.)), (44., 10.));
+        assert_eq!(Tokens::new(Appearance::Dark, 1.0).dense(56., 44.), 56.);
         let big = Tokens::new(Appearance::Dark, 1.5);
         assert_eq!(big.scaled(14.0), 21.0);
         assert_eq!(big.bg, Tokens::for_appearance(Appearance::Dark).bg);

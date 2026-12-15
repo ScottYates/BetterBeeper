@@ -2,7 +2,7 @@
 //! `thread.js` (`openChat`, `refreshActiveChat`, `loadOlder`,
 //! `onHistoryProgress`, `applyMessageEvent`, `closeThread`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bb_core::client::SendMessage;
 use bb_core::composer_edit_rules::{
@@ -39,6 +39,14 @@ pub enum ThreadStatus {
 
 /// How long a message that was jumped to stays lit.
 pub const LIT_MS: u64 = 1200;
+
+/// What a picture that waits in the message box looks like: the file it
+/// was attached from, or the picture itself when it was pasted.
+#[derive(Clone, Debug)]
+pub enum Preview {
+    File(std::path::PathBuf),
+    Bytes(std::sync::Arc<gpui::Image>),
+}
 
 pub struct ThreadStore {
     session: Entity<Session>,
@@ -85,6 +93,8 @@ pub struct ThreadStore {
     /// A message the view is asked to scroll to.
     jump: Option<String>,
     /// How many messages the chat had unread when it was opened.
+    /// What the waiting pictures look like, by upload id.
+    previews: HashMap<String, Preview>,
     unread_at_open: u32,
     /// The newest message of others when the chat's newest page came.
     unread_newest: Option<String>,
@@ -170,6 +180,7 @@ impl ThreadStore {
             sends: 0,
             not_editable: None,
             jump: None,
+            previews: HashMap::new(),
             unread_at_open: 0,
             unread_newest: None,
             unread_from: None,
@@ -729,9 +740,20 @@ impl ThreadStore {
 
     pub fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.attachments.len() {
-            self.attachments.remove(index);
+            let gone = self.attachments.remove(index);
+            self.previews.remove(&gone.upload_id);
             cx.notify();
         }
+    }
+
+    /// What a waiting picture looks like, for its chip in the message box.
+    pub fn preview(&self, upload_id: &str) -> Option<&Preview> {
+        // Only of a file that still waits.
+        self.attachments
+            .iter()
+            .any(|waiting| waiting.upload_id == upload_id)
+            .then(|| self.previews.get(upload_id))
+            .flatten()
     }
 
     /// Uploads files and adds them to the message box. A file over
@@ -797,6 +819,12 @@ impl ThreadStore {
                             Some(Ok(upload)) => {
                                 match PendingAttachment::from_upload(&upload, &name, "") {
                                     Some(pending) => {
+                                        if composer::is_picture(&pending.mime_type, &name) {
+                                            this.previews.insert(
+                                                pending.upload_id.clone(),
+                                                Preview::File(path.clone()),
+                                            );
+                                        }
                                         this.attachments.push(pending);
                                         cx.notify();
                                         true
@@ -868,6 +896,9 @@ impl ThreadStore {
             return;
         }
         let (name, mime) = (file_name.to_owned(), mime_type.to_owned());
+        // A picture is kept as well, to be shown small in the message box.
+        let picture = gpui::ImageFormat::from_mime_type(mime_type)
+            .map(|format| std::sync::Arc::new(gpui::Image::from_bytes(format, data.clone())));
         let work = self.session.read(cx).backend().run({
             let (name, mime) = (name.clone(), mime.clone());
             move |service| async move {
@@ -891,6 +922,10 @@ impl ThreadStore {
                     Some(Ok(upload)) => match PendingAttachment::from_upload(&upload, &name, &mime)
                     {
                         Some(pending) => {
+                            if let Some(picture) = picture {
+                                this.previews
+                                    .insert(pending.upload_id.clone(), Preview::Bytes(picture));
+                            }
                             this.attachments.push(pending);
                             cx.notify();
                             // A refusal said meanwhile stays; it matters more.
@@ -975,10 +1010,24 @@ impl ThreadStore {
         }
         self.notice = None;
         self.attachments.clear();
+        self.previews.clear();
         self.uploads += 1;
         let reply_to = self.reply.take().map(|reply| reply.message_id);
-        let chat_id = chat.id.clone();
         cx.notify();
+        self.run_sends(chat, queue, reply_to, cx)
+    }
+
+    /// Sends a queue of messages to a chat, one after another, each
+    /// waiting for the one before, and none after a failure. False when
+    /// the queue is empty.
+    fn run_sends(
+        &mut self,
+        chat: Chat,
+        queue: Vec<composer::Outgoing>,
+        reply_to: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let chat_id = chat.id.clone();
         // One message after another, each waiting for the one before, and
         // none after a failure.
         // The first bubble is in before this returns. The rest follow,
@@ -1061,6 +1110,51 @@ impl ThreadStore {
         true
     }
 
+    /// Takes away a bubble of this app's whose send failed.
+    pub fn discard_failed(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        self.take_failed(message_id, cx);
+    }
+
+    /// Sends the words of a failed bubble again, in its place.
+    pub fn retry_send(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat(cx) else {
+            return;
+        };
+        if chat.is_read_only {
+            self.say(composer::READ_ONLY_TEXT, true, cx);
+            return;
+        }
+        // Looked at before the bubble goes: one with no words is left
+        // where it is, since nothing could take its place.
+        let words = self
+            .message(message_id, cx)
+            .and_then(|message| message.text)
+            .and_then(|text| composer::sendable(&text));
+        let Some(text) = words else {
+            return;
+        };
+        let Some(failed) = self.take_failed(message_id, cx) else {
+            return;
+        };
+        self.notice = None;
+        let queue = composer::send_queue(&text, &[]);
+        self.run_sends(chat, queue, failed.linked_message_id, cx);
+    }
+
+    /// Takes a failed bubble of this app's out of the open chat and hands
+    /// it over. Nothing for any other message.
+    fn take_failed(&mut self, message_id: &str, cx: &mut Context<Self>) -> Option<Message> {
+        let chat_id = self.chat_id.clone()?;
+        let failed = self
+            .message(message_id, cx)
+            .filter(bb_core::send_status::is_local_failure)?;
+        self.session.update(cx, |session, cx| {
+            session.state_mut(cx).remove_message(&chat_id, message_id);
+        });
+        cx.notify();
+        Some(failed)
+    }
+
     pub fn open(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
             session.set_active_chat(Some(chat_id.to_owned()), cx)
@@ -1117,6 +1211,7 @@ impl ThreadStore {
             self.jump = None;
             self.lit = None;
             self.attachments.clear();
+            self.previews.clear();
             self.uploads += 1;
             self.uploading = 0;
             match active {
@@ -2569,6 +2664,74 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_send_can_be_sent_again_or_taken_away(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_chat(cx);
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .any(|m| send_state(m) == SendState::Failed)
+        });
+        let failed = sent(&session, cx)[0].0.clone();
+        // Sent again: the failed bubble goes, and a new one goes out with
+        // the same words.
+        let sends = f.fake.requests_to("/v1/chats/c1/messages").len();
+        thread.update(cx, |t, cx| t.retry_send(&failed, cx));
+        until_true(cx, "the message was sent again", || {
+            f.fake.requests_to("/v1/chats/c1/messages").len() > sends
+        });
+        until(cx, &session, |s| {
+            let ours: Vec<_> = s
+                .state()
+                .messages("c1")
+                .iter()
+                .filter(|m| m.text.as_deref() == Some("hello"))
+                .collect();
+            ours.len() == 1 && send_state(ours[0]) != SendState::Failed
+        });
+        assert!(session.read_with(cx, |s, _| {
+            !s.state().messages("c1").iter().any(|m| m.id == failed)
+        }));
+
+        // Taken away: nothing is sent.
+        f.fake.fail_next_send(500, json!({"message": "no"}));
+        assert!(thread.update(cx, |t, cx| t.send_text("second", cx)));
+        until(cx, &session, |s| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .any(|m| send_state(m) == SendState::Failed)
+        });
+        let failed = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c1")
+                .iter()
+                .find(|m| send_state(m) == SendState::Failed)
+                .map(|m| m.id.clone())
+                .unwrap()
+        });
+        let sends = f.fake.requests_to("/v1/chats/c1/messages").len();
+        thread.update(cx, |t, cx| t.discard_failed(&failed, cx));
+        settle(cx, Duration::from_millis(200));
+        assert!(session.read_with(cx, |s, _| {
+            !s.state().messages("c1").iter().any(|m| m.id == failed)
+        }));
+        assert_eq!(f.fake.requests_to("/v1/chats/c1/messages").len(), sends);
+        // A message that did not fail is left alone by both.
+        thread.update(cx, |t, cx| {
+            t.discard_failed("m0239", cx);
+            t.retry_send("m0239", cx);
+        });
+        settle(cx, Duration::from_millis(200));
+        assert!(session.read_with(cx, |s, _| {
+            s.state().messages("c1").iter().any(|m| m.id == "m0239")
+        }));
+        assert_eq!(f.fake.requests_to("/v1/chats/c1/messages").len(), sends);
+    }
+
+    #[gpui::test]
     fn an_error_after_the_message_arrived_fails_nothing(cx: &mut TestAppContext) {
         let (f, session, thread) = opened_chat(cx);
         f.fake.fail_next_send(500, json!({"message": "late"}));
@@ -3288,6 +3451,45 @@ pub(crate) mod tests {
         settle(cx, Duration::from_millis(200));
         assert!(thread.read_with(cx, |t, _| t.attachments().is_empty()));
         assert_eq!(thread.read_with(cx, |t, _| t.notice().cloned()), None);
+    }
+
+    #[gpui::test]
+    fn a_picture_that_waits_to_be_sent_has_a_small_view_of_itself(cx: &mut TestAppContext) {
+        let (_f, _session, thread) = opened_chat(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = files(dir.path(), &[("one.png", 5), ("notes.txt", 5)]);
+        let picture = paths[0].clone();
+        thread.update(cx, |t, cx| {
+            t.attach_paths(paths, None, true, cx);
+            t.attach_bytes(vec![1, 2], "pasted-image.png", "image/png", 10, cx);
+        });
+        until(cx, &thread, |t| {
+            t.attachments().len() == 3 && t.uploading() == 0
+        });
+        let kinds: Vec<(String, &str)> = thread.read_with(cx, |t, _| {
+            t.attachments()
+                .iter()
+                .map(|a| {
+                    let kind = match t.preview(&a.upload_id) {
+                        Some(Preview::File(path)) => {
+                            assert_eq!(*path, picture);
+                            "file"
+                        }
+                        Some(Preview::Bytes(_)) => "bytes",
+                        None => "none",
+                    };
+                    (a.file_name.clone(), kind)
+                })
+                .collect()
+        });
+        let kind_of = |name: &str| kinds.iter().find(|(n, _)| n == name).map(|(_, k)| *k);
+        assert_eq!(kind_of("one.png"), Some("file"));
+        assert_eq!(kind_of("notes.txt"), Some("none"));
+        assert_eq!(kind_of("pasted-image.png"), Some("bytes"));
+        // Taken out of the box, its view goes too.
+        let first = thread.read_with(cx, |t, _| t.attachments()[0].upload_id.clone());
+        thread.update(cx, |t, cx| t.remove_attachment(0, cx));
+        assert!(thread.read_with(cx, |t, _| t.preview(&first).is_none()));
     }
 
     #[gpui::test]

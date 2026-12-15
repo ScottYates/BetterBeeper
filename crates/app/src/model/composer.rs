@@ -94,6 +94,26 @@ pub const ATTACH_PROMPT: &str = "Attach files";
 pub const REMOVE_TIP: &str = "Remove";
 pub const DROP_HINT: &str = "Drop files to attach them";
 
+/// Whether a waiting file is a picture that can be shown small: by what
+/// Beeper called it, or by its name when Beeper did not say.
+pub fn is_picture(mime_type: &str, file_name: &str) -> bool {
+    let mime = mime_type.to_ascii_lowercase();
+    if !mime.is_empty() && mime != "application/octet-stream" {
+        return [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "image/bmp",
+        ]
+        .contains(&mime.as_str());
+    }
+    let name = file_name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]
+        .iter()
+        .any(|ending| name.ends_with(ending))
+}
+
 /// A file that is uploaded and waits in the message box to be sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingAttachment {

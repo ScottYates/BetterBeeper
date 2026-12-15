@@ -24,6 +24,8 @@ pub const DRAG_SPEEDS: [(f32, &str); 5] = [
     (2.0, "Double"),
     (3.0, "Triple"),
 ];
+pub const COMPACT_LABEL: &str = "Compact rows in the chat list and in chats";
+
 pub const DRAG_HINT: &str = "Hold the right mouse button on a list and drag to scroll it.";
 
 /// The speed a saved value stands for. A value that is no speed gives the
@@ -62,6 +64,7 @@ pub struct Draft {
     pub auto_updates: bool,
     pub drag_reversed: bool,
     pub drag_speed: f32,
+    pub compact: bool,
 }
 
 impl Draft {
@@ -90,12 +93,14 @@ impl Draft {
             auto_updates: settings.auto_updates,
             drag_reversed: settings.drag_scroll_reversed,
             drag_speed: drag_speed_from_setting(settings.drag_scroll_speed),
+            compact: settings.compact_density,
         }
     }
 
     /// The settings the Save button writes: the same ten keys as the
-    /// Electron app, so the two apps read each other's files, and the two
-    /// for scrolling by a drag, which only this app has.
+    /// Electron app, so the two apps read each other's files, and the
+    /// ones only this app has: two for scrolling by a drag, and the
+    /// compact rows.
     pub fn patch(&self) -> Map<String, Value> {
         let mut patch = Map::new();
         // Kept to two decimals: 1.15 as f32 is not exactly 1.15 as f64.
@@ -122,6 +127,7 @@ impl Draft {
         patch.insert("dragScrollReversed".into(), Value::from(self.drag_reversed));
         let speed = (f64::from(self.drag_speed) * 100.0).round() / 100.0;
         patch.insert("dragScrollSpeed".into(), Value::from(speed));
+        patch.insert("compactDensity".into(), Value::from(self.compact));
         patch
     }
 }
@@ -241,6 +247,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_rows_are_read_and_saved() {
+        let settings = Settings {
+            compact_density: true,
+            ..Settings::default()
+        };
+        let mut draft = Draft::from_settings(&settings);
+        assert!(draft.compact);
+        let opened = draft.clone();
+        draft.compact = false;
+        let patch = draft.patch_since(&opened);
+        assert_eq!(patch.len(), 1);
+        assert_eq!(patch["compactDensity"], false);
+        assert!(!Draft::from_settings(&Settings::default()).compact);
+    }
+
+    #[test]
     fn the_drag_settings_are_read_kept_in_bounds_and_saved() {
         let settings = Settings {
             drag_scroll_reversed: true,
@@ -285,6 +307,7 @@ mod tests {
             keys,
             [
                 "autoUpdates",
+                "compactDensity",
                 "dragScrollReversed",
                 "dragScrollSpeed",
                 "markReadOnOpen",
