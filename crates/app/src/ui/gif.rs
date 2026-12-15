@@ -438,6 +438,30 @@ fn paint(
     );
 }
 
+/// The most a picture may take unpacked to be made small for a chip.
+const SMALL_FROM: u64 = 256 * 1024 * 1024;
+
+/// A picture made small, to be shown in a square of `side` pixels: cut to
+/// a square from its middle. Nothing when the bytes are no picture, or
+/// one too large to unpack.
+pub fn small(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(SMALL_FROM);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
+    let mut small = picture
+        .resize_to_fill(side, side, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    // The window draws BGRA.
+    for pixel in small.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new([image::Frame::new(small)])))
+}
+
 /// A GIF shown as one frame, filling its box.
 pub fn still(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
     gpui::canvas(

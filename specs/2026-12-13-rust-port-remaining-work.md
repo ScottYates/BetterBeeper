@@ -89,6 +89,7 @@ publish; their tags stay.
 | rc.46 | A text selection can be longer than what is on screen |
 | rc.47 | Jump-to-newest button with a count, "New messages" line, "Select all in this chat", "Copy selection with names and times" |
 | rc.48 | Alt+Up/Down between chats (Shift: unread only), Keyboard Shortcuts under Help and F1, right-click menu on chat rows, a chip per network |
+| rc.49 | Retry and Delete on a failed send, a small picture on the chip of a waiting picture, compact rows, Settings says "Saved" before it closes |
 
 ## Stage 3: composer
 
@@ -1241,6 +1242,9 @@ density, "Saved" in Settings); search and quotes reaching far messages;
 minimize to the tray. Scroll position per chat was left out by request.
 Asked the same day, for after those: play video files in the media
 viewer with a library, in place of the system player.
+The library chosen for that is libmpv, for the widest range of formats,
+with its DLL carried inside the .exe and unpacked to the app's data
+folder at the first video.
 
 rc.47, from the review, not fixed:
 - The count on the jump button falls to nothing when the last row that
@@ -1287,3 +1291,21 @@ rc.48, from the review, not fixed:
   Not so on Windows, by reading the key bindings.
 - a_send_with_no_answer_keeps_its_text_in_the_bubble_only timed out once
   in a full run and passed alone. Cause not known.
+
+rc.49, from the review, not fixed:
+- A bubble sent again goes to the end of the chat with the time of the
+  new send, and does not wait behind a send that is still on its way.
+- A file sent again uses the upload it had. Whether Beeper still takes
+  an upload id after a failed send is not tested against Beeper.
+- Cancel or Escape while the settings are being saved closes the dialog
+  and the write still lands. The dialog's other controls stay live
+  while it saves.
+- Compact rows: two lines of text fill the row with no room to spare at
+  100%. The archive button under the pointer covers part of the time.
+  The rows of search results are not made lower. Message rows lose only
+  the room under them.
+- After a change of density the heights of message rows that are out of
+  view are the old ones until they are drawn, so the scroll bar's
+  measure is off for a moment, as after a change of text size.
+- The small picture on a chip is made from files up to 64 MB and
+  pictures up to 256 MB unpacked. Not drawn in any test.

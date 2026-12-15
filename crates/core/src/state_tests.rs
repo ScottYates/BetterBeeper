@@ -622,3 +622,42 @@ fn each_chat_counts_the_changes_to_its_own_messages() {
     assert!(state.messages_revision("a") > a2);
     assert_eq!(state.messages_revision("b"), b0);
 }
+
+#[test]
+fn a_send_with_no_answer_gives_way_to_the_message_when_it_arrives() {
+    let mut state = State::new();
+    let now = 1_797_000_000_000_i64;
+    let bubble = |id: &str| {
+        json!({"id": id, "chatID": "c", "isSender": true, "text": "hello",
+            "sendStatus": "pending", "sortKey": now.to_string(),
+            "timestamp": chrono::DateTime::from_timestamp_millis(now).unwrap().to_rfc3339()})
+    };
+    let real = |id: &str| {
+        json!({"id": id, "chatID": "c", "isSender": true, "text": "hello",
+            "sortKey": (now + 5).to_string(),
+            "timestamp": chrono::DateTime::from_timestamp_millis(now + 2000).unwrap().to_rfc3339()})
+    };
+    // No answer came: the bubble is failed to look at, and may have sent.
+    state.upsert_message("c", &bubble("~txn:1"), now);
+    assert!(state.mark_send_unsure("c", "~txn:1"));
+    let shown = &state.messages("c")[0];
+    assert_eq!(
+        crate::send_status::send_state(shown),
+        crate::send_status::SendState::Failed
+    );
+    assert!(crate::send_status::is_local_failure(shown));
+    assert!(crate::send_status::may_have_sent(shown));
+    // The message did go out: it takes the bubble's place.
+    state.upsert_message("c", &real("real-1"), now + 2000);
+    let ids: Vec<&str> = state.messages("c").iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["real-1"]);
+
+    // A send that was refused did not go out. Its bubble stays beside a
+    // message with the same words that arrives later.
+    let mut state = State::new();
+    state.upsert_message("c", &bubble("~txn:2"), now);
+    assert!(state.mark_send_failed("c", "~txn:2"));
+    assert!(!crate::send_status::may_have_sent(&state.messages("c")[0]));
+    state.upsert_message("c", &real("real-2"), now + 2000);
+    assert_eq!(state.messages("c").len(), 2);
+}

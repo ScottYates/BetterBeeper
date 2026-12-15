@@ -421,8 +421,18 @@ impl State {
     }
 
     pub fn mark_send_failed(&mut self, chat_id: &str, message_id: &str) -> bool {
+        self.mark_send(chat_id, message_id, crate::send_status::FAILED)
+    }
+
+    /// Marks a bubble whose send got no answer. It shows as failed, and
+    /// the real message takes its place if it arrives after all.
+    pub fn mark_send_unsure(&mut self, chat_id: &str, message_id: &str) -> bool {
+        self.mark_send(chat_id, message_id, crate::send_status::UNSURE)
+    }
+
+    fn mark_send(&mut self, chat_id: &str, message_id: &str, flag: &str) -> bool {
         self.change_message(chat_id, message_id, |message| {
-            message.send_status = Some(Value::String("failed".to_owned()));
+            message.send_status = Some(Value::String(flag.to_owned()));
         })
     }
 
@@ -596,6 +606,12 @@ fn is_pending(message: &Message) -> bool {
     message.send_status.as_ref().and_then(Value::as_str) == Some("pending")
 }
 
+/// A bubble the real message can take the place of: one that is on its
+/// way, or one whose send got no answer and may have gone out.
+fn awaits_its_message(message: &Message) -> bool {
+    is_pending(message) || crate::send_status::may_have_sent(message)
+}
+
 /// Merges an incoming message into a chat's list.
 fn apply_message(list: &mut Vec<Message>, incoming: &Value, now_ms: i64) {
     let id = incoming.get("id").and_then(Value::as_str).unwrap_or("");
@@ -629,7 +645,7 @@ fn absorb_pending_placeholder(list: &mut Vec<Message>, incoming: &Message, now_m
     let incoming_text = incoming.text.as_deref().unwrap_or("");
     let mut oldest_in_window = None;
     for (at, existing) in list.iter().enumerate() {
-        if !is_pending(existing) {
+        if !awaits_its_message(existing) {
             continue;
         }
         let existing_text = existing.text.as_deref().unwrap_or("");

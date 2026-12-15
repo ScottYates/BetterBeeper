@@ -42,6 +42,17 @@ pub const INBOX_REFRESH_AGE_MS: i64 = 60_000;
 /// How many chats the live stream follows, besides the open one.
 pub const SUBSCRIBE_LIMIT: usize = 50;
 
+/// Which write of the settings carries what the dialog chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carried {
+    /// None: the dialog asked for nothing, or it has been answered.
+    No,
+    /// The one being written now.
+    Written,
+    /// The next one, which waits for the one being written.
+    Waiting,
+}
+
 /// How the save asked for by the settings dialog is going.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogSave {
@@ -233,6 +244,8 @@ pub struct Session {
     shortcuts_open: bool,
     /// How the save asked for by the settings dialog is going.
     dialog_save: DialogSave,
+    /// Which write carries the dialog's choices.
+    dialog_carried: Carried,
     toast: Option<Toast>,
     share: Option<(Message, Option<Chat>)>,
     members: Option<Members>,
@@ -335,6 +348,7 @@ impl Session {
             menu_open: false,
             shortcuts_open: false,
             dialog_save: DialogSave::Idle,
+            dialog_carried: Carried::No,
             toast: None,
             share: None,
             members: None,
@@ -1136,6 +1150,12 @@ impl Session {
             return;
         }
         self.dialog_save = DialogSave::Saving;
+        // Whether these choices go out now or wait behind another write.
+        self.dialog_carried = if self.saving {
+            Carried::Waiting
+        } else {
+            Carried::Written
+        };
         cx.notify();
         self.save_settings(patch, cx);
     }
@@ -1161,6 +1181,8 @@ impl Session {
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         // Not over the share dialog: Escape would then act on the wrong one.
         if !self.dialog_open() {
+            // How an earlier save went is not about this opening.
+            self.dialog_save = DialogSave::Idle;
             self.settings_open = true;
             cx.notify();
         }
@@ -1518,10 +1540,13 @@ impl Session {
             let saved = work.await;
             this.update(cx, |this, cx| {
                 this.saving = false;
-                // A save that failed is said: the dialog is closed by now
-                // and what was chosen is not kept. It is said once until a
+                // A save that failed is said: what was chosen is not kept.
+                // It is said once until a
                 // save works again, since every move of the window saves.
                 match &saved {
+                    // The dialog says it itself while it is open.
+                    Some(Err(_))
+                        if this.dialog_carried == Carried::Written && this.settings_open => {}
                     Some(Err(error)) if !this.save_failure_said => {
                         this.save_failure_said = true;
                         this.say(
@@ -1533,19 +1558,26 @@ impl Session {
                     Some(Ok(_)) => this.save_failure_said = false,
                     _ => {}
                 }
+                // The dialog is told how the write that carried its choices
+                // went, not how a later one did.
+                if this.dialog_carried == Carried::Written {
+                    this.dialog_carried = Carried::No;
+                    if this.dialog_save == DialogSave::Saving {
+                        this.dialog_save = match &saved {
+                            Some(Ok(_)) => DialogSave::Saved,
+                            Some(Err(error)) => DialogSave::Failed(error.to_string()),
+                            None => DialogSave::Failed("the app is shutting down".to_owned()),
+                        };
+                        cx.notify();
+                    }
+                }
                 if let Some(next) = this.waiting_save.take() {
                     // What was just saved is already out of date here.
+                    if this.dialog_carried == Carried::Waiting {
+                        this.dialog_carried = Carried::Written;
+                    }
                     this.write_settings(next, cx);
                     return;
-                }
-                // The last write is the one the dialog waits for.
-                if this.dialog_save == DialogSave::Saving {
-                    this.dialog_save = match &saved {
-                        Some(Ok(_)) => DialogSave::Saved,
-                        Some(Err(error)) => DialogSave::Failed(error.to_string()),
-                        None => DialogSave::Failed("the app is shutting down".to_owned()),
-                    };
-                    cx.notify();
                 }
                 if let Some(Ok(settings)) = saved {
                     this.apply_settings(settings);
@@ -2879,6 +2911,65 @@ mod tests {
             "light"
         );
         assert_eq!(f.backend.service().settings_get().text_scale, 1.3);
+    }
+
+    #[gpui::test]
+    fn the_dialog_hears_about_its_own_write_and_a_new_opening_starts_clean(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::start(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let patch = |key: &str, value: Value| {
+            let mut patch = serde_json::Map::new();
+            patch.insert(key.to_owned(), value);
+            patch
+        };
+        // The dialog's write fails. One that was asked for meanwhile, as a
+        // moved divider asks, works.
+        let file = f.backend.service().dirs().data.join("settings.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(&file).unwrap();
+        session.update(cx, |s, cx| {
+            s.open_settings(cx);
+            s.save_from_dialog(patch("theme", json!("light")), cx);
+            s.save_settings(patch("sidebarWidth", json!(333.0)), cx);
+        });
+        until(cx, &session, |s| *s.dialog_save() != DialogSave::Saving);
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(
+            matches!(
+                session.read_with(cx, |s, _| s.dialog_save().clone()),
+                DialogSave::Failed(_)
+            ),
+            "the dialog was told of the other write"
+        );
+        // Asked for behind another write, it hears of the one it went in.
+        session.update(cx, |s, cx| {
+            s.save_settings(patch("sidebarWidth", json!(334.0)), cx);
+            s.save_from_dialog(patch("theme", json!("dark")), cx);
+        });
+        until(cx, &session, |s| *s.dialog_save() == DialogSave::Saved);
+        until_true(cx, "the theme was written", || {
+            f.backend.service().settings_get().theme == "dark"
+        });
+        // Left without closing, by a dialog that takes its place: the next
+        // opening does not show how the last save went.
+        session.update(cx, |s, cx| {
+            s.close_settings(cx);
+            s.open_settings(cx);
+            s.save_from_dialog(patch("theme", json!("light")), cx);
+        });
+        until(cx, &session, |s| *s.dialog_save() == DialogSave::Saved);
+        session.update(cx, |s, cx| {
+            // As the tools button in the dialog does it.
+            s.settings_open = false;
+            cx.notify();
+            s.open_settings(cx);
+        });
+        assert_eq!(
+            session.read_with(cx, |s, _| s.dialog_save().clone()),
+            DialogSave::Idle
+        );
     }
 
     #[gpui::test]

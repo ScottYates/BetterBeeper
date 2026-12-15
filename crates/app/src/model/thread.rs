@@ -494,11 +494,14 @@ fn meta_of(message: &Message, chat: &Chat, zone: FixedOffset) -> Vec<MetaBit> {
             });
         }
         if bb_core::send_status::is_local_failure(message) {
+            // Not sent again when it may have gone out: that could show
+            // it twice. It can still be taken away.
             bits.push(MetaBit::Failed {
-                retry: message
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| !text.trim().is_empty()),
+                retry: !bb_core::send_status::may_have_sent(message)
+                    && message
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty()),
             });
         }
     }
@@ -1001,6 +1004,12 @@ mod tests {
         );
         assert_eq!(
             bits(json!({"id": "local-1", "text": "", "isSender": true, "sendStatus": "failed"})),
+            vec![failed.clone(), MetaBit::Failed { retry: false }]
+        );
+        // A send that got no answer may have gone out: it is not sent again.
+        assert_eq!(
+            bits(json!({"id": "local-1", "text": "x", "isSender": true,
+                "sendStatus": "failed_unsure"})),
             vec![failed.clone(), MetaBit::Failed { retry: false }]
         );
         // A failure Beeper reports on a real message is not this app's

@@ -44,7 +44,7 @@ use crate::model::thread::{
 };
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
-use crate::store::thread::{Preview, ThreadStatus, ThreadStore};
+use crate::store::thread::{ThreadStatus, ThreadStore};
 use crate::ui::avatar::avatar;
 use crate::ui::button::{Kind, button};
 use crate::ui::rich_text;
@@ -1239,6 +1239,20 @@ impl ThreadView {
         }
         if self.asking_delete.as_deref().is_some_and(gone) {
             self.asking_delete = None;
+        }
+        // Words that came back to the box from a failed send and were sent
+        // again from its bubble: the box, or the chat's unsent text, lets
+        // go of them.
+        if let Some((for_chat, words)) = self.store.update(cx, |store, _| store.take_withdrawn()) {
+            if self.drafts.get(&for_chat).map(|text| text.trim()) == Some(words.as_str()) {
+                self.drafts.remove(&for_chat);
+            }
+            if self.listed_chat.as_ref() == Some(&for_chat)
+                && self.composer_text(cx).trim() == words
+                && let Some(window) = window.as_mut()
+            {
+                self.set_composer_text("", window, cx);
+            }
         }
         // A send that surely failed gets its text back, in the chat it
         // was written in. The box shows the listed chat's text: if that is
@@ -2633,18 +2647,12 @@ impl Render for ThreadView {
                         // A picture is shown small before its name.
                         .children(self.store.read(cx).preview(&attachment.upload_id).map(
                             |preview| {
-                                let picture = match preview {
-                                    Preview::File(path) => gpui::img(path.clone()),
-                                    Preview::Bytes(image) => gpui::img(image.clone()),
-                                };
                                 let id = attachment.upload_id.clone();
                                 div()
                                     .debug_selector(move || format!("chip-picture-{id}"))
                                     .flex_none()
                                     .size(px(t.scaled(28.)))
-                                    .rounded(px(5.))
-                                    .overflow_hidden()
-                                    .child(picture.size_full().object_fit(gpui::ObjectFit::Cover))
+                                    .child(crate::ui::gif::still(preview.clone(), 5.))
                             },
                         ))
                         .child(div().min_w_0().truncate().child(attachment.chip()))

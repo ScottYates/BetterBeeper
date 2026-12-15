@@ -20,6 +20,9 @@ pub enum SendState {
 pub const PENDING: &str = "pending";
 pub const SENT: &str = "sent";
 pub const FAILED: &str = "failed";
+/// A send that got no answer: the bubble is shown as failed, but the
+/// message may have gone out all the same.
+pub const UNSURE: &str = "failed_unsure";
 
 impl SendState {
     /// The flag the app writes on its own bubbles.
@@ -35,7 +38,13 @@ impl SendState {
 /// Whether the message is a bubble this app put in for a send that
 /// failed. Beeper's own report of a failure is an object, not this flag.
 pub fn is_local_failure(message: &Message) -> bool {
-    matches!(&message.send_status, Some(Value::String(flag)) if flag == FAILED)
+    matches!(&message.send_status, Some(Value::String(flag)) if flag == FAILED || flag == UNSURE)
+}
+
+/// Whether a failed bubble's message may have gone out all the same.
+/// Sending it again could show it twice in the chat.
+pub fn may_have_sent(message: &Message) -> bool {
+    matches!(&message.send_status, Some(Value::String(flag)) if flag == UNSURE)
 }
 
 pub fn send_state(message: &Message) -> SendState {
@@ -43,7 +52,7 @@ pub fn send_state(message: &Message) -> SendState {
         None | Some(Value::Null) => SendState::Sent,
         Some(Value::String(flag)) => match flag.as_str() {
             SENT => SendState::Sent,
-            FAILED => SendState::Failed,
+            FAILED | UNSURE => SendState::Failed,
             _ => SendState::Pending,
         },
         Some(Value::Object(receipt)) => {
