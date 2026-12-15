@@ -57,8 +57,10 @@ pub struct Library {
     render_update: unsafe extern "C" fn(RenderContext) -> u64,
     render_render: unsafe extern "C" fn(RenderContext, *mut RenderParam) -> c_int,
     render_free: unsafe extern "C" fn(RenderContext),
-    /// Kept loaded for as long as the functions are used.
-    _library: libloading::Library,
+    /// Never unloaded. mpv has threads of its own that can still be
+    /// winding down after it has been told to end; unloading the library
+    /// under one of them takes the whole program down.
+    _library: std::mem::ManuallyDrop<libloading::Library>,
 }
 
 impl Library {
@@ -89,7 +91,7 @@ impl Library {
                 render_update: find!("mpv_render_context_update"),
                 render_render: find!("mpv_render_context_render"),
                 render_free: find!("mpv_render_context_free"),
-                _library: library,
+                _library: std::mem::ManuallyDrop::new(library),
             }))
         }
     }
@@ -217,6 +219,19 @@ impl Player {
                 if let Err(why) = set(name, value) {
                     return fail(&library, std::ptr::null_mut(), why);
                 }
+            }
+            // mpv's own scripts (its controls, its console, its helper
+            // for web addresses) are not used and are not started. A
+            // build of mpv without them does not know these options, and
+            // that is no failure.
+            for name in [
+                "load-scripts",
+                "load-osd-console",
+                "load-stats-overlay",
+                "load-auto-profiles",
+                "ytdl",
+            ] {
+                let _ = set(name, "no");
             }
             if options.silent
                 && let Err(why) = set("ao", "null")
