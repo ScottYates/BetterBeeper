@@ -69,6 +69,7 @@ impl Shell {
         // as well as at start-up because building the window's root sets the
         // component library's own colours.
         crate::ui::theme::sync(&session.read(cx).settings().clone(), true, cx);
+        crate::ui::scroll::sync(&session.read(cx).settings().clone(), cx);
         cx.observe_in(&session, window, |this, session, window, cx| {
             // The unread count on the taskbar button follows the chats.
             session.update(cx, |session, cx| session.sync_taskbar(cx));
@@ -141,6 +142,7 @@ impl Shell {
             }
             let settings = session.read(cx).settings().clone();
             crate::ui::theme::sync(&settings, false, cx);
+            crate::ui::scroll::sync(&settings, cx);
             // The dialog is built when it opens, so it starts from the
             // settings as they are then.
             match (session.read(cx).settings_open(), this.settings.is_some()) {

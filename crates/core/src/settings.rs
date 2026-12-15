@@ -46,6 +46,11 @@ fn defaults() -> Map<String, Value> {
         "windowMaximized": false,
         // Where the search results window was last left.
         "searchResultsBounds": null,
+        // Scrolling a list by holding the right mouse button and dragging.
+        // Reversed: the list goes against the pointer, as under a scroll
+        // bar's thumb. The speed multiplies how far it goes.
+        "dragScrollReversed": false,
+        "dragScrollSpeed": 1,
         // chatID -> the user's pin choice. Beeper accepts isPinned and drops
         // it, so the choice is kept here.
         "pinnedChats": {},
@@ -84,6 +89,8 @@ pub struct Settings {
     pub window_bounds: Option<Value>,
     pub window_maximized: bool,
     pub search_results_bounds: Option<Value>,
+    pub drag_scroll_reversed: bool,
+    pub drag_scroll_speed: f64,
     pub pinned_chats: Map<String, Value>,
     pub archived_chats: Vec<String>,
     pub hidden_messages: Vec<String>,
@@ -130,6 +137,8 @@ impl Settings {
             window_bounds: nullable(take("windowBounds")),
             window_maximized: pick(take("windowMaximized")),
             search_results_bounds: nullable(take("searchResultsBounds")),
+            drag_scroll_reversed: pick(take("dragScrollReversed")),
+            drag_scroll_speed: pick(take("dragScrollSpeed")),
             pinned_chats: pick(take("pinnedChats")),
             archived_chats: pick(take("archivedChats")),
             hidden_messages: pick(take("hiddenMessages")),

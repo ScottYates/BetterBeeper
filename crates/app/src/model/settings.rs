@@ -11,6 +11,30 @@ use super::theme::text_scale_from_setting;
 
 pub const THEMES: [&str; 3] = ["system", "dark", "light"];
 
+/// Which way a list goes when it is dragged with the right mouse button.
+pub const DRAG_DIRECTIONS: [(&str, &str); 2] = [
+    ("follow", "The list follows the pointer"),
+    ("reverse", "The list goes against the pointer"),
+];
+/// How far a dragged list goes for the pointer's travel.
+pub const DRAG_SPEEDS: [(f32, &str); 5] = [
+    (0.5, "Half"),
+    (1.0, "Normal"),
+    (1.5, "1.5 times"),
+    (2.0, "Double"),
+    (3.0, "Triple"),
+];
+pub const DRAG_HINT: &str = "Hold the right mouse button on a list and drag to scroll it.";
+
+/// The speed a saved value stands for. A value that is no speed gives the
+/// usual one.
+pub fn drag_speed_from_setting(value: f64) -> f32 {
+    if !value.is_finite() || value <= 0.0 {
+        return 1.0;
+    }
+    (value as f32).clamp(0.25, 5.0)
+}
+
 /// What a notification may show, with the Electron app's wording.
 pub const NOTIFY_PREVIEWS: [(&str, &str); 3] = [
     ("full", "Sender and message text"),
@@ -36,6 +60,8 @@ pub struct Draft {
     pub notify_sound: bool,
     pub notify_when_focused: bool,
     pub auto_updates: bool,
+    pub drag_reversed: bool,
+    pub drag_speed: f32,
 }
 
 impl Draft {
@@ -62,11 +88,14 @@ impl Draft {
             notify_sound: settings.notify_sound,
             notify_when_focused: settings.notify_when_focused,
             auto_updates: settings.auto_updates,
+            drag_reversed: settings.drag_scroll_reversed,
+            drag_speed: drag_speed_from_setting(settings.drag_scroll_speed),
         }
     }
 
     /// The settings the Save button writes: the same ten keys as the
-    /// Electron app, so the two apps read each other's files.
+    /// Electron app, so the two apps read each other's files, and the two
+    /// for scrolling by a drag, which only this app has.
     pub fn patch(&self) -> Map<String, Value> {
         let mut patch = Map::new();
         // Kept to two decimals: 1.15 as f32 is not exactly 1.15 as f64.
@@ -90,6 +119,9 @@ impl Draft {
             Value::from(self.notify_when_focused),
         );
         patch.insert("autoUpdates".into(), Value::from(self.auto_updates));
+        patch.insert("dragScrollReversed".into(), Value::from(self.drag_reversed));
+        let speed = (f64::from(self.drag_speed) * 100.0).round() / 100.0;
+        patch.insert("dragScrollSpeed".into(), Value::from(speed));
         patch
     }
 }
@@ -209,6 +241,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_drag_settings_are_read_kept_in_bounds_and_saved() {
+        let settings = Settings {
+            drag_scroll_reversed: true,
+            drag_scroll_speed: 2.0,
+            ..Settings::default()
+        };
+        let mut draft = Draft::from_settings(&settings);
+        assert!(draft.drag_reversed);
+        assert_eq!(draft.drag_speed, 2.0);
+        let opened = draft.clone();
+        draft.drag_reversed = false;
+        draft.drag_speed = 0.5;
+        let patch = draft.patch_since(&opened);
+        assert_eq!(patch.len(), 2);
+        assert_eq!(patch["dragScrollReversed"], false);
+        assert_eq!(patch["dragScrollSpeed"], 0.5);
+        // A speed that is no speed gives the usual one; an extreme one is
+        // held to what can still be used.
+        assert_eq!(drag_speed_from_setting(0.0), 1.0);
+        assert_eq!(drag_speed_from_setting(-3.0), 1.0);
+        assert_eq!(drag_speed_from_setting(f64::NAN), 1.0);
+        assert_eq!(drag_speed_from_setting(0.01), 0.25);
+        assert_eq!(drag_speed_from_setting(99.0), 5.0);
+        assert_eq!(drag_speed_from_setting(1.5), 1.5);
+    }
+
+    #[test]
     fn the_draft_starts_from_the_saved_settings_and_saves_the_same_ten_keys() {
         let settings = Settings {
             theme: "light".into(),
@@ -226,6 +285,8 @@ mod tests {
             keys,
             [
                 "autoUpdates",
+                "dragScrollReversed",
+                "dragScrollSpeed",
                 "markReadOnOpen",
                 "notifyEnabled",
                 "notifyMutedChats",

@@ -84,6 +84,7 @@ publish; their tags stay.
 | rc.41 | Four fixes from the sorted list: Tab in the message box, unsent text at sign-out, failed settings save, unreadable chat picture |
 | rc.42 | Lines with links can be selected; notification sound; tooltip on the network badge |
 | rc.43 | Scroll bars and right-button drag scrolling in every list; the results window has a frame, docks, and keeps its place |
+| rc.44 | Direction and speed of right-button drag scrolling are settings |
 
 ## Stage 3: composer
 
@@ -1169,3 +1170,10 @@ rc.43, from the review, not fixed:
   not a proof.
 - The header inside the results window still names the chat and counts
   the matches under the system's title bar, which says "Matches".
+
+Asked for by Scott on 2026-12-14, done in rc.44: "Make the scroll
+direction and speed configurable". Taken to mean the right-button drag;
+the wheel is the system's. Settings, under "Scrolling by dragging":
+Direction (the list follows the pointer, or goes against it) and Speed
+(half to triple). Saved as `dragScrollReversed` and `dragScrollSpeed`,
+which the Electron app does not have and leaves alone.

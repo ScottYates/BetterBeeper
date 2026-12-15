@@ -1,6 +1,7 @@
 //! What every scrolling list has: a scroll bar at its right edge, and
 //! scrolling by holding the right mouse button and dragging. The list
-//! moves with the pointer, as a page does under a finger.
+//! moves with the pointer, as a page does under a finger, unless the
+//! settings turn it round. They also set how far it moves.
 //!
 //! A right press that does not travel is still a right click. Menus that
 //! open at a right click open at its release and ask `Drag::clicked`
@@ -25,6 +26,49 @@ pub const SLACK: f32 = 4.0;
 /// the thumb takes the middle 4.
 const BAR: f32 = 10.0;
 const INSET: f32 = 3.0;
+
+/// How a drag moves a list: which way and how far. From the settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    /// The list goes against the pointer, as under a scroll bar's thumb.
+    pub reversed: bool,
+    /// How far the list goes for the pointer's travel.
+    pub speed: f32,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning {
+            reversed: false,
+            speed: 1.0,
+        }
+    }
+}
+
+impl gpui::Global for Tuning {}
+
+impl Tuning {
+    pub fn from_settings(settings: &bb_core::settings::Settings) -> Tuning {
+        Tuning {
+            reversed: settings.drag_scroll_reversed,
+            speed: crate::model::settings::drag_speed_from_setting(settings.drag_scroll_speed),
+        }
+    }
+
+    /// How far the list goes when the pointer has travelled this far.
+    pub fn applied(&self, travelled: Pixels) -> Pixels {
+        let way = if self.reversed { -1.0 } else { 1.0 };
+        travelled * (self.speed * way)
+    }
+}
+
+/// Takes the drag's direction and speed from the settings.
+pub fn sync(settings: &bb_core::settings::Settings, cx: &mut App) {
+    let wanted = Tuning::from_settings(settings);
+    if cx.try_global::<Tuning>() != Some(&wanted) {
+        cx.set_global(wanted);
+    }
+}
 
 struct Press {
     start: Point<Pixels>,
@@ -80,6 +124,7 @@ impl Drag {
         position: Point<Pixels>,
         content: Pixels,
         viewport: Pixels,
+        tuning: Tuning,
     ) -> Option<Point<Pixels>> {
         let mut press = self.0.borrow_mut();
         let press = press.as_mut()?;
@@ -90,7 +135,7 @@ impl Drag {
         press.dragged = true;
         Some(Point {
             x: press.offset.x,
-            y: dragged_offset(press.offset.y, travelled, content, viewport),
+            y: dragged_offset(press.offset.y, tuning.applied(travelled), content, viewport),
         })
     }
 }
@@ -157,7 +202,7 @@ pub fn frame<H: ScrollbarHandle + Clone>(
                 move |_, _, window, _| {
                     window.on_mouse_event({
                         let (drag, handle) = (drag.clone(), handle.clone());
-                        move |event: &MouseMoveEvent, phase, window, _| {
+                        move |event: &MouseMoveEvent, phase, window, cx| {
                             if !phase.bubble() || !drag.pressed() {
                                 return;
                             }
@@ -169,7 +214,10 @@ pub fn frame<H: ScrollbarHandle + Clone>(
                             }
                             let content = handle.content_size().height;
                             let viewport = handle.viewport_bounds().size.height;
-                            if let Some(offset) = drag.moved(event.position, content, viewport) {
+                            let tuning = cx.try_global::<Tuning>().copied().unwrap_or_default();
+                            if let Some(offset) =
+                                drag.moved(event.position, content, viewport, tuning)
+                            {
                                 handle.set_offset(offset);
                                 window.refresh();
                             }
@@ -236,6 +284,50 @@ mod tests {
     }
 
     #[test]
+    fn direction_and_speed_change_how_far_and_which_way_a_drag_goes() {
+        let usual = Tuning::default();
+        assert_eq!(usual.applied(px(-100.)), px(-100.));
+        let fast = Tuning {
+            reversed: false,
+            speed: 2.5,
+        };
+        assert_eq!(fast.applied(px(-100.)), px(-250.));
+        // Against the pointer, as a scroll bar's thumb goes: the pointer
+        // down shows what is further down.
+        let against = Tuning {
+            reversed: true,
+            speed: 0.5,
+        };
+        assert_eq!(against.applied(px(100.)), px(-50.));
+        // The press tells a drag from a click by the pointer's own
+        // travel, whatever the speed.
+        let drag = Drag::new();
+        let at = |y: f32| Point {
+            x: px(10.),
+            y: px(y),
+        };
+        drag.press(at(100.), Point::default());
+        assert_eq!(drag.moved(at(103.), px(1000.), px(400.), fast), None);
+        assert!(drag.clicked());
+        assert_eq!(
+            drag.moved(at(80.), px(1000.), px(400.), fast),
+            Some(Point {
+                x: px(0.),
+                y: px(-50.)
+            })
+        );
+        let back = Drag::new();
+        back.press(at(100.), Point::default());
+        assert_eq!(
+            back.moved(at(160.), px(1000.), px(400.), against),
+            Some(Point {
+                x: px(0.),
+                y: px(-30.)
+            })
+        );
+    }
+
+    #[test]
     fn a_right_press_is_a_click_until_it_travels() {
         let drag = Drag::new();
         assert!(!drag.clicked());
@@ -246,12 +338,15 @@ mod tests {
         drag.press(at(100.), Point::default());
         assert!(drag.clicked());
         // Within the slack nothing moves and it is still a click.
-        assert_eq!(drag.moved(at(103.), px(1000.), px(400.)), None);
+        assert_eq!(
+            drag.moved(at(103.), px(1000.), px(400.), Tuning::default()),
+            None
+        );
         assert!(drag.clicked());
         // Past it the list follows, and it is a drag from then on, also
         // back near where it started.
         assert_eq!(
-            drag.moved(at(40.), px(1000.), px(400.)),
+            drag.moved(at(40.), px(1000.), px(400.), Tuning::default()),
             Some(Point {
                 x: px(0.),
                 y: px(-60.)
@@ -259,7 +354,7 @@ mod tests {
         );
         assert!(!drag.clicked());
         assert_eq!(
-            drag.moved(at(101.), px(1000.), px(400.)),
+            drag.moved(at(101.), px(1000.), px(400.), Tuning::default()),
             Some(Point {
                 x: px(0.),
                 y: px(0.)
@@ -268,7 +363,10 @@ mod tests {
         assert!(!drag.clicked());
         drag.release();
         assert!(!drag.clicked());
-        assert_eq!(drag.moved(at(0.), px(1000.), px(400.)), None);
+        assert_eq!(
+            drag.moved(at(0.), px(1000.), px(400.), Tuning::default()),
+            None
+        );
         // The next press starts afresh.
         drag.press(at(5.), Point::default());
         assert!(drag.clicked());

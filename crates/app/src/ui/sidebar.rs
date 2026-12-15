@@ -1410,6 +1410,24 @@ mod tests {
         vcx.simulate_mouse_move(to, None, none);
         draw(&mut vcx);
         assert_eq!(offset(&mut vcx), 0.0);
+
+        // Set to go against the pointer at double speed: the pointer down
+        // by 50 shows what is 100 further down.
+        vcx.update(|_, cx| {
+            let settings = bb_core::settings::Settings {
+                drag_scroll_reversed: true,
+                drag_scroll_speed: 2.0,
+                ..Default::default()
+            };
+            crate::ui::scroll::sync(&settings, cx);
+        });
+        let down = gpui::point(from.x, from.y + px(50.));
+        vcx.simulate_mouse_down(from, right, none);
+        vcx.simulate_mouse_move(down, Some(right), none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_up(down, right, none);
+        draw(&mut vcx);
+        assert_eq!(offset(&mut vcx), -100.0);
     }
 
     #[gpui::test]

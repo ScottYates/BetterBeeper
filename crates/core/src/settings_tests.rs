@@ -89,6 +89,8 @@ fn a_store_with_no_file_reads_as_the_defaults() {
     assert_eq!(fresh.window_bounds, None);
     assert!(!fresh.window_maximized);
     assert_eq!(fresh.search_results_bounds, None);
+    assert!(!fresh.drag_scroll_reversed);
+    assert_eq!(fresh.drag_scroll_speed, 1.0);
     assert!(fresh.pinned_chats.is_empty());
     assert!(fresh.archived_chats.is_empty());
     assert!(fresh.hidden_messages.is_empty());
@@ -123,6 +125,8 @@ fn every_default_is_written_out_by_name() {
             "windowBounds",
             "windowMaximized",
             "searchResultsBounds",
+            "dragScrollReversed",
+            "dragScrollSpeed",
             "pinnedChats",
             "archivedChats",
             "hiddenMessages",

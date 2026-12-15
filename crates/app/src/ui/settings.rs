@@ -8,8 +8,9 @@ use gpui::{
 };
 
 use crate::model::settings::{
-    DELETED_HINT, Draft, HISTORY_HINT, NOTIFY_PENDING_HINT, NOTIFY_PREVIEWS, THEMES, UPDATES_HINT,
-    connection_line, deleted_count_text, history_rows, restored_text, version_label,
+    DELETED_HINT, DRAG_DIRECTIONS, DRAG_HINT, DRAG_SPEEDS, Draft, HISTORY_HINT,
+    NOTIFY_PENDING_HINT, NOTIFY_PREVIEWS, THEMES, UPDATES_HINT, connection_line,
+    deleted_count_text, history_rows, restored_text, version_label,
 };
 use crate::model::theme::{TEXT_SCALES, Tokens, text_scale_label};
 use crate::store::session::{Session, UpdateState};
@@ -297,6 +298,49 @@ impl Render for SettingsDialog {
                 text_scale_label(draft.text_scale),
             ));
         }
+        let drag_direction = choices(
+            "drag-direction",
+            DRAG_DIRECTIONS
+                .iter()
+                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+                .collect(),
+            if draft.drag_reversed {
+                "reverse"
+            } else {
+                "follow"
+            },
+            false,
+            &t,
+            cx,
+            |draft, value| draft.drag_reversed = value == "reverse",
+        );
+        let mut speeds: Vec<(String, String)> = DRAG_SPEEDS
+            .iter()
+            .map(|(value, label)| (value.to_string(), (*label).to_owned()))
+            .collect();
+        // A speed set by hand in the file is shown as what it is.
+        if !DRAG_SPEEDS
+            .iter()
+            .any(|(value, _)| (value - draft.drag_speed).abs() < 0.001)
+        {
+            speeds.push((
+                draft.drag_speed.to_string(),
+                format!("{} times", draft.drag_speed),
+            ));
+        }
+        let drag_speed = choices(
+            "drag-speed",
+            speeds,
+            &draft.drag_speed.to_string(),
+            false,
+            &t,
+            cx,
+            |draft, value| {
+                if let Ok(speed) = value.parse() {
+                    draft.drag_speed = speed;
+                }
+            },
+        );
         let text_size = choices(
             "text-size",
             sizes,
@@ -439,6 +483,10 @@ impl Render for SettingsDialog {
             .child(heading("Behaviour", &t))
             .child(row("Theme", theme, &t))
             .child(row("Text size", text_size, &t))
+            .child(heading("Scrolling by dragging", &t))
+            .child(hint(DRAG_HINT, &t))
+            .child(row("Direction", drag_direction, &t))
+            .child(row("Speed", drag_speed, &t))
             .child(check(
                 "send-on-enter",
                 draft.send_on_enter,
