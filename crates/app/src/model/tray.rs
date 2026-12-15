@@ -1,5 +1,5 @@
-//! The icon in the notification area ("the tray"): what it says and what
-//! its menu offers. The Electron app has no such icon.
+//! The icon in the notification area ("the tray"): what it says and when
+//! it is touched. The Electron app has no such icon.
 
 /// What the icon says under the pointer.
 pub fn tip(product: &str, unread: u32) -> String {
@@ -9,17 +9,6 @@ pub fn tip(product: &str, unread: u32) -> String {
         many => format!("{product} - {many} unread chat messages"),
     }
 }
-
-/// What a click on the icon or a choice from its menu asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ask {
-    /// Bring the window back.
-    Open,
-    Quit,
-}
-
-/// The icon's menu, opened with the right button.
-pub const MENU: [(&str, Ask); 2] = [("Open", Ask::Open), ("Quit", Ask::Quit)];
 
 /// What the icon was last told: whether it is there, and the count on it.
 pub type Shown = (bool, u32);

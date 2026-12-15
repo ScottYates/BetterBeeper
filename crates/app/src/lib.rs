@@ -162,6 +162,12 @@ pub fn run_with(
         let thread_for_menu = thread.clone();
         let session_for_share = session.clone();
         let session_for_fold = session.clone();
+        // The window of the icon in the notification area, once there is
+        // one.
+        #[cfg(windows)]
+        let tray_window = std::rc::Rc::new(std::cell::Cell::new(None::<isize>));
+        #[cfg(windows)]
+        let tray_window_at_quit = tray_window.clone();
         startup::mark("window asked for");
         let opening = cx.open_window(options, {
             let session = session.clone();
@@ -179,24 +185,32 @@ pub fn run_with(
                         session.set_taskbar(std::rc::Rc::new(taskbar), cx)
                     });
                 }
-                // The icon in the notification area. Quit from its menu
-                // comes back here from the icon's own thread.
+                // The icon in the notification area. What happens at the
+                // icon comes back here from the icon's own thread.
                 #[cfg(windows)]
                 if let Some(main) = platform::window::native(window) {
-                    let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel::<()>();
-                    let started = platform::tray_windows::start(main, move || {
-                        let _ = asked.send(());
+                    use platform::tray_windows::Event;
+                    let (told, mut events) = tokio::sync::mpsc::unbounded_channel::<Event>();
+                    let started = platform::tray_windows::start(main, move |event| {
+                        let _ = told.send(event);
                     });
                     if let Some(handle) = started {
+                        tray_window.set(Some(handle.window()));
                         session.update(cx, |session, cx| {
                             session
                                 .set_tray(std::rc::Rc::new(platform::tray::WindowsTray(handle)), cx)
                         });
                         let session = session.clone();
                         cx.spawn(async move |cx| {
-                            if asks.recv().await.is_some() {
-                                let _ = cx.update(|cx| {
-                                    ui::menu_bar::run(&session, model::menu::Command::Quit, cx)
+                            while let Some(event) = events.recv().await {
+                                cx.update(|cx| match event {
+                                    Event::Quit => {
+                                        ui::menu_bar::run(&session, model::menu::Command::Quit, cx)
+                                    }
+                                    Event::Hidden => session
+                                        .update(cx, |session, cx| session.window_hidden(true, cx)),
+                                    Event::Shown => session
+                                        .update(cx, |session, cx| session.window_hidden(false, cx)),
                                 });
                             }
                         })
@@ -477,8 +491,16 @@ pub fn run_with(
         // window first, so its place is written here too.
         cx.on_app_quit({
             let session = session.clone();
+            #[cfg(windows)]
+            let tray_window = tray_window_at_quit;
             move |cx| {
                 session.update(cx, |session, _| session.flush_window());
+                // The icon goes before the app does. Left behind, it
+                // stays on screen until the pointer passes over it.
+                #[cfg(windows)]
+                if let Some(window) = tray_window.get() {
+                    platform::tray_windows::leave(window);
+                }
                 async {}
             }
         })

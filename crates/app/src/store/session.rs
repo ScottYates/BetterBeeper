@@ -217,6 +217,8 @@ pub struct Session {
     taskbar: Option<std::rc::Rc<dyn crate::store::taskbar::Taskbar>>,
     tray: Option<std::rc::Rc<dyn crate::store::tray::Tray>>,
     tray_applied: Option<crate::model::tray::Shown>,
+    /// The window is hidden in the notification area.
+    window_hidden: bool,
     badge_applied: Option<u32>,
     /// A menu command waiting for the views to do it.
     window_command: Option<Command>,
@@ -409,6 +411,7 @@ impl Session {
             badge_applied: None,
             tray: None,
             tray_applied: None,
+            window_hidden: false,
             window_command: None,
             opened_chat: None,
             flashing: false,
@@ -1631,6 +1634,16 @@ impl Session {
         self.sync_taskbar(cx);
     }
 
+    /// The window went to the notification area, or came back from it.
+    /// Back, it has a new taskbar button, with no count on it yet.
+    pub fn window_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.window_hidden = hidden;
+        if !hidden {
+            self.badge_applied = None;
+            self.sync_taskbar(cx);
+        }
+    }
+
     /// Gives the session the icon in the notification area.
     pub fn set_tray(
         &mut self,
@@ -1645,12 +1658,16 @@ impl Session {
     /// Shows the icon in the notification area as the setting says, with
     /// the unread total on it. The icon is only touched for a change.
     pub fn sync_tray(&mut self, cx: &mut Context<Self>) {
-        let Some(tray) = self.tray.clone() else {
-            return;
-        };
         let total = bb_core::unread::total_unread(self.state.chat_list(), |chat| {
             self.state.is_archived(chat)
         });
+        self.show_on_tray(total, cx);
+    }
+
+    fn show_on_tray(&mut self, total: u32, cx: &mut Context<Self>) {
+        let Some(tray) = self.tray.clone() else {
+            return;
+        };
         let next = (self.settings.minimize_to_tray, total);
         if crate::model::tray::should_apply(self.tray_applied, next) {
             self.tray_applied = Some(next);
@@ -1662,13 +1679,13 @@ impl Session {
     /// Asked for after every change to the chats; the button is only
     /// touched for a new number.
     pub fn sync_taskbar(&mut self, cx: &mut Context<Self>) {
-        self.sync_tray(cx);
-        let Some(taskbar) = self.taskbar.clone() else {
-            return;
-        };
         let total = bb_core::unread::total_unread(self.state.chat_list(), |chat| {
             self.state.is_archived(chat)
         });
+        self.show_on_tray(total, cx);
+        let Some(taskbar) = self.taskbar.clone() else {
+            return;
+        };
         if crate::model::taskbar::should_apply(self.badge_applied, total) {
             self.badge_applied = Some(total);
             taskbar.badge(total, cx);
@@ -1693,7 +1710,10 @@ impl Session {
             .and_then(|entry| entry.get("isSender"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if crate::model::taskbar::should_start_flash(self.window_active, own) {
+        // Not while the window is in the notification area: it has no
+        // taskbar button to flash, and the icon there shows the count.
+        if !self.window_hidden && crate::model::taskbar::should_start_flash(self.window_active, own)
+        {
             self.flashing = true;
             taskbar.flash(true, cx);
         }

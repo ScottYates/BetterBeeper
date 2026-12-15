@@ -9,6 +9,11 @@
 //!
 //! With the icon shown, a minimized main window is hidden, so that it
 //! leaves the taskbar. A click on the icon shows it again.
+//!
+//! The state is never held borrowed across a call into Windows. Such a
+//! call can wait on the shell or on the app's main thread, and Windows
+//! hands this thread other messages while it waits: they come back into
+//! the window's procedure or the hook, which read the state too.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -26,11 +31,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART, GetCursorPos, GetMessageW, HICON,
-    HWND_MESSAGE, ICONINFO, IDI_APPLICATION, IsWindowVisible, LoadIconW, MF_STRING, MSG,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    ICONINFO, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW, MF_STRING, MSG, PostMessageW,
+    RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
     SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CONTEXTMENU,
-    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -38,6 +43,8 @@ use windows::core::{PCWSTR, w};
 const WM_ICON: u32 = WM_APP + 1;
 /// The app has put something in the channel.
 const WM_WAKE: u32 = WM_APP + 2;
+/// The app is about to end: the icon goes.
+const WM_LEAVE: u32 = WM_APP + 3;
 /// The one icon this window has.
 const ICON_ID: u32 = 1;
 /// The entries of the icon's menu.
@@ -67,7 +74,32 @@ pub struct Handle {
     window: isize,
 }
 
+/// What the icon's thread tells the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Quit was chosen from the icon's menu.
+    Quit,
+    /// The main window was hidden: it has no taskbar button now.
+    Hidden,
+    /// The main window was shown again.
+    Shown,
+}
+
+/// Takes the icon out of the notification area and waits until that is
+/// done. For the end of the app: an icon left behind stays on screen,
+/// dead, until the pointer passes over it.
+pub fn leave(window: isize) {
+    unsafe {
+        let _ = SendMessageW(hwnd(window), WM_LEAVE, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
 impl Handle {
+    /// The icon's own window, for `leave`.
+    pub fn window(&self) -> isize {
+        self.window
+    }
+
     /// Shows the icon with this text and picture, or takes it away.
     pub fn set(&self, on: bool, tip: String, picture: Option<Picture>) {
         if self.orders.send(Order { on, tip, picture }).is_ok() {
@@ -86,7 +118,7 @@ struct State {
     main: HWND,
     window: HWND,
     orders: mpsc::Receiver<Order>,
-    quit: Box<dyn Fn()>,
+    tell: Box<dyn Fn(Event)>,
     /// The setting: the icon is wanted.
     on: bool,
     /// The icon is in the notification area now.
@@ -104,10 +136,16 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// Starts the icon's thread. `main` is the app's main window. `quit` is
-/// called, on that thread, when Quit is chosen from the icon's menu.
-/// Nothing when the thread could not make its window.
-pub fn start(main: isize, quit: impl Fn() + Send + 'static) -> Option<Handle> {
+/// Reads or changes the state, for no longer than `f` takes. `f` makes
+/// no call into Windows.
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|state| state.borrow_mut().as_mut().map(f))
+}
+
+/// Starts the icon's thread. `main` is the app's main window. `tell` is
+/// called, on that thread, with what happens there. Nothing when the
+/// thread could not make its window.
+pub fn start(main: isize, tell: impl Fn(Event) + Send + 'static) -> Option<Handle> {
     let (orders, received) = mpsc::channel::<Order>();
     let (ready, started) = mpsc::channel::<Option<isize>>();
     std::thread::spawn(move || unsafe {
@@ -123,18 +161,19 @@ pub fn start(main: isize, quit: impl Fn() + Send + 'static) -> Option<Handle> {
         let base = LoadIconW(instance, PCWSTR(std::ptr::without_provenance(1)))
             .or_else(|_| LoadIconW(None, IDI_APPLICATION))
             .unwrap_or_default();
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         STATE.with(|state| {
             *state.borrow_mut() = Some(State {
                 main: hwnd(main),
                 window,
                 orders: received,
-                quit: Box::new(quit),
+                tell: Box::new(tell),
                 on: false,
                 added: false,
                 tip: String::new(),
                 base,
                 made: None,
-                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                taskbar_created,
             });
         });
         // Told when a window of this program is minimized. The hook's
@@ -173,17 +212,19 @@ unsafe fn make_window() -> Option<HWND> {
         if RegisterClassW(&class) == 0 {
             return None;
         }
-        // A window that only takes messages: it is never shown.
+        // A window that is never shown and has no taskbar button. It is a
+        // window of the usual kind, not one that only takes messages:
+        // those are not told when the taskbar starts again.
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_TOOLWINDOW,
             w!("BetterBeeperRustTray"),
             w!(""),
-            WINDOW_STYLE(0),
+            WS_POPUP,
             0,
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            None,
             None,
             instance,
             None,
@@ -199,63 +240,79 @@ unsafe extern "system" fn proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // What is to be done is worked out with the state borrowed, and done
-    // after: showing a menu or a window hands out messages, which come
-    // back in here.
+    // after it is let go.
     enum Next {
         Nothing,
+        Orders(Vec<Order>),
         Open,
         Menu,
+        Again,
+        Leave,
     }
-    let next = STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let Some(state) = state.as_mut() else {
-            return Next::Nothing;
-        };
-        match message {
-            WM_WAKE => {
-                while let Ok(order) = state.orders.try_recv() {
-                    unsafe { apply(state, order) };
-                }
-                Next::Nothing
-            }
-            WM_ICON => match lparam.0 as u32 & 0xffff {
-                WM_LBUTTONUP => Next::Open,
-                WM_RBUTTONUP | WM_CONTEXTMENU => Next::Menu,
-                _ => Next::Nothing,
-            },
-            // The taskbar started again (Explorer was restarted): it has
-            // forgotten the icon.
-            other if other == state.taskbar_created && state.on => {
-                state.added = false;
-                unsafe { show(state) };
-                Next::Nothing
-            }
+    let next = with(|state| match message {
+        WM_WAKE => Next::Orders(state.orders.try_iter().collect()),
+        // The low half says what was done to the icon.
+        WM_ICON => match lparam.0 as u32 & 0xffff {
+            WM_LBUTTONUP => Next::Open,
+            WM_RBUTTONUP => Next::Menu,
             _ => Next::Nothing,
+        },
+        WM_LEAVE => Next::Leave,
+        // The taskbar started again (Explorer was restarted): it has
+        // forgotten the icon.
+        other if other == state.taskbar_created => {
+            state.added = false;
+            if state.on { Next::Again } else { Next::Nothing }
         }
-    });
-    match next {
-        Next::Open => unsafe { open() },
-        Next::Menu => unsafe { menu(window) },
-        Next::Nothing => {}
+        _ => Next::Nothing,
+    })
+    .unwrap_or(Next::Nothing);
+    unsafe {
+        match next {
+            Next::Orders(orders) => {
+                for order in orders {
+                    apply(order);
+                }
+            }
+            Next::Open => open(),
+            Next::Menu => menu(window),
+            Next::Again => show(),
+            Next::Leave => remove(),
+            Next::Nothing => {}
+        }
+        DefWindowProcW(window, message, wparam, lparam)
     }
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-/// The main window, when the icon is wanted.
-fn main_window() -> Option<HWND> {
-    STATE.with(|state| state.borrow().as_ref().map(|state| state.main))
-}
-
-/// Brings the main window back and to the front.
+/// Brings the main window back and to the front, as it was: a window
+/// that was maximized comes back maximized, and one that is on screen
+/// keeps its size.
 unsafe fn open() {
-    let Some(main) = main_window() else {
+    let Some(main) = with(|state| state.main) else {
         return;
     };
     unsafe {
-        let _ = ShowWindow(main, SW_SHOW);
-        let _ = ShowWindow(main, SW_RESTORE);
+        let was_hidden = !IsWindowVisible(main).as_bool();
+        if IsIconic(main).as_bool() {
+            let _ = ShowWindow(main, SW_RESTORE);
+        } else if was_hidden {
+            let _ = ShowWindow(main, SW_SHOW);
+        }
         let _ = SetForegroundWindow(main);
+        if was_hidden {
+            tell(Event::Shown);
+        }
     }
+}
+
+/// Tells the app something, with the state borrowed only to find whom.
+fn tell(event: Event) {
+    // The app's end only puts the word into a channel.
+    STATE.with(|state| {
+        if let Some(state) = state.borrow().as_ref() {
+            (state.tell)(event);
+        }
+    });
 }
 
 /// The icon's menu, at the pointer.
@@ -268,7 +325,7 @@ unsafe fn menu(window: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
-        // Without this the menu does not close at a click beside it.
+        // Without these two the menu does not close at a click beside it.
         let _ = SetForegroundWindow(window);
         let chosen = TrackPopupMenu(
             menu,
@@ -279,58 +336,70 @@ unsafe fn menu(window: HWND) {
             window,
             None,
         );
+        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         match chosen.0 as usize {
             MENU_OPEN => open(),
-            MENU_QUIT => {
-                // The window is shown again first: the app saves where it
-                // is as it quits.
-                open();
-                STATE.with(|state| {
-                    if let Some(state) = state.borrow().as_ref() {
-                        (state.quit)();
-                    }
-                });
-            }
+            // The window stays as it is: the app wrote down its place
+            // before it was hidden.
+            MENU_QUIT => tell(Event::Quit),
             _ => {}
         }
     }
 }
 
 /// Takes an order from the app: the icon is shown, changed or removed.
-unsafe fn apply(state: &mut State, order: Order) {
+unsafe fn apply(order: Order) {
     unsafe {
-        state.on = order.on;
-        state.tip = order.tip;
         let made = order.picture.and_then(|picture| icon_from(&picture));
-        if let Some(old) = std::mem::replace(&mut state.made, made) {
-            let _ = DestroyIcon(old);
-        }
-        if state.on {
-            show(state);
+        let old = with(|state| {
+            state.on = order.on;
+            state.tip = order.tip;
+            std::mem::replace(&mut state.made, made)
+        })
+        .flatten();
+        if order.on {
+            show();
         } else {
-            if state.added {
-                let data = data(state);
-                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
-                state.added = false;
-            }
-            // A window that was hidden for the icon would be lost with it.
-            if !IsWindowVisible(state.main).as_bool() {
-                let _ = ShowWindow(state.main, SW_SHOW);
-                let _ = ShowWindow(state.main, SW_RESTORE);
-            }
+            remove();
+        }
+        // The shell has its own copy of the icon by now.
+        if let Some(old) = old {
+            let _ = DestroyIcon(old);
         }
     }
 }
 
 /// Puts the icon in the notification area, or changes the one there.
-unsafe fn show(state: &mut State) {
+unsafe fn show() {
+    let Some((data, added)) = with(|state| (data(state), state.added)) else {
+        return;
+    };
     unsafe {
-        let data = data(state);
-        if state.added {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
-        } else {
-            state.added = Shell_NotifyIconW(NIM_ADD, &data).as_bool();
+        // An icon the shell has lost is put there again.
+        let there = (added && Shell_NotifyIconW(NIM_MODIFY, &data).as_bool())
+            || Shell_NotifyIconW(NIM_ADD, &data).as_bool();
+        with(|state| state.added = there);
+    }
+}
+
+/// Takes the icon away. A window that was hidden for it is shown again:
+/// it would be lost with the icon.
+unsafe fn remove() {
+    let Some((data, added, main)) = with(|state| (data(state), state.added, state.main)) else {
+        return;
+    };
+    unsafe {
+        if added {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            with(|state| state.added = false);
+        }
+        if !IsWindowVisible(main).as_bool() {
+            let _ = ShowWindow(main, SW_SHOW);
+            if IsIconic(main).as_bool() {
+                let _ = ShowWindow(main, SW_RESTORE);
+            }
+            tell(Event::Shown);
         }
     }
 }
@@ -400,15 +469,13 @@ unsafe extern "system" fn minimized(
     _: u32,
     _: u32,
 ) {
-    let hide = STATE.with(|state| {
-        state
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.on && state.added && state.main == window)
-    });
-    if hide {
-        unsafe {
+    let hide = with(|state| state.on && state.added && state.main == window).unwrap_or(false);
+    // The word comes after the fact: a window that has been restored
+    // since is left alone.
+    unsafe {
+        if hide && IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_HIDE);
+            tell(Event::Hidden);
         }
     }
 }

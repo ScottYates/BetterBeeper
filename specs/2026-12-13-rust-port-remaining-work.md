@@ -91,6 +91,7 @@ publish; their tags stay.
 | rc.48 | Alt+Up/Down between chats (Shift: unread only), Keyboard Shortcuts under Help and F1, right-click menu on chat rows, a chip per network |
 | rc.49 | Retry and Delete on a failed send, a small picture on the chip of a waiting picture, compact rows, Settings says "Saved" before it closes |
 | rc.50 | A click on a reply quote reaches a message that is not loaded; a far message is read towards a thousand messages at a time |
+| rc.51 | "Minimize to the notification area": an icon with the unread count that a minimized window goes to |
 
 ## Stage 3: composer
 
@@ -1331,3 +1332,27 @@ rc.50, from the review, not fixed:
   click on another quote does.
 - The way to a search result reads a thousand messages a step even
   when the result is just above what is loaded.
+
+rc.51, the icon in the notification area. None of its Windows part has
+been run: it is checked for types against the Windows API and built in
+CI. From the review, not fixed:
+- With the window in the notification area, starting the app again
+  starts a second copy: nothing holds the app to one copy. A second
+  copy that only brings the first one's window back was left out,
+  because the updater starts a second copy on purpose and the two would
+  have to be told apart.
+- The picture viewer is a window of its own and stays on screen when
+  the main window goes to the notification area. The results window
+  goes and comes back with it.
+- The count on the icon is the taskbar badge's 32-dot picture shown at
+  16 dots at 100% scaling: one digit reads well, "99+" does not. The
+  app's own icon is loaded at 32 dots too.
+- On Windows 11 a new icon starts in the overflow list, not beside the
+  clock, until it is dragged out.
+- The setting is shown on every system and does something on Windows
+  only.
+- To look at on Windows: the icon comes back after Explorer is
+  restarted; the menu closes at a click beside it; a maximized window
+  comes back maximized; no dead icon is left after Quit, after closing
+  the window and after "Restart and install"; the taskbar button has
+  its count again after the window comes back.
