@@ -14,6 +14,36 @@ pub const UPDATE_DIR: &str = "update";
 /// The copy of the app that does the update.
 pub const HELPER: &str = "update-helper.exe";
 
+/// How old a file in the update folder has to be before a starting app
+/// removes it. A younger one may be the download of another running copy.
+pub const LEFTOVER_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes what earlier updates left in `dir`: files not touched for
+/// `after`. The folder goes too when nothing is left in it.
+pub fn clean_leftovers(dir: &Path, after: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age >= after);
+        if old {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    // Fails while anything is left, which is what is wanted.
+    let _ = std::fs::remove_dir(dir);
+}
+
 pub trait Updater {
     /// What kind of copy this is. `None` when it cannot update itself.
     fn copy(&self) -> Option<Copy>;
@@ -328,7 +358,18 @@ pub mod tests {
         let f = Fixture::start(cx);
         let data = f.backend.service().dirs().data.clone();
         std::fs::create_dir_all(data.join(UPDATE_DIR)).unwrap();
-        std::fs::write(data.join(UPDATE_DIR).join("left.exe.part"), b"x").unwrap();
+        // What an update left behind some time ago, and a download that
+        // another running copy of the app is in the middle of.
+        let old = data.join(UPDATE_DIR).join("left.exe.part");
+        let fresh = data.join(UPDATE_DIR).join("App-x64.exe.123-0.part");
+        std::fs::write(&old, b"x").unwrap();
+        std::fs::write(&fresh, b"y").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600))
+            .unwrap();
         std::fs::write(
             data.join(RESULT_FILE),
             "1\tThe installer ended with code 2.",
@@ -345,8 +386,10 @@ pub mod tests {
             assert!(toast.error);
         });
         // The note is read once and what an update left behind is removed.
+        // The other copy's download is left alone.
         assert!(!data.join(RESULT_FILE).exists());
-        assert!(!data.join(UPDATE_DIR).exists());
+        assert!(!old.exists());
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"y");
     }
 
     #[cfg(unix)]

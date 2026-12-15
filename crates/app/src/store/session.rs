@@ -628,7 +628,10 @@ impl Session {
     /// left behind.
     fn report_last_update(&mut self, cx: &mut Context<Self>) {
         let data = self.backend.service().dirs().data.clone();
-        let _ = std::fs::remove_dir_all(data.join(crate::store::updater::UPDATE_DIR));
+        crate::store::updater::clean_leftovers(
+            &data.join(crate::store::updater::UPDATE_DIR),
+            crate::store::updater::LEFTOVER_AFTER,
+        );
         let note = data.join(crate::store::updater::RESULT_FILE);
         if let Some(outcome) = bb_core::update_apply::take_result(&note) {
             self.say(outcome.message(), !outcome.ok(), cx);

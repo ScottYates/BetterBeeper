@@ -36,6 +36,9 @@ pub struct Shell {
     was_covered: bool,
     /// The filter box had the keyboard when a menu opened over it.
     filter_box_held: bool,
+    /// The message box had the keyboard when a dialog or a menu opened
+    /// over it, and gets it back when that closes.
+    message_box_held: bool,
     menu: Entity<MenuBar>,
     /// The settings dialog, while it is open.
     settings: Option<Entity<SettingsDialog>>,
@@ -125,6 +128,20 @@ impl Shell {
                     this.filter_box_held = session.read(cx).menu_open();
                     window.focus(&this.focus, cx);
                 }
+                // The same for the message box, or what is typed with a
+                // dialog open would go into the message behind it. It gets
+                // the keyboard back after a dialog too: the message is
+                // what the person was writing.
+                if this.thread_view.read(cx).composer_focused(window, cx) {
+                    this.message_box_held = true;
+                    window.focus(&this.focus, cx);
+                }
+            }
+            if !covered && std::mem::take(&mut this.message_box_held) {
+                // Unless the chat was closed or left meanwhile: then
+                // there is no box, or it is another chat's.
+                let view = this.thread_view.clone();
+                view.update(cx, |view, cx| view.focus_box(window, cx));
             }
             if !covered && std::mem::take(&mut this.filter_box_held) {
                 let sidebar = this.main.read(cx).sidebar().clone();
@@ -199,6 +216,7 @@ impl Shell {
             main,
             was_covered: false,
             filter_box_held: false,
+            message_box_held: false,
             menu,
             settings: None,
             share: None,
@@ -1111,6 +1129,60 @@ mod tests {
         vcx.simulate_keystrokes("f11");
         vcx.run_until_parked();
         assert!(!full(&mut vcx));
+    }
+
+    #[gpui::test]
+    fn typing_under_a_dialog_does_not_reach_the_message_box(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        cx.run_until_parked();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let view = shell.read_with(&vcx, |shell, _| shell.thread_view().clone());
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
+        draw(&mut vcx);
+        vcx.simulate_input("one");
+        draw(&mut vcx);
+        let text = |vcx: &mut gpui::VisualTestContext| {
+            view.read_with(vcx, |view, cx| view.composer_text(cx))
+        };
+        assert_eq!(text(&mut vcx), "one");
+
+        // Settings open over the chat: what is typed is not for the box.
+        session.update(&mut vcx, |s, cx| s.open_settings(cx));
+        draw(&mut vcx);
+        vcx.simulate_input("two");
+        draw(&mut vcx);
+        assert_eq!(text(&mut vcx), "one");
+
+        // Closed again: the keyboard is back in the box.
+        session.update(&mut vcx, |s, cx| s.close_settings(cx));
+        draw(&mut vcx);
+        vcx.simulate_input("three");
+        draw(&mut vcx);
+        assert_eq!(text(&mut vcx), "onethree");
     }
 
     #[gpui::test]

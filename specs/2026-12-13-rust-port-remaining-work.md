@@ -85,6 +85,7 @@ publish; their tags stay.
 | rc.42 | Lines with links can be selected; notification sound; tooltip on the network badge |
 | rc.43 | Scroll bars and right-button drag scrolling in every list; the results window has a frame, docks, and keeps its place |
 | rc.44 | Direction and speed of right-button drag scrolling are settings |
+| rc.45 | Typing under a dialog no longer reaches the message box; a second copy of the app leaves an update download alone |
 
 ## Stage 3: composer
 
@@ -402,9 +403,9 @@ app, or plainly wrong:
 2. Fixed in rc.42: with the sound setting on, the app plays the
    system's notification sound with a notification. Whether it sounds
    right on a real desktop is unverified.
-3. Typing still goes into the message box while the settings dialog or a
-   menu is open (slice 3a). Fixed in rc.41: Tab no longer types a tab
-   character; it moves on to the next control.
+3. Fixed in rc.45: typing no longer goes into the message box while a
+   dialog or a menu is open; the box gets the keyboard back when that
+   closes. Fixed in rc.41: Tab no longer types a tab character.
 4. Fixed in rc.41: unsent text no longer stays across a sign-out.
 5. Settings: Save closes the dialog before the write is confirmed, and
    "Clear list" clears before the save (rc.2). Fixed in rc.41: a write
@@ -417,12 +418,16 @@ app, or plainly wrong:
    may report an AltGr character without Ctrl and Alt, so the Electron
    app may accept it. Needs a real keyboard with AltGr to tell.
 8. Conversation search reaches a far match by reading every page between,
-   and gives up beyond 5000 messages; the Electron app jumps (rc.16).
+   and gives up beyond 5000 messages (rc.16). The Electron app draws a
+   window of rows around the match from its local history
+   (`history.around`) and does not keep the chat as one unbroken list.
+   Doing the same here means a windowed message list, which is a piece
+   of work of its own.
 9. Fixed in rc.42: the network badge names its network under the
    pointer.
-10. A second running copy of the app removes the first one's update
-    download (rc.40). The Electron app has no single-instance guard
-    either, but it has no folder that is emptied at start.
+10. Fixed in rc.45: a starting copy of the app removes only files in the
+    update folder that are an hour old, so another running copy's
+    download is left alone.
 11. Two sends in quick succession can interleave their messages; a send
     that fails after a sign-out is reported as arrived (slices 3a, 3c).
 
