@@ -1068,7 +1068,7 @@ impl ThreadView {
     /// A click on a reply quote: go to the message it answers.
     pub fn open_quote(&mut self, message_id: &str, cx: &mut Context<Self>) {
         self.store
-            .update(cx, |store, cx| store.jump_to(message_id, cx));
+            .update(cx, |store, cx| store.go_to(message_id, cx));
     }
 
     /// Gives the keyboard up again when a dialog or a menu is over the

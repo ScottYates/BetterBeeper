@@ -23,7 +23,11 @@ use crate::model::thread::{ThreadItem, first_unread, items, renderable};
 
 /// How many older messages one scroll to the top asks for.
 pub const OLDER_PAGE: usize = 50;
-/// The most older pages read to reach a message that was asked for.
+/// How many are read at a time on the way to a message that was asked
+/// for: many, so that a message far back is reached in few steps.
+pub const SEEK_PAGE: usize = 1000;
+/// The most older pages read to reach a message that was asked for. With
+/// `SEEK_PAGE` messages in each, that is a hundred thousand messages.
 pub const SEEK_PAGES: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,6 +450,25 @@ impl ThreadStore {
     /// was not read when the chat was opened.
     pub fn unread_from(&self) -> Option<&str> {
         self.unread_from.as_deref()
+    }
+
+    /// Goes to a message of this chat, as a click on a reply quote does.
+    /// One that is not loaded is looked for in the stored history first.
+    pub fn go_to(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let key = format!("msg:{message_id}");
+        let loaded = self.items.iter().any(|item| item.key() == key);
+        let Some(chat_id) = self.chat_id.clone().filter(|_| !loaded && self.has_more) else {
+            // Loaded, or nothing older is left to look in: gone to, or
+            // said to be out of reach.
+            self.jump_to(message_id, cx);
+            return;
+        };
+        // The same way a chat is opened at a message: older messages are
+        // read until it is there.
+        self.session.update(cx, |session, cx| {
+            session.open_chat_at(&chat_id, message_id, cx)
+        });
+        self.seek(cx);
     }
 
     /// The message the view was asked to show, once.
@@ -1388,7 +1411,7 @@ impl ThreadStore {
             };
             if self.has_more && pages < SEEK_PAGES {
                 self.seeking = Some((want, pages + 1));
-                self.load_older(cx);
+                self.load_older_by(SEEK_PAGE, cx);
                 return;
             }
             // The stored history does not lead to it. A copy that was
@@ -1560,6 +1583,11 @@ impl ThreadStore {
 
     /// Reads the page of history before the oldest message shown.
     pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        self.load_older_by(OLDER_PAGE, cx);
+    }
+
+    /// Reads up to `limit` older messages from the stored history.
+    fn load_older_by(&mut self, limit: usize, cx: &mut Context<Self>) {
         if !self.has_more || self.loading_older {
             return;
         }
@@ -1581,7 +1609,7 @@ impl ThreadStore {
         let backend = self.session.read(cx).backend().clone();
         let work = backend.run({
             let chat_id = chat_id.clone();
-            move |s| async move { s.history_page(&chat_id, Some(&oldest), Some(OLDER_PAGE)) }
+            move |s| async move { s.history_page(&chat_id, Some(&oldest), Some(limit)) }
         });
         cx.spawn(async move |this, cx| {
             let page = work.await;
@@ -3952,6 +3980,47 @@ pub(crate) mod tests {
             s.set_active_chat(Some("c2".to_owned()), cx);
             assert_eq!(s.focus_message("c1"), None);
         });
+    }
+
+    #[gpui::test]
+    fn a_reply_quote_reaches_a_message_that_is_not_loaded_in_few_steps(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty() && t.has_more()
+        });
+        settle(cx, Duration::from_millis(300));
+        let loaded = message_ids(&thread, cx).len();
+        assert!(loaded < 240, "one page is loaded: {loaded}");
+        assert!(!message_ids(&thread, cx).contains(&"m0003".to_owned()));
+        // The message a quote answers is far above what is loaded. It is
+        // read from the stored history and gone to, without a word.
+        let before = thread.read_with(cx, |t, _| t.rebuilds());
+        thread.update(cx, |t, cx| t.go_to("m0003", cx));
+        until(cx, &thread, |t| t.lit() == Some("m0003"));
+        assert_eq!(
+            thread.update(cx, |t, _| t.take_jump()).as_deref(),
+            Some("m0003")
+        );
+        assert_eq!(toast_of(&session, cx), None);
+        // In large steps: nearly 200 messages in one or two, not in four
+        // pages of fifty.
+        let steps = thread.read_with(cx, |t, _| t.rebuilds()) - before;
+        assert!(steps <= 2, "{steps} steps");
+        // A message that is loaded is gone to at once, and one the chat
+        // does not have is said to be too far back.
+        thread.update(cx, |t, cx| t.go_to("m0200", cx));
+        assert_eq!(
+            thread
+                .read_with(cx, |t, _| t.lit().map(str::to_owned))
+                .as_deref(),
+            Some("m0200")
+        );
+        thread.update(cx, |t, cx| t.go_to("nowhere", cx));
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text == TOO_FAR_BACK)
+        });
+        let _ = f;
     }
 
     #[gpui::test]
