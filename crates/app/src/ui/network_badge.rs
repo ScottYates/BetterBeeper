@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    App, FontWeight, Global, IntoElement, ParentElement, Styled, StyledImage as _, div, px,
+    App, FontWeight, Global, IntoElement, ParentElement, StatefulInteractiveElement as _, Styled,
+    StyledImage as _, div, px,
 };
 
 use crate::model::network_icons;
@@ -70,8 +71,17 @@ fn disc_colour(network: &str, brand: &str) -> gpui::Hsla {
         .unwrap_or(SLATE)
 }
 
-/// The badge for a network. `glyph` is the size of the mark.
+/// What the badge says under the pointer: the network's name, as in the
+/// Electron app.
+pub fn tip(network: &str) -> Option<gpui::SharedString> {
+    let name = network.trim();
+    (!name.is_empty()).then(|| name.to_owned().into())
+}
+
+/// The badge for a network. `glyph` is the size of the mark. `id` tells
+/// this badge from the others, for its tooltip.
 pub fn network_badge(
+    id: gpui::ElementId,
     network: &str,
     abbr: &str,
     brand: &str,
@@ -81,7 +91,7 @@ pub fn network_badge(
     let t = tokens(cx);
     let disc = DISC;
     let background = disc_colour(network, brand);
-    let badge = div()
+    let badge = gpui::InteractiveElement::id(div(), id)
         .flex_none()
         .h(px(disc))
         .min_w(px(disc))
@@ -93,6 +103,12 @@ pub fn network_badge(
         .items_center()
         .justify_center()
         .overflow_hidden();
+    let badge = match tip(network) {
+        Some(name) => badge.tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+        }),
+        None => badge,
+    };
     match mark(network, cx) {
         Some(image) => badge.w(px(disc)).child(
             gpui::img(image)
@@ -114,6 +130,14 @@ pub fn network_badge(
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn the_tip_is_the_networks_name_when_it_has_one() {
+        assert_eq!(tip("WhatsApp").as_deref(), Some("WhatsApp"));
+        assert_eq!(tip("  Signal ").as_deref(), Some("Signal"));
+        assert_eq!(tip(""), None);
+        assert_eq!(tip("   "), None);
+    }
 
     #[gpui::test]
     fn every_mark_can_be_drawn_and_is_made_once(cx: &mut TestAppContext) {

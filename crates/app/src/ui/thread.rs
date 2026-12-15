@@ -1682,6 +1682,7 @@ impl ThreadView {
                                 move || format!("msg-net-badge-{id}")
                             })
                             .child(crate::ui::network_badge::network_badge(
+                                gpui::SharedString::from(format!("msg-net-{}", row.id)).into(),
                                 &network.name,
                                 &network.abbr,
                                 &network.color,
@@ -1824,6 +1825,7 @@ impl Render for ThreadView {
                                 .bottom(px(-2.))
                                 .debug_selector(|| "thread-net-badge".to_owned())
                                 .child(crate::ui::network_badge::network_badge(
+                                    "thread-net-badge".into(),
                                     &network.name,
                                     &network.abbr,
                                     &network.color,
@@ -3915,6 +3917,85 @@ mod tests {
         vcx.simulate_click(button.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
         assert_eq!(deleted(&mut vcx), ["mine"]);
+    }
+
+    #[gpui::test]
+    fn a_line_with_a_link_is_selected_too_and_the_link_still_opens(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        f.fake.seed_messages(
+            "c2",
+            vec![
+                json!({"id": "linked", "chatID": "c2", "senderID": "ana", "senderName": "Ana",
+                "text": "see https://example.test/page now", "sortKey": "9",
+                "timestamp": chrono::Utc::now().to_rfc3339()}),
+            ],
+        );
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
+        });
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && t.items().iter().any(|i| i.key() == "msg:linked")
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let bubble = vcx
+            .debug_bounds("bubble-linked")
+            .expect("the bubble is drawn");
+        let y = bubble.origin.y + px(20.);
+        let from = gpui::point(bubble.origin.x + px(14.), y);
+        let to = gpui::point(bubble.origin.x + bubble.size.width - px(14.), y);
+        let none = gpui::Modifiers::default();
+        vcx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), none);
+        vcx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(&mut vcx);
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        assert!(
+            selected.contains("https://example.test/page"),
+            "selected: {selected:?}"
+        );
+        // The drag ended over plain text and opened nothing.
+        assert_eq!(vcx.opened_url(), None);
+
+        // A drag that starts and ends inside the link selects and does not
+        // open it.
+        let on_link = gpui::point(bubble.origin.x + px(14. + 90.), y);
+        let further = gpui::point(on_link.x + px(40.), y);
+        vcx.simulate_mouse_down(on_link, gpui::MouseButton::Left, none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_move(further, Some(gpui::MouseButton::Left), none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_up(further, gpui::MouseButton::Left, none);
+        draw(&mut vcx);
+        assert_ne!(vcx.update(gpui_base::TextSelection::selected_text), "");
+        assert_eq!(vcx.opened_url(), None);
+
+        // A click on the link opens it, and takes the selection away as a
+        // press anywhere does.
+        vcx.simulate_mouse_down(on_link, gpui::MouseButton::Left, none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_up(on_link, gpui::MouseButton::Left, none);
+        draw(&mut vcx);
+        assert_eq!(
+            vcx.opened_url().as_deref(),
+            Some("https://example.test/page")
+        );
+        assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
     }
 
     #[gpui::test]

@@ -25,6 +25,10 @@ pub struct SystemToaster;
 impl Toaster for SystemToaster {
     fn show(&self, toast: &Toast, cx: &mut App) {
         cx.show_system_notification(system_notification(toast));
+        // gpui's notification makes no sound of its own.
+        if !toast.silent {
+            crate::platform::sound::notification();
+        }
     }
 }
 
@@ -68,6 +72,24 @@ mod tests {
     use crate::store::live;
     use crate::store::testing::{settle, until_true};
     use crate::store::thread::tests::opened_app;
+
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn the_sound_goes_with_a_notification_unless_it_is_silent(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let toast = |silent| Toast {
+            chat_id: "c1".to_owned(),
+            title: "Ana".to_owned(),
+            body: "hello".to_owned(),
+            silent,
+        };
+        // No other test shows a notification through the system.
+        let before = crate::platform::sound::ASKED.load(Relaxed);
+        cx.update(|cx| SystemToaster.show(&toast(true), cx));
+        assert_eq!(crate::platform::sound::ASKED.load(Relaxed), before);
+        cx.update(|cx| SystemToaster.show(&toast(false), cx));
+        assert_eq!(crate::platform::sound::ASKED.load(Relaxed), before + 1);
+    }
 
     #[derive(Default)]
     struct Shown(RefCell<Vec<Toast>>);

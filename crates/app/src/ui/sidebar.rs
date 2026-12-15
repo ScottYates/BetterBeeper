@@ -509,6 +509,7 @@ impl Sidebar {
         let id = row.id.clone();
         // The network's badge sits on the picture's lower left corner.
         let badge = crate::ui::network_badge::network_badge(
+            gpui::SharedString::from(format!("net-badge-{}", row.id)).into(),
             &row.network,
             &row.network_abbr,
             &row.network_color,

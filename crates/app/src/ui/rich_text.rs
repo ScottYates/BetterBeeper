@@ -6,8 +6,9 @@ use std::ops::Range;
 use crate::model::thread_search::mark_ranges;
 use bb_core::rich_text::{Block, RichText, Span};
 use gpui::{
-    AnyElement, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
-    SharedString, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
+    AnyElement, FontStyle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle,
+    Styled, StyledText, UnderlineStyle, div, px,
 };
 use gpui_base::SelectableText;
 
@@ -261,25 +262,76 @@ pub fn element(
                 (range, style)
             })
             .collect();
-        let words: AnyElement = if link_ranges.is_empty() {
-            // Text that can be selected with the pointer and copied. A line
-            // with a link in it is not: its link takes the click.
-            SelectableText::new(SharedString::from(format!("{id}-{ix}")), content)
-                .highlights(highlights)
-                // Lines are copied in this order. Without it the order
-                // of a selection over several lines is arbitrary.
+        // Text that can be selected with the pointer and copied.
+        let selectable =
+            SelectableText::new(SharedString::from(format!("{id}-{ix}")), content.clone())
+                .highlights(highlights.clone())
+                // Lines are copied in this order. Without it the order of a
+                // selection over several lines is arbitrary.
                 .document_order(order * LINES_PER_TEXT + ix as u64 + 1)
-                .selection_color(selection)
-                .into_any_element()
+                .selection_color(selection);
+        let words: AnyElement = if link_ranges.is_empty() {
+            selectable.into_any_element()
         } else {
-            let styled = StyledText::new(content).with_highlights(highlights);
-            let open = open.clone();
-            InteractiveText::new(SharedString::from(format!("{id}-{ix}")), styled)
-                .on_click(link_ranges, move |which, _, cx| {
-                    if let Some(url) = link_urls.get(which) {
-                        open(url, cx);
-                    }
+            // A line with a link: the same words once more on top, not
+            // drawn, only to tell which link a click is on. Underneath
+            // them the line is selected like any other.
+            let unseen: Vec<_> = highlights
+                .iter()
+                .map(|(range, style)| {
+                    let mut style = *style;
+                    style.color = Some(gpui::transparent_black());
+                    style.background_color = None;
+                    style.underline = None;
+                    style.strikethrough = None;
+                    (range.clone(), style)
                 })
+                .collect();
+            let styled = StyledText::new(content).with_highlights(unseen);
+            // Where each letter is, to tell which link a click is on.
+            let layout = styled.layout().clone();
+            let open = open.clone();
+            let ranges = link_ranges.clone();
+            // gpui's link text only gives the pointer its hand over a
+            // link here. Its own click is not used: it keeps a press whose
+            // release it did not see, as after a drag that selects, and
+            // then misses the next click.
+            let hand = InteractiveText::new(SharedString::from(format!("{id}-{ix}-links")), styled)
+                .on_click(link_ranges, |_, _, _| {});
+            div()
+                .relative()
+                .min_w_0()
+                .child(selectable)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-{ix}-clicks")))
+                        .absolute()
+                        .inset_0()
+                        .text_color(gpui::transparent_black())
+                        .on_click(move |event, window, cx| {
+                            let gpui::ClickEvent::Mouse(click) = event else {
+                                return;
+                            };
+                            // The end of a drag that selected text is not a
+                            // click.
+                            if gpui_base::TextSelection::has_selection(window, cx) {
+                                return;
+                            }
+                            let link_at = |position| {
+                                let at = layout.index_for_position(position).ok()?;
+                                ranges.iter().position(|range| range.contains(&at))
+                            };
+                            // Pressed and released on the same link.
+                            let pressed = link_at(click.down.position);
+                            if pressed.is_some()
+                                && pressed == link_at(click.up.position)
+                                && let Some(url) = pressed.and_then(|which| link_urls.get(which))
+                            {
+                                open(url, cx);
+                            }
+                        })
+                        .child(hand),
+                )
                 .into_any_element()
         };
 

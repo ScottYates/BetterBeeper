@@ -82,6 +82,7 @@ publish; their tags stay.
 | rc.39 | Installer (setup.exe) beside the portable zip; icon in the program |
 | rc.40 | The app downloads and installs a newer build itself, installed or portable |
 | rc.41 | Four fixes from the sorted list: Tab in the message box, unsent text at sign-out, failed settings save, unreadable chat picture |
+| rc.42 | Lines with links can be selected; notification sound; tooltip on the network badge |
 
 ## Stage 3: composer
 
@@ -390,11 +391,15 @@ is how they sort. Nothing in them stops the app from being used.
 Things a person will notice where this app is worse than the Electron
 app, or plainly wrong:
 
-1. Text selection: a selection cannot be longer than what is on screen,
-   and a line with a link in it cannot be selected and is left out of a
-   copy (rc.13).
-2. The notification sound setting does nothing on Windows; gpui's
-   notification is always silent (rc.30).
+1. Text selection: a selection cannot be longer than what is on screen
+   (rc.13). gpui-base retires a selection when the text at either end
+   is no longer drawn; the way round is one selection participant for
+   the whole list with stable content keys, which is a piece of work of
+   its own. Fixed in rc.42: a line with a link can be selected and
+   copied, and the link still opens at a click.
+2. Fixed in rc.42: with the sound setting on, the app plays the
+   system's notification sound with a notification. Whether it sounds
+   right on a real desktop is unverified.
 3. Typing still goes into the message box while the settings dialog or a
    menu is open (slice 3a). Fixed in rc.41: Tab no longer types a tab
    character; it moves on to the next control.
@@ -404,11 +409,13 @@ app, or plainly wrong:
    that fails is said in a toast.
 6. Fixed in rc.41: a chat picture that cannot be read gives way to the
    initials.
-7. AltGr characters do not start the quick filter, which matters on
-   keyboards that need AltGr for letters (rc.14).
+7. Not a difference after all: AltGr characters do not start the quick
+   filter in the Electron app either (`isFilterableKey` refuses Ctrl and
+   Alt, and Windows reports AltGr as both).
 8. Conversation search reaches a far match by reading every page between,
    and gives up beyond 5000 messages; the Electron app jumps (rc.16).
-9. The network badge has no tooltip with the network's name (rc.28).
+9. Fixed in rc.42: the network badge names its network under the
+   pointer.
 10. A second running copy of the app removes the first one's update
     download (rc.40). The Electron app has no single-instance guard
     either, but it has no folder that is emptied at start.

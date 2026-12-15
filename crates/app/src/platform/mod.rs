@@ -1,5 +1,6 @@
 //! The parts that talk to one window system and have no test here.
 
+pub mod sound;
 #[cfg(windows)]
 pub mod spell_windows;
 #[cfg(windows)]
