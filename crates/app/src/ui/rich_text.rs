@@ -312,7 +312,7 @@ pub fn element(
                         .absolute()
                         .inset_0()
                         .text_color(gpui::transparent_black())
-                        .on_click(move |event, window, cx| {
+                        .on_click(move |event, _, cx| {
                             let gpui::ClickEvent::Mouse(click) = event else {
                                 return;
                             };
