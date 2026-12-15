@@ -63,10 +63,14 @@ jobs:
 
       # With the system's libmpv there, the tests that play clips do.
       # Without it they play nothing, as on Windows here; the release
-      # workflow runs them on Windows through the pinned library.
+      # workflow runs them on Windows through the pinned library. A
+      # package source that does not answer does not fail the build.
       - name: Install libmpv
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv2
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends libmpv2 \
+            || echo "::warning::libmpv could not be installed: the tests that play clips play nothing in this run."
 
       - name: Tests
         run: cargo test --workspace --locked
