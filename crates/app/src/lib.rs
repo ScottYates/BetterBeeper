@@ -70,6 +70,12 @@ pub fn run() {
             1
         });
     }
+    // One copy at a time. Started while another copy runs, this one has
+    // asked that one to show its window, and ends here.
+    #[cfg(windows)]
+    if !platform::one_copy_windows::this_copy_runs() {
+        return;
+    }
     startup::mark("process");
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
         Ok((backend, events)) => {

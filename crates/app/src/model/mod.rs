@@ -15,6 +15,7 @@ pub mod message_selection;
 pub mod network_icons;
 pub mod new_chat;
 pub mod notify;
+pub mod one_copy;
 pub mod participants;
 pub mod picture_menu;
 pub mod player;

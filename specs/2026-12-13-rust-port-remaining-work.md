@@ -93,6 +93,7 @@ publish; their tags stay.
 | rc.50 | A click on a reply quote reaches a message that is not loaded; a far message is read towards a thousand messages at a time |
 | rc.51 | "Minimize to the notification area": an icon with the unread count that a minimized window goes to |
 | rc.52 | Videos play in a player window of the app, through libmpv carried in the program |
+| rc.53 | One copy of the app at a time: starting it again shows the window of the copy that runs |
 
 ## Stage 3: composer
 
@@ -1434,3 +1435,27 @@ rc.52, from the review, not fixed:
 - Measured here: a 1080p video at 30 pictures a second, fetched at
   1280 by 720, gave 29.3 a second at about a third of one core in the
   test build.
+
+rc.53, one copy at a time.
+- On Windows the first copy holds a named mutex of the session
+  (`Local\BetterBeeperRust.OneCopy`) until its process ends. A copy
+  started while it runs posts a message to the first copy's hidden
+  window (the one that owns the icon in the notification area) and
+  ends. The first copy shows its main window as a click on the icon
+  would: out of the notification area, restored if minimized, and to
+  the front.
+- The second copy tries for three seconds. The first may still be
+  starting, with no window to ask, or be ending. If the first never
+  answers and never lets the name go, the second runs: a copy that
+  hangs does not keep the app from being started.
+- The update helper (`--apply-update`) and the video self-test are not
+  held to one copy. The helper starts the app again only when the old
+  copy's file is free, which is after its process has ended.
+- Not run on a Windows desktop. The Windows calls are checked for
+  types; when the second copy leaves or runs is tested
+  (`model::one_copy`).
+- On Linux and macOS nothing holds the app to one copy.
+- To look at on Windows: start the app twice (one window, brought to
+  the front); start it while the window is in the notification area;
+  start it right after Quit; "Restart and install" still brings the app
+  back.

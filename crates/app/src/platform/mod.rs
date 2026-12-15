@@ -2,6 +2,8 @@
 
 pub mod mpv;
 pub mod mpv_source;
+#[cfg(windows)]
+pub mod one_copy_windows;
 pub mod sound;
 #[cfg(windows)]
 pub mod spell_windows;

@@ -7,6 +7,10 @@
 //! on one thread, started once. The app talks to it through a channel and
 //! wakes it with a message.
 //!
+//! This window is also how a second copy of the app reaches the first
+//! (`one_copy_windows`), so it is made whether the icon is wanted or
+//! not.
+//!
 //! With the icon shown, a minimized main window is hidden, so that it
 //! leaves the taskbar. A click on the icon shows it again.
 //!
@@ -130,6 +134,9 @@ struct State {
     made: Option<HICON>,
     /// The message Windows sends when the taskbar has started again.
     taskbar_created: u32,
+    /// The message a second copy of the app sends before it leaves: the
+    /// main window is to be shown. Zero when there is none.
+    show: u32,
 }
 
 thread_local! {
@@ -174,6 +181,7 @@ pub fn start(main: isize, tell: impl Fn(Event) + Send + 'static) -> Option<Handl
                 base,
                 made: None,
                 taskbar_created,
+                show: crate::platform::one_copy_windows::show_message(),
             });
         });
         // Told when a window of this program is minimized. The hook's
@@ -206,7 +214,7 @@ unsafe fn make_window() -> Option<HWND> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance.unwrap_or_default(),
-            lpszClassName: w!("BetterBeeperRustTray"),
+            lpszClassName: crate::platform::one_copy_windows::WINDOW_CLASS,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -217,7 +225,7 @@ unsafe fn make_window() -> Option<HWND> {
         // those are not told when the taskbar starts again.
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("BetterBeeperRustTray"),
+            crate::platform::one_copy_windows::WINDOW_CLASS,
             w!(""),
             WS_POPUP,
             0,
@@ -264,6 +272,9 @@ unsafe extern "system" fn proc(
             state.added = false;
             if state.on { Next::Again } else { Next::Nothing }
         }
+        // The app was started again while it runs: its window is shown,
+        // as at a click on the icon.
+        other if state.show != 0 && other == state.show => Next::Open,
         _ => Next::Nothing,
     })
     .unwrap_or(Next::Nothing);
