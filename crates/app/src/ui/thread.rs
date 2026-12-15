@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use crate::model::download;
 use crate::model::thread_search;
 use crate::store::thread_search::ThreadSearch;
+use gpui_base::ElementExt as _;
 use gpui_base::TextSelection;
 use gpui_component::input::{Enter as InputEnter, Input, InputState, SelectAll};
 use gpui_component::input::{
@@ -66,6 +67,8 @@ pub struct ThreadView {
     first_shown: Option<usize>,
     /// The last row of the chat when its end was last in view.
     seen_last: Option<String>,
+    /// The message the "New messages" line was last drawn above.
+    shown_unread: Option<String>,
     /// The chat and the items the list was last told about.
     listed_chat: Option<String>,
     listed: Vec<(String, u64)>,
@@ -173,6 +176,10 @@ pub fn added_in_front(old: &[(String, u64)], new: &[(String, u64)]) -> usize {
 
 /// The longest side of a picture in a thread, before the text size scales it.
 pub const PICTURE_MAX: f32 = 320.0;
+
+/// How far below the list's lower edge the last row may end while the
+/// newest message still counts as in view.
+const NEAR_END: f32 = 24.;
 
 impl ThreadView {
     pub fn new(
@@ -292,6 +299,7 @@ impl ThreadView {
             selection: crate::ui::message_selection::Selection::new(window, cx),
             first_shown: None,
             seen_last: None,
+            shown_unread: None,
             listed_chat: None,
             listed: Vec::new(),
             focus: cx.focus_handle(),
@@ -472,18 +480,13 @@ impl ThreadView {
             }
             Action::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
             Action::SelectAll => {
-                let ids: Vec<String> = self
-                    .store
-                    .read(cx)
-                    .items()
-                    .iter()
-                    .filter_map(|item| match item {
-                        ThreadItem::Message(row) => Some(row.id.clone()),
-                        ThreadItem::Day(_) => None,
-                    })
-                    .collect();
-                if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
-                    self.selection.select_all(first, last, window, cx);
+                // A chat with no text has nothing to select.
+                let any = self.store.read(cx).items().iter().any(|item| {
+                    matches!(item, ThreadItem::Message(row)
+                        if matches!(row.body, Body::Text(_) | Body::TextWithMissing(_)))
+                });
+                if any {
+                    self.selection.select_all(window, cx);
                 }
             }
             Action::CopyWithNames => {
@@ -980,7 +983,8 @@ impl ThreadView {
     }
 
     /// Whether the newest message is in view: the list follows the end of
-    /// the chat, or its last row ends inside it.
+    /// the chat, or its last row ends inside it or just below. The row has
+    /// some room under its bubble, and a nudge of the wheel is not leaving.
     fn at_newest(&self) -> bool {
         let count = self.list.item_count();
         let viewport = self.list.viewport_bounds();
@@ -991,7 +995,7 @@ impl ThreadView {
             || self
                 .list
                 .bounds_for_item(count - 1)
-                .is_some_and(|last| last.bottom() <= viewport.bottom() + px(1.))
+                .is_some_and(|last| last.bottom() <= viewport.bottom() + px(NEAR_END))
     }
 
     /// How many messages of others came in below what is in view.
@@ -1009,7 +1013,7 @@ impl ThreadView {
     }
 
     /// The menu's entries about selected text.
-    pub fn selection_entries(&self, _: &mut Window, _: &mut gpui::App) -> Vec<Item> {
+    pub fn selection_entries(&self) -> Vec<Item> {
         selection_items(self.selection.is_any())
     }
 
@@ -1025,7 +1029,14 @@ impl ThreadView {
                     .state()
                     .messages(chat)
                     .iter()
-                    .filter_map(|message| Some((message.id.clone(), message.sender_name.clone()?)))
+                    .filter_map(|message| {
+                        // As over a bubble: the name, else the sender's id.
+                        let name = [&message.sender_name, &message.sender_id]
+                            .into_iter()
+                            .flatten()
+                            .find(|name| !name.is_empty())?;
+                        Some((message.id.clone(), name.clone()))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1298,6 +1309,18 @@ impl ThreadView {
                     offset_in_item: px(0.),
                 });
             }
+        }
+        // The row under the "New messages" line is taller with it. The
+        // list keeps a row's height until it is told the row changed.
+        let unread = self.store.read(cx).unread_from().map(str::to_owned);
+        if unread != self.shown_unread {
+            for id in [&unread, &self.shown_unread].into_iter().flatten() {
+                let key = format!("msg:{id}");
+                if let Some(ix) = fresh.iter().position(|(item, _)| *item == key) {
+                    self.list.remeasure_items(ix..ix + 1);
+                }
+            }
+            self.shown_unread = unread;
         }
         self.drop_drafts_when_signed_out(cx);
         self.listed = fresh;
@@ -2386,6 +2409,9 @@ impl Render for ThreadView {
                 .text_color(color(t.text))
                 .text_size(px(t.scaled(13.)))
                 .occlude()
+                // Text selected in the messages stays selected while the
+                // menu is used: two of its entries are about it.
+                .keep_text_selection("message-menu-panel")
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_popup(cx)));
             let panel = if popup.picker {
                 panel
@@ -2416,11 +2442,17 @@ impl Render for ThreadView {
                 panel.min_w(px(t.scaled(190.))).children(
                     menu_items(&chat, &message, now)
                         .into_iter()
-                        .chain(selection_items(self.selection.is_any()))
+                        .chain(self.selection_entries())
                         .enumerate()
                         .map(|(n, item)| {
+                            let name = match item.action {
+                                Action::SelectAll => "message-menu-select-all",
+                                Action::CopyWithNames => "message-menu-copy-with-names",
+                                _ => "message-menu-entry",
+                            };
                             div()
                                 .id(("message-menu", n))
+                                .debug_selector(move || name.to_owned())
                                 .px(px(10.))
                                 .py(px(5.))
                                 .rounded(px(5.))
@@ -4685,7 +4717,7 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.open_menu("m0239", (1.0, 2.0), cx);
                 assert_eq!(
-                    view.selection_entries(window, cx)
+                    view.selection_entries()
                         .into_iter()
                         .map(|item| item.action)
                         .collect::<Vec<_>>(),
@@ -4707,7 +4739,7 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.open_menu("m0239", (1.0, 2.0), cx);
                 assert_eq!(
-                    view.selection_entries(window, cx)
+                    view.selection_entries()
                         .into_iter()
                         .map(|item| item.action)
                         .collect::<Vec<_>>(),
@@ -4737,6 +4769,122 @@ mod tests {
         draw_now(&mut vcx);
         draw_now(&mut vcx);
         assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_menu_copies_the_selection_with_names(cx: &mut TestAppContext) {
+        let (_f, _thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let bubble = vcx.debug_bounds("bubble-m0238").expect("a message");
+        let from = gpui::point(bubble.origin.x + px(14.), bubble.origin.y + px(20.));
+        let none = gpui::Modifiers::default();
+        let left = gpui::MouseButton::Left;
+        vcx.simulate_mouse_down(from, left, none);
+        vcx.simulate_mouse_move(gpui::point(from.x + px(40.), from.y), Some(left), none);
+        vcx.simulate_mouse_up(gpui::point(from.x + px(40.), from.y), left, none);
+        vcx.run_until_parked();
+        let view = thread_view(&mut vcx);
+        vcx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+            view.update(cx, |view, cx| view.open_menu("m0238", (40.0, 40.0), cx));
+        });
+        vcx.run_until_parked();
+        let entry = vcx
+            .debug_bounds("message-menu-copy-with-names")
+            .expect("copying with names is offered");
+        vcx.simulate_click(entry.center(), none);
+        vcx.run_until_parked();
+        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        let copied = copied.as_deref().unwrap_or_default();
+        assert!(
+            copied.starts_with('[') && copied.contains("] Sam: mes"),
+            "copied: {copied:?}"
+        );
+        assert!(view.read_with(&vcx, |view, _| view.popup().is_none()));
+
+        // The entry that selects everything does so at one click, with a
+        // selection there already.
+        vcx.update(|_, cx| view.update(cx, |view, cx| view.open_menu("m0238", (40.0, 40.0), cx)));
+        vcx.run_until_parked();
+        let entry = vcx
+            .debug_bounds("message-menu-select-all")
+            .expect("selecting all is offered");
+        vcx.simulate_click(entry.center(), none);
+        vcx.run_until_parked();
+        assert!(view.read_with(&vcx, |view, _| view.popup().is_none()));
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        assert!(selected.lines().count() > 10, "selected: {selected:?}");
+    }
+
+    #[gpui::test]
+    fn everything_stays_selected_when_the_last_message_gets_another_id(cx: &mut TestAppContext) {
+        let (f, thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let view = thread_view(&mut vcx);
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_menu("m0239", (1.0, 2.0), cx);
+                view.choose(Action::SelectAll, window, cx);
+            })
+        });
+        draw_now(&mut vcx);
+        let before = vcx.update(gpui_base::TextSelection::selected_text);
+        // A message comes in: it is the last one now, and it is selected
+        // with the rest.
+        f.deliver("c1", json!({"id": "new-1", "senderID": "x", "text": "fresh", "timestamp": chrono::Utc::now().timestamp_millis()}));
+        until(&mut vcx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:new-1")
+        });
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let after = vcx.update(gpui_base::TextSelection::selected_text);
+        assert_eq!(after, format!("{before}\nfresh"));
+    }
+
+    #[gpui::test]
+    fn a_chat_without_text_has_nothing_to_select(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        f.fake
+            .seed_chat(json!({"id": "pics", "title": "Pictures", "type": "single"}));
+        f.fake.seed_messages(
+            "pics",
+            vec![
+                json!({"id": "p1", "chatID": "pics", "senderID": "ana", "senderName": "Ana",
+                "sortKey": "1", "timestamp": chrono::Utc::now().to_rfc3339(),
+                "attachments": [{"type": "img", "srcURL": "mxc://x/y", "fileName": "a.png"}]}),
+            ],
+        );
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
+        });
+        thread.update(cx, |t, cx| t.open("pics", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        let view = thread_view(&mut vcx);
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_menu("p1", (1.0, 2.0), cx);
+                view.choose(Action::SelectAll, window, cx);
+            })
+        });
+        draw_now(&mut vcx);
+        assert!(!vcx.update(gpui_base::TextSelection::has_selection));
     }
 
     #[gpui::test]

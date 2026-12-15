@@ -62,6 +62,9 @@ struct State {
     /// All of the chat was selected from the menu. The library has no
     /// ends for that; it is only told that there is a selection.
     all: bool,
+    /// The first and the last message of the chat as of this draw, each
+    /// with where it stands.
+    whole: Option<((u32, usize), (u32, usize))>,
     /// Where the library's points are counted from.
     origin: Point<Pixels>,
     lines_at: Option<LinesAt>,
@@ -69,6 +72,24 @@ struct State {
 
 impl State {
     fn span(&self) -> Option<Span> {
+        if self.all {
+            // From the first message to the last, whichever they are now.
+            let ((first, first_at), (last, last_at)) = self.whole?;
+            return Some(Span {
+                start: Place {
+                    message: first,
+                    line: 0,
+                    at: 0,
+                },
+                end: Place {
+                    message: last,
+                    line: u32::MAX,
+                    at: u32::MAX,
+                },
+                start_at: first_at,
+                end_at: last_at,
+            });
+        }
         let (anchor, cursor) = self.chosen?;
         Span::between(anchor, cursor, |message| self.order.get(&message).copied())
     }
@@ -214,17 +235,13 @@ impl Selection {
                 let state = state.clone();
                 let window = window.window_handle();
                 move |cx: &mut App| {
-                    let had = {
-                        let mut state = state.borrow_mut();
-                        let had = state.all;
-                        if had {
-                            state.all = false;
-                            state.chosen = None;
-                        }
-                        had
-                    };
+                    let had = std::mem::take(&mut state.borrow_mut().all);
                     if had {
-                        _ = window.update(cx, |_, window, _| window.refresh());
+                        // The window is in the middle of an update when a
+                        // press clears the selection, so it is asked after.
+                        cx.defer(move |cx| {
+                            _ = window.update(cx, |_, window, _| window.refresh());
+                        });
                     }
                 }
             },
@@ -252,9 +269,18 @@ impl Selection {
             let mut state = self.state.borrow_mut();
             let state = &mut *state;
             state.order.clear();
+            state.whole = None;
             for (id, index) in order {
                 let number = state.numbers.of(id);
                 state.order.insert(number, index);
+                let here = (number, index);
+                state.whole = Some(match state.whole {
+                    None => (here, here),
+                    Some((first, last)) => (
+                        if index < first.1 { here } else { first },
+                        if index > last.1 { here } else { last },
+                    ),
+                });
             }
             state.drawing.clear();
             state.lines_at = Some(Rc::new(lines_at));
@@ -349,27 +375,14 @@ impl Selection {
         }
     }
 
-    /// Selects the text of every message from `first` to `last`, which
-    /// are message ids.
-    pub fn select_all(&self, first: &str, last: &str, window: &mut Window, cx: &mut App) {
+    /// Selects the text of every message of the list.
+    pub fn select_all(&self, window: &mut Window, cx: &mut App) {
         // A selection made with the pointer goes first: the library
         // would report it on.
         gpui_base::TextSelection::clear(window, cx);
         {
             let mut state = self.state.borrow_mut();
-            let (first, last) = (state.numbers.of(first), state.numbers.of(last));
-            state.chosen = Some((
-                Place {
-                    message: first,
-                    line: 0,
-                    at: 0,
-                },
-                Place {
-                    message: last,
-                    line: u32::MAX,
-                    at: u32::MAX,
-                },
-            ));
+            state.chosen = None;
             state.all = true;
             state.held = None;
         }

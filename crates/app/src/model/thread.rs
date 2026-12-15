@@ -69,21 +69,34 @@ impl ThreadItem {
     }
 }
 
-/// The message the "New messages" line goes above when a chat is opened
-/// with `unread` messages not read: counted back from the newest over the
-/// messages of others. Above the oldest of them that is loaded when there
-/// are fewer.
-pub fn first_unread(items: &[ThreadItem], unread: u32) -> Option<String> {
-    items
+/// The message the "New messages" line goes above in a chat that was
+/// opened with `unread` messages not read. They are counted back over the
+/// messages of others from `newest`, the newest one there was then.
+/// `complete` says that no older messages are left to load: with fewer
+/// loaded than were unread, the line then goes above the oldest, and
+/// until then there is none.
+pub fn first_unread(
+    items: &[ThreadItem],
+    unread: u32,
+    newest: Option<&str>,
+    complete: bool,
+) -> Option<String> {
+    if unread == 0 {
+        return None;
+    }
+    let others: Vec<&String> = items
         .iter()
         .rev()
         .filter_map(|item| match item {
             ThreadItem::Message(row) if !row.outgoing => Some(&row.id),
             _ => None,
         })
+        .skip_while(|id| Some(id.as_str()) != newest)
         .take(unread as usize)
-        .last()
-        .cloned()
+        .collect();
+    (others.len() == unread as usize || complete)
+        .then(|| others.last().map(|id| (*id).clone()))
+        .flatten()
 }
 
 /// How many messages of others stand after the item with key `seen`, the
@@ -723,13 +736,22 @@ mod tests {
             msg(json!({"id": "4", "senderID": "a", "text": "four", "timestamp": at(3)})),
         ];
         let got = items(&c, &list, &State::new(), now());
-        assert_eq!(first_unread(&got, 0), None);
-        assert_eq!(first_unread(&got, 1).as_deref(), Some("4"));
+        let newest = Some("4");
+        assert_eq!(first_unread(&got, 0, newest, true), None);
+        assert_eq!(first_unread(&got, 1, newest, true).as_deref(), Some("4"));
         // My own message between them is not one of the unread.
-        assert_eq!(first_unread(&got, 2).as_deref(), Some("2"));
-        // More unread than are loaded: the line goes above the oldest one.
-        assert_eq!(first_unread(&got, 9).as_deref(), Some("1"));
-        assert_eq!(first_unread(&[], 3), None);
+        assert_eq!(first_unread(&got, 2, newest, true).as_deref(), Some("2"));
+        // More unread than are loaded. With older messages still to load
+        // the first unread one is not here yet. With none, the line goes
+        // above the oldest.
+        assert_eq!(first_unread(&got, 9, newest, false), None);
+        assert_eq!(first_unread(&got, 9, newest, true).as_deref(), Some("1"));
+        assert_eq!(first_unread(&[], 3, newest, true), None);
+        // Counted back from the newest message there was at the opening,
+        // not from one that came later.
+        assert_eq!(first_unread(&got, 1, Some("2"), true).as_deref(), Some("2"));
+        // That message is gone: nothing can be counted.
+        assert_eq!(first_unread(&got, 1, Some("x"), true), None);
     }
 
     #[test]

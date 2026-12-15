@@ -84,9 +84,10 @@ pub struct ThreadStore {
     not_editable: Option<String>,
     /// A message the view is asked to scroll to.
     jump: Option<String>,
-    /// How many messages the chat had unread when it was opened, until the
-    /// line for them has been placed.
+    /// How many messages the chat had unread when it was opened.
     unread_at_open: u32,
+    /// The newest message of others when the chat's newest page came.
+    unread_newest: Option<String>,
     unread_from: Option<String>,
     lit: Option<String>,
     /// Counts jumps, so an earlier one does not put out a later light.
@@ -170,6 +171,7 @@ impl ThreadStore {
             not_editable: None,
             jump: None,
             unread_at_open: 0,
+            unread_newest: None,
             unread_from: None,
             lit: None,
             jumps: 0,
@@ -1122,6 +1124,7 @@ impl ThreadStore {
                 None => {
                     self.opening += 1;
                     self.unread_from = None;
+                    self.unread_newest = None;
                     self.unread_at_open = 0;
                     self.chat_id = None;
                     self.status = ThreadStatus::Empty;
@@ -1223,6 +1226,7 @@ impl ThreadStore {
         self.loading_older = false;
         self.drawn_from = None;
         self.unread_from = None;
+        self.unread_newest = None;
         self.unread_at_open = self
             .session
             .read(cx)
@@ -1710,9 +1714,27 @@ impl ThreadStore {
         if self.unread_at_open == 0 || !(self.caught_up || self.reread) || self.items.is_empty() {
             return;
         }
-        self.unread_from = first_unread(&self.items, self.unread_at_open);
-        self.unread_at_open = 0;
-        cx.notify();
+        // The unread ones are counted back from the newest message there
+        // was when the chat's newest page came. One that comes later is
+        // not among them.
+        if self.unread_newest.is_none() {
+            self.unread_newest = self.items.iter().rev().find_map(|item| match item {
+                ThreadItem::Message(row) if !row.outgoing => Some(row.id.clone()),
+                _ => None,
+            });
+        }
+        // Worked out again as older pages come in: with more unread than
+        // are loaded, the first of them is further up.
+        let from = first_unread(
+            &self.items,
+            self.unread_at_open,
+            self.unread_newest.as_deref(),
+            !self.has_more,
+        );
+        if from != self.unread_from {
+            self.unread_from = from;
+            cx.notify();
+        }
     }
 }
 
@@ -1814,6 +1836,38 @@ pub(crate) mod tests {
         assert_eq!(
             thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
             None
+        );
+    }
+
+    #[gpui::test]
+    fn the_unread_line_waits_for_the_first_unread_message_to_be_loaded(cx: &mut TestAppContext) {
+        let (f, _session, thread) = opened_app(cx);
+        // More unread than one page of messages holds.
+        f.fake
+            .seed_chat(json!({"id": "c1", "title": "Sam", "type": "single", "unreadCount": 60}));
+        f.fake.push_event(
+            json!({"type": "chat.upserted", "chatID": "c1", "ids": ["c1"],
+            "entries": [{"id": "c1", "title": "Sam", "type": "single", "unreadCount": 60}]}),
+        );
+        until(cx, &_session, |s| {
+            s.state().chat("c1").is_some_and(|c| c.unread() == 60)
+        });
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty() && !t.loading_older()
+        });
+        settle(cx, Duration::from_millis(200));
+        let loaded = message_ids(&thread, cx).len();
+        assert!(loaded < 60, "one page: {loaded}");
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            None
+        );
+        thread.update(cx, |t, cx| t.load_older(cx));
+        until(cx, &thread, |t| t.unread_from().is_some());
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            Some("m0180".to_owned())
         );
     }
 

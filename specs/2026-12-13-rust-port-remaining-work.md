@@ -87,6 +87,7 @@ publish; their tags stay.
 | rc.44 | Direction and speed of right-button drag scrolling are settings |
 | rc.45 | Typing under a dialog no longer reaches the message box; a second copy of the app leaves an update download alone |
 | rc.46 | A text selection can be longer than what is on screen |
+| rc.47 | Jump-to-newest button with a count, "New messages" line, "Select all in this chat", "Copy selection with names and times" |
 
 ## Stage 3: composer
 
@@ -1230,3 +1231,29 @@ rc.46, from the review, not fixed:
   relies on the library dropping its own when the list is not drawn.
 - Scrolling by holding the pointer at the list's edge was run by the
   reviewer in a test and not on a Windows desktop.
+
+Usability additions asked for on 2026-12-15, in five rounds: rc.47 in a
+chat; then keyboard and chat list (Alt+Up/Down, shortcuts list,
+right-click menu on chat rows, filter by network); sending and settings
+(failed sends kept with Retry and Delete, attachment preview, compact
+density, "Saved" in Settings); search and quotes reaching far messages;
+minimize to the tray. Scroll position per chat was left out by request.
+
+rc.47, from the review, not fixed:
+- The count on the jump button falls to nothing when the last row that
+  was seen goes away: a message deleted on this device, or a pending
+  send that gets its real id.
+- The "New messages" line: a chat marked unread by hand shows it above
+  the last message of others, which was read. A first unread message
+  that is deleted on this device takes the line with it. With more than
+  a screenful unread the line is above the view and nothing points to
+  it.
+- "Select all in this chat" selects what is loaded, not messages that
+  were never loaded. The label does not say so.
+- A click with Shift held after "Select all" drops the selection.
+- Text copied with names: the time has no year, a message without a
+  time gives "[]", and only the first line of a message carries the
+  name.
+- The hover button that opens the message menu takes a left click,
+  which clears the selection first, so copying with names is offered
+  from the right-click menu only.
