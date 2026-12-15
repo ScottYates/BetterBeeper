@@ -483,10 +483,6 @@ impl Render for SettingsDialog {
             .child(heading("Behaviour", &t))
             .child(row("Theme", theme, &t))
             .child(row("Text size", text_size, &t))
-            .child(heading("Scrolling by dragging", &t))
-            .child(hint(DRAG_HINT, &t))
-            .child(row("Direction", drag_direction, &t))
-            .child(row("Speed", drag_speed, &t))
             .child(check(
                 "send-on-enter",
                 draft.send_on_enter,
@@ -505,6 +501,10 @@ impl Render for SettingsDialog {
                 cx,
                 |draft| draft.mark_read_on_open = !draft.mark_read_on_open,
             ))
+            .child(heading("Scrolling by dragging", &t))
+            .child(hint(DRAG_HINT, &t))
+            .child(row("Direction", drag_direction, &t))
+            .child(row("Speed", drag_speed, &t))
             .child(heading("Notifications", &t))
             .child(hint(NOTIFY_PENDING_HINT, &t))
             .child(check(

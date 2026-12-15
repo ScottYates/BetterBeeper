@@ -1177,3 +1177,9 @@ the wheel is the system's. Settings, under "Scrolling by dragging":
 Direction (the list follows the pointer, or goes against it) and Speed
 (half to triple). Saved as `dragScrollReversed` and `dragScrollSpeed`,
 which the Electron app does not have and leaves alone.
+From the review of rc.44, not fixed: at a speed above normal the list
+jumps a little when a drag starts (the slack before a press counts as a
+drag is multiplied too). A speed set by hand in the file is kept from
+0.25 to 5, and its choice in the dialog is gone once another is picked.
+No test checks that a Save reaches the drag; the sidebar test sets the
+tuning itself.

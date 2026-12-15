@@ -268,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn the_draft_starts_from_the_saved_settings_and_saves_the_same_ten_keys() {
+    fn the_draft_starts_from_the_saved_settings_and_saves_its_twelve_keys() {
         let settings = Settings {
             theme: "light".into(),
             text_scale: 1.15,
