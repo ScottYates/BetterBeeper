@@ -254,6 +254,17 @@ impl ThreadView {
             }
         })
         .detach();
+        // The message box does not take the keyboard while a dialog or a
+        // menu is over the chat, however it is offered it: by Tab, or by a
+        // chat that opens underneath.
+        {
+            use gpui::Focusable as _;
+            let handle = composer.read(cx).focus_handle(cx);
+            cx.on_focus(&handle, window, |this, window, cx| {
+                this.refuse_keyboard_when_covered(window, cx)
+            })
+            .detach();
+        }
         cx.subscribe_in(
             &composer,
             window,
@@ -821,6 +832,14 @@ impl ThreadView {
                             }
                         }
                     }));
+                {
+                    use gpui::Focusable as _;
+                    let handle = input.read(cx).focus_handle(cx);
+                    cx.on_focus(&handle, window, |this, window, cx| {
+                        this.refuse_keyboard_when_covered(window, cx)
+                    })
+                    .detach();
+                }
                 self.search_input = Some(input.clone());
                 input
             }
@@ -852,7 +871,7 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn search_box_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub fn search_box_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         self.search_input
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
@@ -936,6 +955,14 @@ impl ThreadView {
     pub fn open_quote(&mut self, message_id: &str, cx: &mut Context<Self>) {
         self.store
             .update(cx, |store, cx| store.jump_to(message_id, cx));
+    }
+
+    /// Gives the keyboard up again when a dialog or a menu is over the
+    /// chat. The window then hands it to the shell.
+    fn refuse_keyboard_when_covered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.read(cx).covered() {
+            window.blur(cx);
+        }
     }
 
     /// Whether the message box has the keyboard.

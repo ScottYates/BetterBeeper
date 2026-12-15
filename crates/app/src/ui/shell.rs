@@ -136,14 +136,21 @@ impl Shell {
                     this.message_box_held = true;
                     window.focus(&this.focus, cx);
                 }
+                // The search box of the conversation gives the keyboard up
+                // too. It does not get it back by itself.
+                if this.thread_view.read(cx).search_box_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
             }
-            if !covered && std::mem::take(&mut this.message_box_held) {
-                // Unless the chat was closed or left meanwhile: then
-                // there is no box, or it is another chat's.
+            // Given back only while the shell still has the keyboard. A
+            // press that closed the menu may have put it somewhere else,
+            // and there it stays.
+            let free = this.focus.is_focused(window);
+            if !covered && std::mem::take(&mut this.message_box_held) && free {
                 let view = this.thread_view.clone();
                 view.update(cx, |view, cx| view.focus_box(window, cx));
             }
-            if !covered && std::mem::take(&mut this.filter_box_held) {
+            if !covered && std::mem::take(&mut this.filter_box_held) && free {
                 let sidebar = this.main.read(cx).sidebar().clone();
                 sidebar.update(cx, |sidebar, cx| sidebar.focus_filter_box(window, cx));
             }
@@ -1177,12 +1184,37 @@ mod tests {
         draw(&mut vcx);
         assert_eq!(text(&mut vcx), "one");
 
+        // Not either when the box is given the keyboard under the dialog,
+        // as Tab does and a chat that opens does.
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
+        draw(&mut vcx);
+        assert!(!vcx.update(|window, cx| view.read(cx).composer_focused(window, cx)));
+        vcx.simulate_input("tab");
+        draw(&mut vcx);
+        assert_eq!(text(&mut vcx), "one");
+
         // Closed again: the keyboard is back in the box.
         session.update(&mut vcx, |s, cx| s.close_settings(cx));
         draw(&mut vcx);
         vcx.simulate_input("three");
         draw(&mut vcx);
         assert_eq!(text(&mut vcx), "onethree");
+
+        // A menu closed by a press that puts the keyboard somewhere else:
+        // it stays there.
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
+        draw(&mut vcx);
+        session.update(&mut vcx, |s, cx| s.set_menu_open(true, cx));
+        draw(&mut vcx);
+        assert!(!vcx.update(|window, cx| view.read(cx).composer_focused(window, cx)));
+        let main = shell.read_with(&vcx, |shell, _| shell.main.clone());
+        vcx.update(|window, cx| {
+            main.update(cx, |main, cx| main.focus_splitter(window, cx));
+            session.update(cx, |s, cx| s.set_menu_open(false, cx));
+        });
+        draw(&mut vcx);
+        assert!(vcx.update(|window, cx| main.read(cx).splitter_focused(window)));
+        assert!(!vcx.update(|window, cx| view.read(cx).composer_focused(window, cx)));
     }
 
     #[gpui::test]

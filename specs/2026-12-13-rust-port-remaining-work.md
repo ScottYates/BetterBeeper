@@ -425,9 +425,12 @@ app, or plainly wrong:
    of work of its own.
 9. Fixed in rc.42: the network badge names its network under the
    pointer.
-10. Fixed in rc.45: a starting copy of the app removes only files in the
-    update folder that are an hour old, so another running copy's
-    download is left alone.
+10. Better in rc.45: a starting copy of the app removes only files in
+    the update folder that are an hour old, so another running copy's
+    download in progress is left alone. A download that has waited more
+    than an hour for "Restart and install" is still removed by another
+    copy that starts; the update then fails with a message and is
+    offered again.
 11. Two sends in quick succession can interleave their messages; a send
     that fails after a sign-out is reported as arrived (slices 3a, 3c).
 
@@ -1188,3 +1191,14 @@ drag is multiplied too). A speed set by hand in the file is kept from
 0.25 to 5, and its choice in the dialog is gone once another is picked.
 No test checks that a Save reaches the drag; the sidebar test sets the
 tuning itself.
+
+rc.45, from the review, not fixed:
+- After the New chat or the share dialog the keyboard does not go back
+  to the message box: those dialogs take it themselves when they open.
+- Typing reaches the message box under the message menu, the picture
+  menu and the emoji picker, which then close. As before.
+- A download that itself takes more than an hour could be removed by
+  another starting copy on Windows, if the folder's record of the file's
+  time is not kept up while it is written. Not tested.
+- The downloaded file of a finished update stays until a start more than
+  an hour later.
