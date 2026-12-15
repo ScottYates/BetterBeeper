@@ -179,6 +179,30 @@ pub fn run_with(
                         session.set_taskbar(std::rc::Rc::new(taskbar), cx)
                     });
                 }
+                // The icon in the notification area. Quit from its menu
+                // comes back here from the icon's own thread.
+                #[cfg(windows)]
+                if let Some(main) = platform::window::native(window) {
+                    let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel::<()>();
+                    let started = platform::tray_windows::start(main, move || {
+                        let _ = asked.send(());
+                    });
+                    if let Some(handle) = started {
+                        session.update(cx, |session, cx| {
+                            session
+                                .set_tray(std::rc::Rc::new(platform::tray::WindowsTray(handle)), cx)
+                        });
+                        let session = session.clone();
+                        cx.spawn(async move |cx| {
+                            if asks.recv().await.is_some() {
+                                let _ = cx.update(|cx| {
+                                    ui::menu_bar::run(&session, model::menu::Command::Quit, cx)
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
                 let session_for_close = session.clone();
                 window.on_window_should_close(cx, move |window, cx| {
                     let state = ui::window::state_of(window);

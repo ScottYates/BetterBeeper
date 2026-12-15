@@ -27,5 +27,6 @@ pub mod taskbar;
 pub mod theme;
 pub mod thread;
 pub mod thread_search;
+pub mod tray;
 pub mod viewer;
 pub mod window;

@@ -9,8 +9,8 @@ use gpui::{
 
 use crate::model::settings::{
     COMPACT_LABEL, DELETED_HINT, DRAG_DIRECTIONS, DRAG_HINT, DRAG_SPEEDS, Draft, HISTORY_HINT,
-    NOTIFY_PENDING_HINT, NOTIFY_PREVIEWS, THEMES, UPDATES_HINT, connection_line,
-    deleted_count_text, history_rows, restored_text, version_label,
+    NOTIFY_PENDING_HINT, NOTIFY_PREVIEWS, THEMES, TRAY_HINT, TRAY_LABEL, UPDATES_HINT,
+    connection_line, deleted_count_text, history_rows, restored_text, version_label,
 };
 use crate::model::theme::{TEXT_SCALES, Tokens, text_scale_label};
 use crate::store::session::{DialogSave, Session, UpdateState};
@@ -571,6 +571,16 @@ impl Render for SettingsDialog {
                 cx,
                 |draft| draft.notify_when_focused = !draft.notify_when_focused,
             ))
+            .child(check(
+                "minimize-to-tray",
+                draft.tray,
+                TRAY_LABEL,
+                false,
+                &t,
+                cx,
+                |draft| draft.tray = !draft.tray,
+            ))
+            .child(hint(TRAY_HINT, &t))
             .child(heading("Connection", &t))
             .child(hint(connection, &t))
             .child(

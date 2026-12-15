@@ -12,6 +12,7 @@ pub mod spelling;
 pub mod taskbar;
 pub mod thread;
 pub mod thread_search;
+pub mod tray;
 pub mod updater;
 
 #[cfg(test)]

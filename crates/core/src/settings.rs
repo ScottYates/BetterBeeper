@@ -53,6 +53,9 @@ fn defaults() -> Map<String, Value> {
         "dragScrollSpeed": 1,
         // Less room around the rows of the chat list and the messages.
         "compactDensity": false,
+        // An icon in the notification area; a minimized window goes there
+        // and leaves the taskbar.
+        "minimizeToTray": false,
         // chatID -> the user's pin choice. Beeper accepts isPinned and drops
         // it, so the choice is kept here.
         "pinnedChats": {},
@@ -94,6 +97,7 @@ pub struct Settings {
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
+    pub minimize_to_tray: bool,
     pub pinned_chats: Map<String, Value>,
     pub archived_chats: Vec<String>,
     pub hidden_messages: Vec<String>,
@@ -143,6 +147,7 @@ impl Settings {
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),
+            minimize_to_tray: pick(take("minimizeToTray")),
             pinned_chats: pick(take("pinnedChats")),
             archived_chats: pick(take("archivedChats")),
             hidden_messages: pick(take("hiddenMessages")),

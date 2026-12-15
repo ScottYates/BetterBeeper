@@ -24,6 +24,8 @@ pub const DRAG_SPEEDS: [(f32, &str); 5] = [
     (2.0, "Double"),
     (3.0, "Triple"),
 ];
+pub const TRAY_LABEL: &str = "Minimize to the notification area";
+pub const TRAY_HINT: &str = "Shows an icon beside the clock with the unread count. A minimized window leaves the taskbar; a click on the icon brings it back.";
 pub const COMPACT_LABEL: &str = "Compact rows in the chat list and in chats";
 
 pub const DRAG_HINT: &str = "Hold the right mouse button on a list and drag to scroll it.";
@@ -65,6 +67,7 @@ pub struct Draft {
     pub drag_reversed: bool,
     pub drag_speed: f32,
     pub compact: bool,
+    pub tray: bool,
 }
 
 impl Draft {
@@ -94,6 +97,7 @@ impl Draft {
             drag_reversed: settings.drag_scroll_reversed,
             drag_speed: drag_speed_from_setting(settings.drag_scroll_speed),
             compact: settings.compact_density,
+            tray: settings.minimize_to_tray,
         }
     }
 
@@ -128,6 +132,7 @@ impl Draft {
         let speed = (f64::from(self.drag_speed) * 100.0).round() / 100.0;
         patch.insert("dragScrollSpeed".into(), Value::from(speed));
         patch.insert("compactDensity".into(), Value::from(self.compact));
+        patch.insert("minimizeToTray".into(), Value::from(self.tray));
         patch
     }
 }
@@ -260,6 +265,17 @@ mod tests {
         assert_eq!(patch.len(), 1);
         assert_eq!(patch["compactDensity"], false);
         assert!(!Draft::from_settings(&Settings::default()).compact);
+        // The same for the icon in the notification area.
+        let settings = Settings {
+            minimize_to_tray: true,
+            ..Settings::default()
+        };
+        let mut draft = Draft::from_settings(&settings);
+        assert!(draft.tray);
+        let opened = draft.clone();
+        draft.tray = false;
+        assert_eq!(draft.patch_since(&opened)["minimizeToTray"], false);
+        assert!(!Draft::from_settings(&Settings::default()).tray);
     }
 
     #[test]
@@ -311,6 +327,7 @@ mod tests {
                 "dragScrollReversed",
                 "dragScrollSpeed",
                 "markReadOnOpen",
+                "minimizeToTray",
                 "notifyEnabled",
                 "notifyMutedChats",
                 "notifyPreview",

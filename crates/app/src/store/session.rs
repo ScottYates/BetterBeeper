@@ -215,6 +215,8 @@ pub struct Session {
     /// The taskbar button, where there is one to reach; the count last put
     /// on it, and whether it is flashing.
     taskbar: Option<std::rc::Rc<dyn crate::store::taskbar::Taskbar>>,
+    tray: Option<std::rc::Rc<dyn crate::store::tray::Tray>>,
+    tray_applied: Option<crate::model::tray::Shown>,
     badge_applied: Option<u32>,
     /// A menu command waiting for the views to do it.
     window_command: Option<Command>,
@@ -405,6 +407,8 @@ impl Session {
             composer_focus_on_return: false,
             taskbar: None,
             badge_applied: None,
+            tray: None,
+            tray_applied: None,
             window_command: None,
             opened_chat: None,
             flashing: false,
@@ -1627,10 +1631,38 @@ impl Session {
         self.sync_taskbar(cx);
     }
 
+    /// Gives the session the icon in the notification area.
+    pub fn set_tray(
+        &mut self,
+        tray: std::rc::Rc<dyn crate::store::tray::Tray>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tray = Some(tray);
+        self.tray_applied = None;
+        self.sync_tray(cx);
+    }
+
+    /// Shows the icon in the notification area as the setting says, with
+    /// the unread total on it. The icon is only touched for a change.
+    pub fn sync_tray(&mut self, cx: &mut Context<Self>) {
+        let Some(tray) = self.tray.clone() else {
+            return;
+        };
+        let total = bb_core::unread::total_unread(self.state.chat_list(), |chat| {
+            self.state.is_archived(chat)
+        });
+        let next = (self.settings.minimize_to_tray, total);
+        if crate::model::tray::should_apply(self.tray_applied, next) {
+            self.tray_applied = Some(next);
+            tray.set(next.0, next.1, cx);
+        }
+    }
+
     /// Puts the unread total on the taskbar button when it has changed.
     /// Asked for after every change to the chats; the button is only
     /// touched for a new number.
     pub fn sync_taskbar(&mut self, cx: &mut Context<Self>) {
+        self.sync_tray(cx);
         let Some(taskbar) = self.taskbar.clone() else {
             return;
         };
