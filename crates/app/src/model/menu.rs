@@ -182,7 +182,8 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
         "In a chat",
         &[
             ("Ctrl+F", "Search this chat"),
-            ("Enter", "Send"),
+            ("Enter", "Send, unless that is turned off in Settings"),
+            ("Ctrl+Enter", "Send"),
             ("Shift+Enter", "New line"),
             ("Up", "Edit your last message, in an empty box"),
             ("Ctrl+V", "Paste text, pictures or files"),
@@ -403,6 +404,24 @@ mod tests {
             ..alt
         };
         assert_eq!(chat_step_for_keystroke("up", alt_gr), None);
+    }
+
+    #[test]
+    fn the_list_of_keys_says_how_a_message_is_sent_either_way() {
+        let said = |key: &str| {
+            SHORTCUTS
+                .iter()
+                .flat_map(|(_, keys)| keys.iter())
+                .find(|(listed, _)| *listed == key)
+                .map(|(_, what)| *what)
+        };
+        // Ctrl+Enter always sends. Enter does unless it is turned off.
+        assert_eq!(said("Ctrl+Enter"), Some("Send"));
+        assert_eq!(
+            said("Enter"),
+            Some("Send, unless that is turned off in Settings")
+        );
+        assert_eq!(said("Shift+Enter"), Some("New line"));
     }
 
     #[test]

@@ -333,7 +333,10 @@ impl Shell {
         // on screen and nothing is open over them.
         if let Some((back, unread_only)) = chat_step_for_keystroke(key, mods) {
             let session = self.session.read(cx);
-            if session.phase() == crate::store::session::Phase::Main && !session.covered() {
+            // Not while the search shows its results in the list's place.
+            let listed = !sidebar.read(cx).search().read(cx).active();
+            if session.phase() == crate::store::session::Phase::Main && !session.covered() && listed
+            {
                 sidebar.update(cx, |sidebar, cx| sidebar.step(back, unread_only, cx));
             }
             return true;
@@ -561,7 +564,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let root = div()
             .size_full()
@@ -778,6 +781,7 @@ impl Render for Shell {
                             .child(crate::ui::shortcuts::panel(
                                 &session,
                                 &self.shortcuts_scroll,
+                                window.viewport_size().height * 0.86,
                                 cx,
                             )),
                     ),
@@ -1250,10 +1254,53 @@ mod tests {
         draw(&mut vcx);
         assert_eq!(open(&mut vcx).as_ref(), Some(&listed[0]));
 
+        // After the menu of a chat's row the keyboard is in the message
+        // box again.
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
+        draw(&mut vcx);
+        let row = vcx.debug_bounds("chat-row-c2").expect("a chat's row");
+        let (none, right) = (gpui::Modifiers::default(), gpui::MouseButton::Right);
+        vcx.simulate_mouse_down(row.center(), right, none);
+        vcx.simulate_mouse_up(row.center(), right, none);
+        draw(&mut vcx);
+        let entry = vcx.debug_bounds("row-menu-0").expect("the menu");
+        vcx.simulate_click(entry.center(), none);
+        draw(&mut vcx);
+        draw(&mut vcx);
+        vcx.simulate_input("hi");
+        draw(&mut vcx);
+        assert_eq!(
+            view.read_with(&vcx, |view, cx| view.composer_text(cx)),
+            "hi"
+        );
+
+        // While the search shows its results the arrows are not for the
+        // chat list, which is not on screen.
+        sidebar.update_in(&mut vcx, |sidebar, window, cx| {
+            sidebar.open_search(window, cx);
+            sidebar.search_for("team", window, cx);
+        });
+        draw(&mut vcx);
+        assert!(sidebar.read_with(&vcx, |sidebar, cx| sidebar.search().read(cx).active()));
+        vcx.update(|window, cx| shell.update(cx, |shell, cx| window.focus(&shell.focus, cx)));
+        // (The chat that was pinned a moment ago is above the open one.)
+        vcx.simulate_keystrokes("alt-up");
+        draw(&mut vcx);
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[0]));
+        sidebar.update(&mut vcx, |sidebar, cx| sidebar.cancel_search(cx));
+        draw(&mut vcx);
+
         // F1 lists the keys, and Escape closes the list before the chat.
         vcx.simulate_keystrokes("f1");
         draw(&mut vcx);
         assert!(session.read_with(&vcx, |s, _| s.shortcuts_open()));
+        let panel = vcx.debug_bounds("shortcuts-panel").expect("the list");
+        // The list fits the window, with its heading and button in view.
+        let whole = vcx.update(|window, _| window.viewport_size());
+        assert!(
+            panel.top() >= gpui::px(0.) && panel.bottom() <= whole.height,
+            "{panel:?} in {whole:?}"
+        );
         assert!(vcx.debug_bounds("shortcuts-panel").is_some());
         // Under the list the arrows change nothing.
         vcx.simulate_keystrokes("alt-down");

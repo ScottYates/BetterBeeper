@@ -641,7 +641,7 @@ impl Session {
         }
     }
 
-    /// Whether a menu of the menu bar is open.
+    /// Whether a menu is open: one of the menu bar, or that of a chat's row.
     pub fn menu_open(&self) -> bool {
         self.menu_open
     }

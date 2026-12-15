@@ -88,6 +88,7 @@ publish; their tags stay.
 | rc.45 | Typing under a dialog no longer reaches the message box; a second copy of the app leaves an update download alone |
 | rc.46 | A text selection can be longer than what is on screen |
 | rc.47 | Jump-to-newest button with a count, "New messages" line, "Select all in this chat", "Copy selection with names and times" |
+| rc.48 | Alt+Up/Down between chats (Shift: unread only), Keyboard Shortcuts under Help and F1, right-click menu on chat rows, a chip per network |
 
 ## Stage 3: composer
 
@@ -1238,6 +1239,8 @@ right-click menu on chat rows, filter by network); sending and settings
 (failed sends kept with Retry and Delete, attachment preview, compact
 density, "Saved" in Settings); search and quotes reaching far messages;
 minimize to the tray. Scroll position per chat was left out by request.
+Asked the same day, for after those: play video files in the media
+viewer with a library, in place of the system player.
 
 rc.47, from the review, not fixed:
 - The count on the jump button falls to nothing when the last row that
@@ -1257,3 +1260,30 @@ rc.47, from the review, not fixed:
 - The hover button that opens the message menu takes a left click,
   which clears the selection first, so copying with names is offered
   from the right-click menu only.
+
+rc.48, from the review, not fixed:
+- Alt with an arrow opens each chat it stops at, which marks it read as
+  a click does. In the Unread view a chat that was read leaves the
+  list, so Alt+Up then goes to the last row.
+- When the open chat is not among the listed rows, Alt+Down goes to the
+  first row and Alt+Up to the last.
+- While the search shows its results Alt with an arrow does nothing. It
+  does not step through the results.
+- F1 opens the list of keys on the Connect screen too, and F1 again
+  does not close it. Signing out leaves it open, as it does Settings.
+- A dialog opened by a key while a row's menu is open leaves the menu
+  drawn under it.
+- The list of keys is held to 86% of the window's height. Not tested in
+  a small window. The list of people and the tools list use a share of
+  a height that is not set, as the list of keys did, and were not
+  measured.
+- Network chips: a chat with no known network is under "Beeper", and
+  one whose account is not known is under its account id. A chosen
+  network is let go without a word when the view has no chat of it.
+- A right click on a chat among the search results opens no menu.
+- The menu of a row stays where it is when the list is scrolled under
+  it with the wheel.
+- On Linux the message box takes Alt+Shift with an arrow for itself.
+  Not so on Windows, by reading the key bindings.
+- a_send_with_no_answer_keeps_its_text_in_the_bubble_only timed out once
+  in a full run and passed alone. Cause not known.

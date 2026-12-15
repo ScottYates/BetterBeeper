@@ -13,6 +13,7 @@ use crate::ui::theme::{color, tokens};
 pub fn panel(
     session: &Entity<Session>,
     scroll: &crate::ui::scroll::Scrolled,
+    max_height: gpui::Pixels,
     cx: &mut App,
 ) -> AnyElement {
     let t = tokens(cx);
@@ -61,7 +62,9 @@ pub fn panel(
         .debug_selector(|| "shortcuts-panel".to_owned())
         .w(px(t.scaled(420.)))
         .max_w(gpui::relative(0.92))
-        .max_h(gpui::relative(0.86))
+        // In pixels: what is around the panel has no height of its own
+        // for a share of it to be taken from.
+        .max_h(max_height)
         .flex()
         .flex_col()
         .rounded(px(t.radius_lg))

@@ -146,13 +146,14 @@ impl Sidebar {
         if rows != self.rows {
             self.rows = rows;
         }
-        // A menu about a chat that is not listed any more closes.
+        // A menu about a chat that is not listed any more closes, and
+        // the session is told: it holds the keys back while a menu is open.
         if self
             .row_menu
             .as_ref()
             .is_some_and(|(id, _)| !self.rows.iter().any(|row| row.id == *id))
         {
-            self.row_menu = None;
+            self.close_row_menu(cx);
         }
         // The footer and the empty note also come from the session.
         cx.notify();
@@ -167,6 +168,11 @@ impl Sidebar {
     pub fn toggle_filters(&mut self, cx: &mut Context<Self>) {
         self.filters_open = !self.filters_open;
         cx.notify();
+        // The chips go with the row. A network that stayed chosen would
+        // narrow the list with nothing on screen saying so.
+        if !self.filters_open {
+            self.set_network(None, cx);
+        }
         // Opening the row also moves on to the next filter, as in the
         // Electron app: a second way to go round them.
         if self.filters_open {
@@ -758,6 +764,11 @@ impl Sidebar {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)))
             .debug_selector(move || format!("chat-row-{menu_id}"))
+            // The press leaves the keyboard where it is, so that it is
+            // there again when the menu has closed.
+            .on_mouse_down(gpui::MouseButton::Right, |_, window, _| {
+                window.prevent_default()
+            })
             // The menu, at the release of the right button, and only when
             // the press did not travel: a drag with it scrolls the list.
             .on_mouse_up(
@@ -1372,6 +1383,9 @@ impl Render for Sidebar {
                 .text_size(px(t.scaled(13.)))
                 .min_w(px(t.scaled(190.)))
                 .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.close_row_menu(cx);
                 }))
@@ -1731,6 +1745,61 @@ mod tests {
             .unwrap();
         draw(&mut vcx);
         assert!(vcx.debug_bounds("row-menu-0").is_none());
+    }
+
+    #[gpui::test]
+    fn a_row_menu_goes_with_its_chat_and_frees_the_keys(cx: &mut TestAppContext) {
+        let (f, session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        window
+            .update(&mut vcx, |sidebar, _, cx| {
+                sidebar.open_row_menu("c2", gpui::point(px(40.), px(40.)), cx)
+            })
+            .unwrap();
+        assert!(session.read_with(&vcx, |s, _| s.menu_open()));
+        // The chat is archived somewhere else and leaves the list.
+        f.fake.seed_chat(
+            serde_json::json!({"id": "c2", "title": "Team chat", "type": "group",
+            "isArchived": true}),
+        );
+        session.update(&mut vcx, |s, cx| s.load_chats(cx));
+        until(&mut vcx, &session, |s| {
+            s.state().chat("c2").is_some_and(|chat| chat.is_archived)
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            window
+                .read_with(&vcx, |sidebar, _| sidebar.row_menu().map(str::to_owned))
+                .unwrap(),
+            None
+        );
+        assert!(!session.read_with(&vcx, |s, _| s.menu_open()));
+    }
+
+    #[gpui::test]
+    fn closing_the_row_of_filters_shows_every_network_again(cx: &mut TestAppContext) {
+        let (f, session, window) = opened(cx);
+        f.fake.seed_chat(
+            serde_json::json!({"id": "w1", "title": "On WhatsApp", "type": "single",
+            "network": "WhatsApp"}),
+        );
+        session.update(cx, |s, cx| s.load_chats(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 3);
+        cx.run_until_parked();
+        window
+            .update(cx, |sidebar, _, cx| {
+                sidebar.show_filters(cx);
+                sidebar.set_network(Some("WhatsApp".to_owned()), cx);
+                assert_eq!(sidebar.rows().len(), 1);
+                // The button that opened the row closes it.
+                sidebar.toggle_filters(cx);
+                assert!(!sidebar.filters_open());
+                assert_eq!(sidebar.network(), None);
+                assert_eq!(sidebar.rows().len(), 3);
+            })
+            .unwrap();
     }
 
     #[gpui::test]
