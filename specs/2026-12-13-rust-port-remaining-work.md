@@ -409,9 +409,11 @@ app, or plainly wrong:
    that fails is said in a toast.
 6. Fixed in rc.41: a chat picture that cannot be read gives way to the
    initials.
-7. Not a difference after all: AltGr characters do not start the quick
-   filter in the Electron app either (`isFilterableKey` refuses Ctrl and
-   Alt, and Windows reports AltGr as both).
+7. AltGr characters do not start the quick filter, which matters on
+   keyboards that need AltGr for letters (rc.14). The rule is the
+   Electron app's (`isFilterableKey` refuses Ctrl and Alt), but Chromium
+   may report an AltGr character without Ctrl and Alt, so the Electron
+   app may accept it. Needs a real keyboard with AltGr to tell.
 8. Conversation search reaches a far match by reading every page between,
    and gives up beyond 5000 messages; the Electron app jumps (rc.16).
 9. Fixed in rc.42: the network badge names its network under the
@@ -1115,3 +1117,15 @@ Fixes of rc.41, from the review, not fixed:
   until a save works again.
 - The "first frame" mark of the start-up record is taken when the frame
   is asked for, before it is drawn.
+
+
+rc.42, from the review, not fixed:
+- The notification sound is played by the app, not by Windows with the
+  notification. It is held back during a presentation, a full-screen app
+  and quiet time, as far as Windows says so. With notifications turned
+  off for the app in the system's settings the sound still plays. None
+  of this was heard on a real desktop.
+- A colour emoji in a line with a link is drawn twice on the same spot.
+- The tooltip of the network badge and a click through the badge onto
+  the chat row have no test.
+- Whether a screen reader reads a line with a link twice is not known.

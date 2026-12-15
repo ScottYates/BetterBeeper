@@ -12,6 +12,10 @@ use gpui::{
 };
 use gpui_base::SelectableText;
 
+/// How far the pointer may move between press and release and still
+/// click a link, in pixels.
+const CLICK_SLACK: f32 = 4.0;
+
 use crate::model::theme::Tokens;
 use crate::ui::theme::color;
 
@@ -312,9 +316,13 @@ pub fn element(
                             let gpui::ClickEvent::Mouse(click) = event else {
                                 return;
                             };
-                            // The end of a drag that selected text is not a
-                            // click.
-                            if gpui_base::TextSelection::has_selection(window, cx) {
+                            // A press that travelled is a drag that selects
+                            // text, not a click. A hand is not still, so a
+                            // few pixels are allowed.
+                            let travelled = click.up.position - click.down.position;
+                            if travelled.x.abs() > px(CLICK_SLACK)
+                                || travelled.y.abs() > px(CLICK_SLACK)
+                            {
                                 return;
                             }
                             let link_at = |position| {

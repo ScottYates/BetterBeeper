@@ -3986,10 +3986,14 @@ mod tests {
         assert_eq!(vcx.opened_url(), None);
 
         // A click on the link opens it, and takes the selection away as a
-        // press anywhere does.
+        // press anywhere does. A hand is not still: the pointer moves a
+        // little between the press and the release.
+        let nudged = gpui::point(on_link.x + px(1.), y);
         vcx.simulate_mouse_down(on_link, gpui::MouseButton::Left, none);
         draw(&mut vcx);
-        vcx.simulate_mouse_up(on_link, gpui::MouseButton::Left, none);
+        vcx.simulate_mouse_move(nudged, Some(gpui::MouseButton::Left), none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_up(nudged, gpui::MouseButton::Left, none);
         draw(&mut vcx);
         assert_eq!(
             vcx.opened_url().as_deref(),
