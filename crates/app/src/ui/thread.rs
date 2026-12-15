@@ -4519,6 +4519,14 @@ mod tests {
         assert_eq!(follow, Some(docked_rect(&shifted, (420, 560))));
         let corner = docked_rect(&shifted, (420, 560));
 
+        // Where the app can move windows, a report within a second of its
+        // own move is that move's answer. The hand comes later.
+        let later = |cx: &mut TestAppContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1100));
+            cx.run_until_parked();
+        };
+        later(cx);
         // Pulled off. Nothing is decided while it is still moving.
         let away = Rect {
             x: 40,
@@ -4562,6 +4570,7 @@ mod tests {
         assert_eq!(cx.update(results::place), Some((away, false)));
         assert_eq!(cx.update(results::window_rect), Some(away));
 
+        later(cx);
         // Dropped near its corner: once at rest it docks, and is to be put
         // onto the corner.
         let corner_here = docked_rect(&main, (500, 400));
