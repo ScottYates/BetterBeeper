@@ -34,6 +34,9 @@ struct Drawn {
     bounds: Bounds<Pixels>,
 }
 
+/// Where the list stands: its first drawn line and how far down that is.
+type Standing = (u32, u32, Pixels);
+
 /// The lines of a message, for copying. Nothing for a row without text.
 type LinesAt = Rc<dyn Fn(usize, &App) -> Option<Vec<String>>>;
 
@@ -48,9 +51,14 @@ struct State {
     drawn: Vec<Drawn>,
     /// The selection: where it began and where it ends now.
     chosen: Option<(Place, Place)>,
-    /// The keys the library last gave. A selection that is at rest changes
-    /// only when these do.
+    /// The keys the library last gave. The selection is taken from them
+    /// when they change.
     keys: (Option<u64>, Option<u64>),
+    /// Where the list stood when those keys came.
+    keys_at: Option<Standing>,
+    /// What was selected when a click with Shift held began. The click
+    /// extends this.
+    held: Option<(Place, Place)>,
     /// Where the library's points are counted from.
     origin: Point<Pixels>,
     lines_at: Option<LinesAt>,
@@ -60,6 +68,42 @@ impl State {
     fn span(&self) -> Option<Span> {
         let (anchor, cursor) = self.chosen?;
         Span::between(anchor, cursor, |message| self.order.get(&message).copied())
+    }
+
+    fn standing(&self) -> Option<Standing> {
+        self.drawn
+            .first()
+            .map(|line| (line.message, line.line, line.bounds.top()))
+    }
+
+    /// The two ends for what the library reports. A click with Shift held
+    /// keeps the far end of what was selected before it: the library looks
+    /// that end up again in what is drawn now, which is other text once
+    /// the list has scrolled.
+    fn ends(&self, anchor: Place, cursor: Place) -> (Place, Place) {
+        let Some((first, second)) = self.held else {
+            return (anchor, cursor);
+        };
+        let at = |place: Place| {
+            self.order
+                .get(&place.message)
+                .map(|index| (*index, place.line, place.at))
+        };
+        let (Some(a), Some(b), Some(to)) = (at(first), at(second), at(cursor)) else {
+            return (anchor, cursor);
+        };
+        let (start, end) = if a <= b {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if to < a.min(b) {
+            (end, cursor)
+        } else if to > a.max(b) {
+            (start, cursor)
+        } else {
+            (first, cursor)
+        }
     }
 
     /// The place in the text nearest to a point of the window.
@@ -122,10 +166,12 @@ impl State {
 pub struct Selection {
     state: Rc<RefCell<State>>,
     handle: TextSelectionHandle,
+    /// Draws the window again when the selection changes.
+    _refresh: Rc<gpui::Subscription>,
 }
 
 impl Selection {
-    pub fn new(cx: &mut App) -> Selection {
+    pub fn new(window: &Window, cx: &mut App) -> Selection {
         let state = Rc::new(RefCell::new(State::default()));
         let handle = TextSelectionHandle::new("", cx);
         // Each end of a selection is told which place in the text it is at.
@@ -158,7 +204,12 @@ impl Selection {
             },
             cx,
         );
-        Selection { state, handle }
+        let refresh = Rc::new(handle.refresh_window_on_change(window, cx));
+        Selection {
+            state,
+            handle,
+            _refresh: refresh,
+        }
     }
 
     /// Starts a draw of the list. `order` gives the messages as they stand
@@ -168,16 +219,65 @@ impl Selection {
         &self,
         order: impl Iterator<Item = (&'a str, usize)>,
         lines_at: impl Fn(usize, &App) -> Option<Vec<String>> + 'static,
+        window: &Window,
+        cx: &App,
     ) {
-        let mut state = self.state.borrow_mut();
-        let state = &mut *state;
-        state.order.clear();
-        for (id, index) in order {
-            let number = state.numbers.of(id);
-            state.order.insert(number, index);
+        {
+            let mut state = self.state.borrow_mut();
+            let state = &mut *state;
+            state.order.clear();
+            for (id, index) in order {
+                let number = state.numbers.of(id);
+                state.order.insert(number, index);
+            }
+            state.drawing.clear();
+            state.lines_at = Some(Rc::new(lines_at));
         }
-        state.drawing.clear();
-        state.lines_at = Some(Rc::new(lines_at));
+        // Before the lines are drawn, so that they are marked as selected
+        // in this draw.
+        self.adopt(window, cx);
+    }
+
+    /// Takes from the library what is selected now. Says whether that is
+    /// another selection than before.
+    fn adopt(&self, window: &Window, cx: &App) -> bool {
+        let snapshot = self.handle.snapshot(cx);
+        let pointer = window.mouse_position();
+        let mut state = self.state.borrow_mut();
+        let before = state.chosen;
+        match snapshot {
+            None => {
+                state.chosen = None;
+                state.keys = (None, None);
+            }
+            Some(snapshot) => {
+                let key = |end: gpui_base::TextSelectionEndpoint| {
+                    end.content_key().map(TextSelectionContentKey::value)
+                };
+                let keys = (key(snapshot.anchor()), key(snapshot.cursor()));
+                let standing = state.standing();
+                if keys != state.keys {
+                    // A drag went on, or a click with Shift held or a
+                    // double click came.
+                    state.keys = keys;
+                    state.keys_at = standing;
+                    if let (Some(anchor), Some(cursor)) =
+                        (keys.0.map(Place::from_key), keys.1.map(Place::from_key))
+                    {
+                        state.chosen = Some(state.ends(anchor, cursor));
+                    }
+                } else if snapshot.is_selecting() && standing != state.keys_at {
+                    // The list scrolled under a pointer that did not move.
+                    // The library still has the end where the text was.
+                    if let (Some((anchor, _)), Some(cursor)) =
+                        (state.chosen, state.place_at(pointer))
+                    {
+                        state.chosen = Some((anchor, cursor));
+                    }
+                }
+            }
+        }
+        state.chosen != before
     }
 
     /// Lets the selection go, as when another chat is opened.
@@ -185,6 +285,8 @@ impl Selection {
         let mut state = self.state.borrow_mut();
         state.chosen = None;
         state.keys = (None, None);
+        state.keys_at = None;
+        state.held = None;
         state.drawn.clear();
         state.drawing.clear();
     }
@@ -452,44 +554,29 @@ impl Element for Finish {
         // works out from them as selected is not used.
         let _ = handle.update_runs(&runs, cx);
 
-        let snapshot = handle.snapshot(cx);
-        let pointer = window.mouse_position();
-        let mut state = self.selection.state.borrow_mut();
-        let before = state.chosen;
-        match snapshot {
-            None => {
-                state.chosen = None;
-                state.keys = (None, None);
-            }
-            Some(snapshot) => {
-                let key = |end: gpui_base::TextSelectionEndpoint| {
-                    end.content_key().map(TextSelectionContentKey::value)
-                };
-                let keys = (key(snapshot.anchor()), key(snapshot.cursor()));
-                let place = |key: Option<u64>| key.map(Place::from_key);
-                if snapshot.is_selecting() {
-                    // While it is dragged the end is where the pointer is
-                    // now: the list may have scrolled under a pointer that
-                    // did not move.
-                    let cursor = state.place_at(pointer).or(place(keys.1));
-                    if let (Some(anchor), Some(cursor)) = (place(keys.0), cursor) {
-                        state.chosen = Some((anchor, cursor));
+        // A click with Shift held extends what is selected as it begins.
+        window.on_mouse_event({
+            let state = self.selection.state.clone();
+            move |event: &gpui::MouseDownEvent, phase, _, _| {
+                if !phase.capture() || event.button != gpui::MouseButton::Left {
+                    return;
+                }
+                let mut state = state.borrow_mut();
+                if event.modifiers.shift && event.click_count == 1 {
+                    if state.held.is_none() {
+                        state.held = state.chosen;
                     }
-                    state.keys = keys;
-                } else if keys != state.keys {
-                    // At rest it changes when the library says so: a click
-                    // with Shift held, a double click.
-                    if let (Some(anchor), Some(cursor)) = (place(keys.0), place(keys.1)) {
-                        state.chosen = Some((anchor, cursor));
-                    }
-                    state.keys = keys;
+                } else {
+                    state.held = None;
                 }
             }
-        }
-        // The lines were drawn with the selection as it was. Drawn again
-        // when it is another now.
-        if state.chosen != before {
-            window.refresh();
+        });
+
+        // The lines were drawn with the selection as it was taken before
+        // them. Where the list has scrolled in this draw it is another
+        // now, and the window is drawn once more.
+        if self.selection.adopt(window, cx) {
+            window.on_next_frame(|window, _| window.refresh());
         }
     }
 }

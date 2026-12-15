@@ -86,6 +86,7 @@ publish; their tags stay.
 | rc.43 | Scroll bars and right-button drag scrolling in every list; the results window has a frame, docks, and keeps its place |
 | rc.44 | Direction and speed of right-button drag scrolling are settings |
 | rc.45 | Typing under a dialog no longer reaches the message box; a second copy of the app leaves an update download alone |
+| rc.46 | A text selection can be longer than what is on screen |
 
 ## Stage 3: composer
 
@@ -400,6 +401,9 @@ app, or plainly wrong:
    the whole list with stable content keys, which is a piece of work of
    its own. Fixed in rc.42: a line with a link can be selected and
    copied, and the link still opens at a click.
+   Fixed in rc.46: the message list is one selection participant and
+   keeps the selection as two places in the chat's text, so it can be
+   longer than the screen and is copied whole.
 2. Fixed in rc.42: with the sound setting on, the app plays the
    system's notification sound with a notification. Whether it sounds
    right on a real desktop is unverified.
@@ -1202,3 +1206,27 @@ rc.45, from the review, not fixed:
   time is not kept up while it is written. Not tested.
 - The downloaded file of a finished update stays until a start more than
   an hour later.
+
+rc.46, from the review, not fixed:
+- Pressing and wheel scrolling without moving the pointer selects
+  nothing. One pixel of movement is enough.
+- A wrapped line: the mark runs to the bubble's right edge on all rows
+  but the last, and a selection that starts at the first letter of a
+  wrapped row marks a block at the end of the row above.
+- A double click dragged on while the list scrolls under the pointer
+  goes on by letters, no longer by words.
+- A press on the scroll bar drops the selection. The wheel and the
+  right-button drag keep it.
+- Held at the list's top edge the drag goes on asking for a scroll
+  every 16 ms after the top is reached.
+- Every draw of the list goes over all loaded message ids once for the
+  selection. Not measured on a very long chat.
+- The numbers given to message ids for the selection are kept until the
+  window closes.
+- A selection with an end in a message that is deleted, or whose id
+  changes when it is sent, loses its mark, and one Escape is then used
+  up on nothing.
+- Opening another chat forgets the selection on the app's side only. It
+  relies on the library dropping its own when the list is not drawn.
+- Scrolling by holding the pointer at the list's edge was run by the
+  reviewer in a test and not on a Windows desktop.

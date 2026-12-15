@@ -286,7 +286,7 @@ impl ThreadView {
             avatars,
             list,
             drag,
-            selection: crate::ui::message_selection::Selection::new(cx),
+            selection: crate::ui::message_selection::Selection::new(window, cx),
             first_shown: None,
             listed_chat: None,
             listed: Vec::new(),
@@ -1831,7 +1831,7 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.watch_top(cx);
         let t = tokens(cx);
         let store = self.store.read(cx);
@@ -2125,6 +2125,8 @@ impl Render for ThreadView {
                         },
                         ThreadItem::Day(_) => None,
                     },
+                    window,
+                    cx,
                 );
                 crate::ui::scroll::frame(
                     "thread-list-frame",
@@ -4214,6 +4216,196 @@ mod tests {
             vcx.update(gpui_base::TextSelection::selected_text),
             "message 238\nmessage"
         );
+    }
+
+    /// The long chat in a window of its own, for tests of selecting.
+    fn long_chat(
+        cx: &mut TestAppContext,
+    ) -> (
+        crate::store::testing::Fixture,
+        Entity<ThreadStore>,
+        gpui::WindowHandle<gpui_component::Root>,
+    ) {
+        let (f, session, thread) = opened_app(cx);
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
+        });
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        (f, thread, window)
+    }
+
+    fn press_at(
+        vcx: &mut gpui::VisualTestContext,
+        at: gpui::Point<gpui::Pixels>,
+        clicks: usize,
+        modifiers: gpui::Modifiers,
+    ) {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: clicks,
+            first_mouse: false,
+        });
+    }
+
+    fn release_at(
+        vcx: &mut gpui::VisualTestContext,
+        at: gpui::Point<gpui::Pixels>,
+        clicks: usize,
+        modifiers: gpui::Modifiers,
+    ) {
+        vcx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: clicks,
+        });
+    }
+
+    fn draw_now(vcx: &mut gpui::VisualTestContext) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn a_selection_shows_and_goes_without_anything_else_redrawing(cx: &mut TestAppContext) {
+        let (_f, _thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let bubble = vcx.debug_bounds("bubble-m0238").expect("a message");
+        let from = gpui::point(bubble.origin.x + px(14.), bubble.origin.y + px(20.));
+        let none = gpui::Modifiers::default();
+        let left = gpui::MouseButton::Left;
+        // From here on the window is drawn only when the app asks for it.
+        vcx.simulate_mouse_down(from, left, none);
+        vcx.simulate_mouse_move(gpui::point(from.x + px(20.), from.y), Some(left), none);
+        vcx.simulate_mouse_move(gpui::point(from.x + px(40.), from.y), Some(left), none);
+        vcx.simulate_mouse_up(gpui::point(from.x + px(40.), from.y), left, none);
+        vcx.run_until_parked();
+        let view = vcx.update(|window, cx| {
+            window
+                .root::<gpui_component::Root>()
+                .flatten()
+                .map(|root| {
+                    root.read(cx)
+                        .view()
+                        .clone()
+                        .downcast::<ThreadView>()
+                        .unwrap()
+                })
+                .unwrap()
+        });
+        let shown = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|_, cx| view.read(cx).selection.text(cx))
+        };
+        let selected = shown(&mut vcx);
+        assert!(
+            selected.starts_with("mes") && selected.len() < "message".len() + 2,
+            "selected: {selected:?}"
+        );
+
+        // Escape takes the mark off the text too.
+        let used = vcx.update(|window, cx| view.update(cx, |view, cx| view.escape(window, cx)));
+        assert!(used);
+        vcx.run_until_parked();
+        assert_eq!(shown(&mut vcx), "");
+    }
+
+    #[gpui::test]
+    fn a_double_click_keeps_its_word_when_the_window_is_drawn_before_the_release(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, _thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let bubble = vcx.debug_bounds("bubble-m0238").expect("a message");
+        let at = gpui::point(bubble.origin.x + px(20.), bubble.origin.y + px(20.));
+        let none = gpui::Modifiers::default();
+        press_at(&mut vcx, at, 1, none);
+        release_at(&mut vcx, at, 1, none);
+        press_at(&mut vcx, at, 2, none);
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        assert_eq!(
+            vcx.update(gpui_base::TextSelection::selected_text),
+            "message"
+        );
+        release_at(&mut vcx, at, 2, none);
+        draw_now(&mut vcx);
+        assert_eq!(
+            vcx.update(gpui_base::TextSelection::selected_text),
+            "message"
+        );
+    }
+
+    #[gpui::test]
+    fn a_word_selected_by_double_click_is_extended_after_the_chat_was_scrolled(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, _thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let frame = vcx.debug_bounds("thread-list-frame").expect("the frame");
+        let bubble = vcx.debug_bounds("bubble-m0239").expect("the newest");
+        let at = gpui::point(bubble.origin.x + px(20.), bubble.origin.y + px(20.));
+        let none = gpui::Modifiers::default();
+        press_at(&mut vcx, at, 1, none);
+        release_at(&mut vcx, at, 1, none);
+        press_at(&mut vcx, at, 2, none);
+        release_at(&mut vcx, at, 2, none);
+        draw_now(&mut vcx);
+        for _ in 0..8 {
+            vcx.simulate_event(gpui::ScrollEvent {
+                position: frame.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
+                ..Default::default()
+            });
+            draw_now(&mut vcx);
+        }
+        assert_eq!(
+            vcx.update(gpui_base::TextSelection::selected_text),
+            "message"
+        );
+        let top = (0..239usize)
+            .find(|i| {
+                vcx.debug_bounds(Box::leak(format!("bubble-m{i:04}").into_boxed_str()))
+                    .is_some_and(|b| b.origin.y >= frame.origin.y)
+            })
+            .expect("a message in view");
+        let target = vcx
+            .debug_bounds(Box::leak(format!("bubble-m{top:04}").into_boxed_str()))
+            .unwrap();
+        let to = gpui::point(target.origin.x + px(20.), target.origin.y + px(20.));
+        press_at(&mut vcx, to, 1, gpui::Modifiers::shift());
+        draw_now(&mut vcx);
+        release_at(&mut vcx, to, 1, gpui::Modifiers::shift());
+        draw_now(&mut vcx);
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        let lines: Vec<&str> = selected.lines().collect();
+        assert_eq!(lines.len(), 240 - top, "selected: {selected:?}");
+        assert_eq!(
+            lines.first().copied(),
+            Some(format!("message {top}").as_str())
+        );
+        assert_eq!(lines.last().copied(), Some("message"));
     }
 
     #[gpui::test]
