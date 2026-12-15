@@ -103,21 +103,6 @@ jobs:
               ;;
           esac
 
-      - name: Lints
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Tests
-        run: cargo test --workspace --locked
-
-      - name: Find the application
-        run: |
-          found=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r --arg name "$APP_PACKAGE" '[.packages[] | select(.name == $name)] | length')
-          if [ "$found" != "1" ]; then
-            echo "::error::There is no $APP_PACKAGE package yet, so there is nothing to publish. The lints and tests above did run."
-            exit 1
-          fi
-
       # The program carries libmpv, which plays videos: the one build
       # that tools/rust-mpv/pin.txt names, and nothing else.
       - name: Fetch libmpv
@@ -139,31 +124,58 @@ jobs:
           echo "$sha *$RUNNER_TEMP/mpv/$file" | sha256sum --check --strict -
           7z x -y -o"$RUNNER_TEMP/mpv/out" "$RUNNER_TEMP/mpv/$file" libmpv-2.dll > /dev/null
           echo "$dll_sha *$RUNNER_TEMP/mpv/out/libmpv-2.dll" | sha256sum --check --strict -
-          gzip -9 "$RUNNER_TEMP/mpv/out/libmpv-2.dll"
+          # The library itself stays, for the tests to play through.
+          gzip -9 -n -k "$RUNNER_TEMP/mpv/out/libmpv-2.dll"
           ls -l "$RUNNER_TEMP/mpv/out"
+          echo "dll=$(cygpath -w "$RUNNER_TEMP/mpv/out/libmpv-2.dll")" >> "$GITHUB_OUTPUT"
           echo "gz=$(cygpath -w "$RUNNER_TEMP/mpv/out/libmpv-2.dll.gz")" >> "$GITHUB_OUTPUT"
+
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The tests that play clips do it through the pinned libmpv.
+      - name: Tests
+        env:
+          BB_MPV_TEST_LIB: ${{ steps.mpv.outputs.dll }}
+        run: cargo test --workspace --locked
+
+      - name: Find the application
+        run: |
+          found=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r --arg name "$APP_PACKAGE" '[.packages[] | select(.name == $name)] | length')
+          if [ "$found" != "1" ]; then
+            echo "::error::There is no $APP_PACKAGE package yet, so there is nothing to publish. The lints and tests above did run."
+            exit 1
+          fi
 
       - name: Build
         env:
           BB_MPV_GZ: ${{ steps.mpv.outputs.gz }}
         run: cargo build --release --locked -p "$APP_PACKAGE"
 
-      # The program unpacks the library it carries and plays two seconds
-      # of a test clip through it, without sound and without a window.
-      - name: Play a clip through the carried libmpv
+      # The program unpacks the library it carries and plays two test
+      # clips through it, without sound and without a window. The second
+      # clip is marked to be shown turned by a quarter.
+      - name: Play clips through the carried libmpv
         timeout-minutes: 5
         run: |
           set -euo pipefail
           exe=$(ls target/release/*.exe | head -n 1)
-          mkdir -p "$RUNNER_TEMP/selftest"
-          code=0
-          "$exe" --video-selftest "$(cygpath -w "$PWD/crates/app/src/platform/testdata/clip.mp4")" "$(cygpath -w "$RUNNER_TEMP/selftest")" || code=$?
-          cat "$RUNNER_TEMP/selftest/video-selftest.txt" || true
-          if [ "$code" != "0" ]; then
-            echo "::error::The program could not play the test clip through the libmpv it carries (exit $code)."
-            exit 1
-          fi
-          grep -q "^carried: yes" "$RUNNER_TEMP/selftest/video-selftest.txt"
+          play() {
+            out="$RUNNER_TEMP/selftest-$1"
+            mkdir -p "$out"
+            code=0
+            "$exe" --video-selftest "$(cygpath -w "$PWD/crates/app/src/platform/testdata/$1.mp4")" "$(cygpath -w "$out")" || code=$?
+            cat "$out/video-selftest.txt" || true
+            if [ "$code" != "0" ]; then
+              echo "::error::The program could not play $1.mp4 through the libmpv it carries (exit $code)."
+              exit 1
+            fi
+            grep -q "^carried: yes" "$out/video-selftest.txt"
+            grep -q "^pictures: 3 of $2" "$out/video-selftest.txt"
+          }
+          play clip "160 by 120"
+          play turned "120 by 160"
 
       - name: Package
         id: package

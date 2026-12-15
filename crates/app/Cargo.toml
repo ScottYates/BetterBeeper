@@ -32,6 +32,7 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp", 
 libloading = "0.8"
 # The copy of libmpv the Windows program carries is packed.
 flate2 = "1"
+crc32fast = "1"
 
 [dev-dependencies]
 better-beeper-core = { path = "../core", features = ["test-support"] }

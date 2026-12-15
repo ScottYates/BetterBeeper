@@ -61,5 +61,12 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # With the system's libmpv there, the tests that play clips do.
+      # Without it they play nothing, as on Windows here; the release
+      # workflow runs them on Windows through the pinned library.
+      - name: Install libmpv
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv2
+
       - name: Tests
         run: cargo test --workspace --locked

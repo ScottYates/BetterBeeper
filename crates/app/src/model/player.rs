@@ -101,6 +101,8 @@ pub const AGAIN_GLYPH: &str = "\u{21BB}";
 pub const SOUND_GLYPH: &str = "\u{1F50A}";
 pub const MUTED_GLYPH: &str = "\u{1F507}";
 pub const LOADING_TEXT: &str = "Opening\u{2026}";
+/// What stands where the picture would be when the file has none.
+pub const SOUND_ONLY_TEXT: &str = "This file has sound and no picture.";
 
 /// What is said when the file cannot be played here.
 pub fn failed_text(why: &str) -> String {

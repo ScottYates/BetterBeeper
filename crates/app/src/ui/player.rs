@@ -16,10 +16,10 @@ use gpui::{
 };
 
 use crate::model::player::{
-    AGAIN_GLYPH, Key, LOADING_TEXT, MUTED_GLYPH, PAUSE_GLYPH, PLAY_GLYPH, SOUND_GLYPH, failed_text,
-    fitted, key, place_at, played_share, times,
+    AGAIN_GLYPH, Key, LOADING_TEXT, MUTED_GLYPH, PAUSE_GLYPH, PLAY_GLYPH, SOUND_GLYPH,
+    SOUND_ONLY_TEXT, failed_text, fitted, key, place_at, played_share, times,
 };
-use crate::platform::mpv::{Library, Options, Player};
+use crate::platform::mpv::{Library, Options, Player, State};
 use crate::ui::theme::{color, tokens};
 
 /// The largest picture fetched from mpv. A larger video is scaled down
@@ -32,11 +32,34 @@ const TICK: Duration = Duration::from_millis(250);
 const BAR: f32 = 44.0;
 const PAD: f32 = 14.0;
 
+/// Gives libmpv, loading it if need be. It is run away from the app's
+/// thread, because the first loading takes a moment.
+pub type Load = Box<dyn FnOnce() -> Result<Arc<Library>, String> + Send>;
+
+/// What the window does when there is no libmpv to play with.
+pub enum Without {
+    /// Says so in the window.
+    Say,
+    /// Closes, and hands the file to this instead.
+    Hand(Rc<Opener>),
+}
+
+/// Something else that opens a file.
+pub type Opener = dyn Fn(&Path, &mut App);
+
 pub struct PlayerView {
     name: String,
-    /// The file being played. Nothing when it could not be opened.
+    path: PathBuf,
+    silent: bool,
+    without: Without,
+    /// Sends word from mpv's threads that there is something new.
+    told: tokio::sync::mpsc::UnboundedSender<()>,
+    /// The file being played. Nothing while libmpv is being loaded, and
+    /// when the file could not be opened.
     player: Option<Player>,
     failed: Option<String>,
+    /// The file plays and has no pictures.
+    sound_only: bool,
     /// The newest picture, and its size in dots.
     picture: Option<(Arc<RenderImage>, (u32, u32))>,
     position: f64,
@@ -50,45 +73,36 @@ pub struct PlayerView {
 }
 
 impl PlayerView {
-    /// Opens a file with a loaded libmpv, or with the reason there is
-    /// none. `silent` plays no sound, for tests.
+    /// Opens a file. The window is there at once and says it is opening;
+    /// the playing starts when `load` has given libmpv. `silent` plays
+    /// no sound, for tests.
     pub fn new(
-        library: Result<Arc<Library>, String>,
+        load: Load,
         path: &Path,
         name: String,
         silent: bool,
+        without: Without,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // mpv says from a thread of its own that a picture is ready. The
-        // word is carried over to the app's thread, which fetches it.
+        // mpv says from threads of its own that a picture is ready, or
+        // that the file has become something. The word is carried over
+        // to the app's thread, which looks.
         let (told, mut fresh) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let opened = library.and_then(|library| {
-            Player::open(
-                library,
-                path,
-                Options {
-                    largest: LARGEST,
-                    silent,
-                    paused: false,
-                },
-                move || {
-                    let _ = told.send(());
-                },
-            )
-        });
-        let (player, failed) = match opened {
-            Ok(player) => (Some(player), None),
-            Err(why) => (None, Some(why)),
-        };
         cx.spawn(async move |this, cx| {
             while fresh.recv().await.is_some() {
                 if this.update(cx, |this, cx| this.take_picture(cx)).is_err() {
                     return;
                 }
             }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let library = cx.background_executor().spawn(async move { load() }).await;
+            this.update_in(cx, |this, window, cx| this.loaded(library, window, cx))
+                .ok();
         })
         .detach();
         // The place in the file, for the bar.
@@ -104,8 +118,13 @@ impl PlayerView {
         let size = window.viewport_size();
         PlayerView {
             name,
-            player,
-            failed,
+            path: path.to_owned(),
+            silent,
+            without,
+            told,
+            player: None,
+            failed: None,
+            sound_only: false,
             picture: None,
             position: 0.0,
             duration: None,
@@ -117,10 +136,71 @@ impl PlayerView {
         }
     }
 
-    /// Takes the newest picture from mpv. What the window kept of the
-    /// one before is let go.
+    /// libmpv is there, or is not. With it the file is opened. Without
+    /// it the window says so, or closes and hands the file on.
+    fn loaded(
+        &mut self,
+        library: Result<Arc<Library>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = match library {
+            Ok(library) => library,
+            Err(why) => {
+                match &self.without {
+                    Without::Say => self.failed = Some(why),
+                    Without::Hand(hand) => {
+                        eprintln!("{}: videos are not played here: {why}", crate::PRODUCT);
+                        let hand = hand.clone();
+                        hand(&self.path, cx);
+                        window.remove_window();
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let told = self.told.clone();
+        let opened = Player::open(
+            library,
+            &self.path,
+            Options {
+                largest: LARGEST,
+                silent: self.silent,
+                paused: false,
+            },
+            move || {
+                let _ = told.send(());
+            },
+        );
+        match opened {
+            Ok(player) => self.player = Some(player),
+            Err(why) => self.failed = Some(why),
+        }
+        cx.notify();
+    }
+
+    /// Looks at what mpv has new: whether the file could be played, and
+    /// the newest picture. What the window kept of the picture before
+    /// is let go.
     fn take_picture(&mut self, cx: &mut Context<Self>) {
-        let Some(frame) = self.player.as_ref().and_then(Player::take_frame) else {
+        let Some(player) = &self.player else {
+            return;
+        };
+        match player.state() {
+            State::Failed(why) => {
+                self.failed = Some(why);
+                self.player = None;
+                cx.notify();
+                return;
+            }
+            State::NoPicture if !self.sound_only => {
+                self.sound_only = true;
+                cx.notify();
+            }
+            State::NoPicture | State::Opening | State::Playing => {}
+        }
+        let Some(frame) = player.take_frame() else {
             return;
         };
         let size = (frame.width, frame.height);
@@ -175,6 +255,10 @@ impl PlayerView {
 
     pub fn failed(&self) -> Option<&str> {
         self.failed.as_deref()
+    }
+
+    pub fn sound_only(&self) -> bool {
+        self.sound_only
     }
 
     pub fn paused(&self) -> bool {
@@ -291,7 +375,12 @@ impl Render for PlayerView {
                     .child(crate::ui::gif::still(picture.clone(), 0.))
                     .into_any_element()
             }
-            (None, None) => note(LOADING_TEXT.to_owned()).into_any_element(),
+            (None, None) if self.sound_only => note(SOUND_ONLY_TEXT.to_owned())
+                .debug_selector(|| "player-sound-only".to_owned())
+                .into_any_element(),
+            (None, None) => note(LOADING_TEXT.to_owned())
+                .debug_selector(|| "player-opening".to_owned())
+                .into_any_element(),
         };
         let button = |id: &'static str, glyph: &'static str| {
             div()
@@ -478,16 +567,23 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
     let Some(data) = cx.try_global::<DataFolder>().map(|folder| folder.0.clone()) else {
         return false;
     };
+    // A machine that is known to have no libmpv never shows a player.
+    if matches!(crate::platform::mpv_source::known(), Some(Err(_))) {
+        return false;
+    }
     // Loading the library the first time unpacks it, which takes a
-    // moment; it is loaded before the window is asked for, so that a
-    // machine without it never shows an empty player.
-    let library = match crate::platform::mpv_source::library(&data) {
-        Ok(library) => library,
-        Err(why) => {
-            eprintln!("{}: videos are not played here: {why}", crate::PRODUCT);
-            return false;
+    // moment. The window is there meanwhile; should the loading fail,
+    // it closes and the file goes to the system's app after all.
+    let load: Load = Box::new(move || crate::platform::mpv_source::library(&data));
+    let without = Without::Hand(Rc::new(|path, _| {
+        if let Err(error) = open::that_detached(path) {
+            eprintln!(
+                "{}: could not open {}: {error}",
+                crate::PRODUCT,
+                path.display()
+            );
         }
-    };
+    }));
     close(cx);
     let name = path
         .file_name()
@@ -517,7 +613,7 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
     };
     let path = path.to_owned();
     let opening = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| PlayerView::new(Ok(library), &path, name, false, window, cx))
+        cx.new(|cx| PlayerView::new(load, &path, name, false, without, window, cx))
     });
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
@@ -537,7 +633,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::platform::mpv::system_library;
+    use crate::platform::mpv::test_library;
 
     /// Waits until the view is as asked, while its tasks keep running.
     fn wait(
@@ -562,25 +658,145 @@ mod tests {
     }
 
     fn clip() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/testdata/clip.mp4")
+        named("clip.mp4")
+    }
+
+    fn named(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/platform/testdata")
+            .join(name)
+    }
+
+    /// A window playing a file without sound, with this library.
+    fn playing(
+        library: Arc<Library>,
+        file: &Path,
+        cx: &mut TestAppContext,
+    ) -> gpui::WindowHandle<PlayerView> {
+        let file = file.to_owned();
+        cx.add_window(move |window, cx| {
+            PlayerView::new(
+                Box::new(move || Ok(library)),
+                &file,
+                "a file".to_owned(),
+                true,
+                Without::Say,
+                window,
+                cx,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn a_turned_video_is_drawn_standing_up(cx: &mut TestAppContext) {
+        let Some(library) = test_library() else {
+            return;
+        };
+        let window = playing(library, &named("turned.mp4"), cx);
+        wait(cx, window, "a picture", |view| view.has_picture());
+        assert_eq!(
+            window.read_with(cx, |view, _| view.picture_size()).unwrap(),
+            Some((120, 160))
+        );
+    }
+
+    #[gpui::test]
+    fn a_file_with_sound_alone_says_so_and_plays(cx: &mut TestAppContext) {
+        let Some(library) = test_library() else {
+            return;
+        };
+        let window = playing(library, &named("sound.mp4"), cx);
+        wait(cx, window, "sound only", |view| view.sound_only());
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(vcx.debug_bounds("player-sound-only").is_some());
+        assert!(vcx.debug_bounds("player-opening").is_none());
+        // It plays: the length is known.
+        wait(&mut vcx, window, "the length", |view| {
+            view.duration().is_some()
+        });
+        assert!(
+            window
+                .read_with(&vcx, |view, _| view.failed().is_none())
+                .unwrap()
+        );
+    }
+
+    #[gpui::test]
+    fn a_file_that_is_no_video_says_so_and_does_not_stay_opening(cx: &mut TestAppContext) {
+        let Some(library) = test_library() else {
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let words = folder.path().join("words.mp4");
+        std::fs::write(&words, "these are words, not a video\n").unwrap();
+        let window = playing(library, &words, cx);
+        wait(cx, window, "the failure", |view| view.failed().is_some());
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(vcx.debug_bounds("player-failed").is_some());
+        assert!(vcx.debug_bounds("player-opening").is_none());
+    }
+
+    #[gpui::test]
+    fn the_window_says_opening_while_libmpv_loads_and_hands_the_file_on_without_it(
+        cx: &mut TestAppContext,
+    ) {
+        let handed = Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+        let (go, wait_for_go) = std::sync::mpsc::channel::<()>();
+        let window = cx.add_window({
+            let handed = handed.clone();
+            move |window, cx| {
+                PlayerView::new(
+                    // The loading takes as long as the test says, and
+                    // then fails.
+                    Box::new(move || {
+                        let _ = wait_for_go.recv();
+                        Err("no library".to_owned())
+                    }),
+                    &clip(),
+                    "clip.mp4".to_owned(),
+                    true,
+                    Without::Hand(Rc::new(move |path, _| {
+                        handed.borrow_mut().push(path.to_owned())
+                    })),
+                    window,
+                    cx,
+                )
+            }
+        });
+        // The window is there and drawn before the loading is over.
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(vcx.debug_bounds("player-opening").is_some());
+        assert!(handed.borrow().is_empty());
+        go.send(()).unwrap();
+        vcx.executor().allow_parking();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while handed.borrow().is_empty() {
+            vcx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline, "never handed on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The file went on to the other opener, once, and the window
+        // closed.
+        assert_eq!(*handed.borrow(), vec![clip()]);
+        vcx.run_until_parked();
+        assert!(window.read_with(&vcx, |_, _| ()).is_err());
     }
 
     #[gpui::test]
     fn a_video_plays_in_the_window_when_libmpv_is_installed(cx: &mut TestAppContext) {
-        let Ok(library) = Library::load(system_library()) else {
-            eprintln!("libmpv is not installed here: nothing is played");
+        let Some(library) = test_library() else {
             return;
         };
-        let window = cx.add_window(|window, cx| {
-            PlayerView::new(
-                Ok(library),
-                &clip(),
-                "clip.mp4".to_owned(),
-                true,
-                window,
-                cx,
-            )
-        });
+        let window = playing(library, &clip(), cx);
         // Pictures arrive and are drawn in the clip's shape.
         wait(cx, window, "a picture", |view| view.has_picture());
         assert_eq!(
@@ -624,14 +840,16 @@ mod tests {
     fn a_file_that_cannot_be_played_says_why(cx: &mut TestAppContext) {
         let window = cx.add_window(|window, cx| {
             PlayerView::new(
-                Err("no library".to_owned()),
+                Box::new(|| Err("no library".to_owned())),
                 &clip(),
                 "clip.mp4".to_owned(),
                 true,
+                Without::Say,
                 window,
                 cx,
             )
         });
+        cx.run_until_parked();
         assert_eq!(
             window
                 .read_with(cx, |view, _| view.failed().map(str::to_owned))

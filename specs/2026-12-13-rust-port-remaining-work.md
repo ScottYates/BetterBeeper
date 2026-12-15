@@ -1387,3 +1387,50 @@ Not done:
   release workflow then stops and says to pin a newer build.
 - No subtitles, no choice of sound track, no speed setting, no
   remembered volume.
+
+rc.52, from the review, fixed before publishing:
+- A video marked to be shown turned by a quarter stopped the whole
+  program inside mpv's software output, and one turned by a half played
+  upside down. mpv no longer turns the pictures (`video-rotate=no`);
+  the app turns them. A turned clip is in the tests and in the release
+  self-test.
+- A file named like a video that was a playlist or an edit list had mpv
+  open other files and web addresses. The file is now read as a media
+  file only (`demuxer=lavf`, files only), and nothing that lies beside
+  it (subtitles, sound, cover pictures) is loaded with it.
+- A file that could not be played, or had sound only, left the window
+  on "Opening". mpv's events are now read: the window says why the file
+  cannot be played, or that it has sound and no picture.
+- The first video of each run unpacked all 103 MB on the app's thread
+  to compare lengths. The copy on disk is now known by its length and
+  checksum from the end of the packed bytes, on another thread, with
+  the window already there. A copy of the right length with other bytes
+  is written again. A failure that may pass is tried again at the next
+  video; without the library the file goes to the system's app.
+- The thread that fetches pictures asked mpv for properties, which mpv
+  forbids there and which stalled seeking and closing. It now calls the
+  render functions only; sizes come from a thread that reads mpv's
+  events.
+- The playing tests ran nowhere in CI. The release workflow now runs
+  them on Windows through the pinned library, and the build workflow
+  runs them on Linux through Ubuntu's libmpv.
+
+rc.52, from the review, not fixed:
+- The player opens on the display the app's window is on only when
+  that window is the active one; otherwise on the primary display.
+- The right arrow close to the end of a file goes to the end.
+- A drag along the bar stops following when the pointer leaves the bar.
+- A double click pauses and plays again before the window fills the
+  screen.
+- The window's title is the name of the file in the cache, not the
+  name the file had in the chat.
+- The unpacked library (103 MB) lies in the roaming data folder.
+  Half-written `.part` files and the folders of older copies are never
+  removed.
+- Pictures are fetched at 1280 by 720 at most and enlarged in a larger
+  window.
+- Each picture is a new allocation.
+- A relative `BB_MPV_GZ` is read from `crates/app`.
+- Measured here: a 1080p video at 30 pictures a second, fetched at
+  1280 by 720, gave 29.3 a second at about a third of one core in the
+  test build.
