@@ -181,8 +181,8 @@ impl ThreadView {
         // The marks in the bubbles and the row follow the search.
         cx.observe_in(&search, window, |this, search, window, cx| {
             // The results window follows the search too.
-            let display = window.display(cx);
-            crate::ui::results::sync(&search, &mut this.results_for, display, cx);
+            let main = crate::ui::results::Main::of(window, &this.session);
+            crate::ui::results::sync(&search, &mut this.results_for, main, cx);
             cx.notify();
         })
         .detach();
@@ -4392,6 +4392,118 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(!cx.update(crate::ui::results::is_open));
+    }
+
+    #[gpui::test]
+    fn the_results_window_docks_is_pulled_off_and_is_remembered(cx: &mut TestAppContext) {
+        use crate::model::results_window::{Saved, docked_rect};
+        use crate::ui::results;
+        use bb_core::window_bounds::Rect;
+        let (_f, session, _thread, window) = view_with_own(cx);
+        let search = window
+            .read_with(cx, |view, _| view.search().clone())
+            .unwrap();
+        let find = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.open_search(window, cx);
+                    view.search_enter_text("late", cx);
+                })
+                .unwrap();
+            until(cx, &search, |s| !s.searching() && !s.matches().is_empty());
+            cx.run_until_parked();
+            assert!(cx.update(results::is_open));
+        };
+        let close = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |view, window, cx| view.close_search(window, cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let main = window
+            .update(cx, |_, window, _| {
+                crate::ui::window::rect_of(window.bounds())
+            })
+            .unwrap();
+        let saved = |cx: &mut TestAppContext| {
+            session.read_with(cx, |s, _| {
+                s.settings()
+                    .search_results_bounds
+                    .as_ref()
+                    .and_then(Saved::from_value)
+            })
+        };
+
+        // It opens docked: in the main window's lower right corner.
+        find(cx);
+        let corner = docked_rect(&main, (420, 560));
+        assert_eq!(cx.update(results::place), Some((corner, true)));
+        assert_eq!(cx.update(results::window_rect), Some(corner));
+
+        // The main window moves: a docked window is to go along.
+        let shifted = Rect {
+            x: main.x + 50,
+            y: main.y + 30,
+            ..main
+        };
+        let follow = cx.update(|cx| results::main_moved(shifted, cx));
+        assert_eq!(follow, Some(docked_rect(&shifted, (420, 560))));
+        let corner = docked_rect(&shifted, (420, 560));
+
+        // Pulled off: it stays there, and the place is saved a moment later.
+        let away = Rect {
+            x: 40,
+            y: 60,
+            width: 500,
+            height: 400,
+        };
+        assert_eq!(cx.update(|cx| results::moved(away, cx)), None);
+        assert_eq!(cx.update(results::place), Some((away, false)));
+        assert_eq!(saved(cx), None, "not saved while it is still moving");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(450));
+        until(cx, &session, |s| {
+            s.settings().search_results_bounds.is_some()
+        });
+        assert_eq!(
+            saved(cx),
+            Some(Saved {
+                rect: away,
+                docked: false
+            })
+        );
+        // The main window moves: the window that was pulled off stays.
+        assert_eq!(cx.update(|cx| results::main_moved(main, cx)), None);
+
+        // Closed and opened again: where it was left, at its size.
+        close(cx);
+        find(cx);
+        assert_eq!(cx.update(results::place), Some((away, false)));
+        assert_eq!(cx.update(results::window_rect), Some(away));
+
+        // Dropped near its corner: it docks, and is put onto the corner.
+        let corner_here = docked_rect(&main, (500, 400));
+        let near = Rect {
+            x: corner_here.x + 10,
+            y: corner_here.y - 10,
+            ..corner_here
+        };
+        assert_eq!(cx.update(|cx| results::moved(near, cx)), Some(corner_here));
+        assert_eq!(cx.update(results::place), Some((corner_here, true)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(450));
+        until(cx, &session, |s| {
+            s.settings()
+                .search_results_bounds
+                .as_ref()
+                .and_then(Saved::from_value)
+                == Some(Saved {
+                    rect: corner_here,
+                    docked: true,
+                })
+        });
+        let _ = corner;
+        close(cx);
     }
 
     #[gpui::test]

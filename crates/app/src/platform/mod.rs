@@ -5,3 +5,4 @@ pub mod sound;
 pub mod spell_windows;
 #[cfg(windows)]
 pub mod taskbar_windows;
+pub mod window;

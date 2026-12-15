@@ -2,22 +2,25 @@
 //! in a small window of their own that stays over the app. A click on a
 //! match goes to it. It follows `search-results.js` and the results window
 //! in the Electron app's `main.js`.
+//!
+//! The window has the system's own frame, so it is moved and sized like
+//! any window. Where it goes is in `model::results_window`: docked in the
+//! main window's lower right corner until it is pulled off, and kept.
 
-use std::rc::Rc;
-
+use bb_core::window_bounds::Rect;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontWeight, Global, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, PlatformDisplay, Render,
-    StatefulInteractiveElement, Styled, StyledText, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, point, px, size,
+    App, AppContext, Context, Entity, FontWeight, Global, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, StyledText, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px, size,
 };
 
-use crate::model::thread_search::{
-    RESULTS_MARGIN, RESULTS_SIZE, RESULTS_TITLE, mark_ranges, results_origin,
-};
+use crate::model::results_window::{self, Saved};
+use crate::model::thread_search::{RESULTS_MIN_SIZE, RESULTS_TITLE, mark_ranges};
+use crate::store::session::Session;
 use crate::store::thread_search::ThreadSearch;
 use crate::ui::theme::{color, tokens};
+use crate::ui::window::{bounds_of, rect_of};
 
 pub struct ResultsView {
     search: Entity<ThreadSearch>,
@@ -29,8 +32,16 @@ pub struct ResultsView {
 }
 
 impl ResultsView {
-    pub fn new(search: Entity<ThreadSearch>, cx: &mut Context<Self>) -> Self {
+    pub fn new(search: Entity<ThreadSearch>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        // Moved or sized, by hand or by the app.
+        cx.observe_window_bounds(window, |_, window, cx| {
+            let now = rect_of(window.bounds());
+            if let Some(rect) = moved(now, cx) {
+                crate::platform::window::move_to(window, rect);
+            }
+        })
+        .detach();
         ResultsView {
             search,
             scrolled: crate::ui::scroll::Scrolled::default(),
@@ -202,6 +213,28 @@ impl Render for ResultsView {
     }
 }
 
+/// What the results window needs to know of the main window.
+#[derive(Clone)]
+pub struct Main {
+    /// Where the main window is.
+    pub rect: Rect,
+    /// Where the window's place is kept.
+    pub session: Entity<Session>,
+    /// The main window to the window system, where it has such a thing.
+    /// The results window is made its own, so that it stays over it.
+    pub native: Option<isize>,
+}
+
+impl Main {
+    pub fn of(window: &Window, session: &Entity<Session>) -> Main {
+        Main {
+            rect: rect_of(window.bounds()),
+            session: session.clone(),
+            native: crate::platform::window::native(window),
+        }
+    }
+}
+
 /// The results window that is open or on its way, if one is.
 #[derive(Default)]
 struct Open {
@@ -211,9 +244,23 @@ struct Open {
     /// Goes up with every open and close, so a window that arrives after
     /// it was closed, or after another was asked for, is taken down.
     generation: u64,
+    /// Whether the window goes along with the main window.
+    docked: bool,
+    /// Where the app last put the window or last found it. A report of
+    /// this place is not a move by hand.
+    put: Option<Rect>,
+    /// Where the main window was last seen.
+    main: Option<Rect>,
+    session: Option<Entity<Session>>,
+    /// Counts moves, so that only the place the window comes to rest at
+    /// is written down.
+    moves: u64,
 }
 
 impl Global for Open {}
+
+/// How long the window has to rest before its place is saved.
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Whether the results window is on screen or on its way.
 pub fn is_open(cx: &mut App) -> bool {
@@ -241,49 +288,120 @@ pub fn close(cx: &mut App) {
     }
 }
 
-/// Opens the results window at the top right of the display the app is on.
-pub fn open(search: Entity<ThreadSearch>, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App) {
+/// Where the window is taken to be, and whether it is docked. Nothing
+/// while there is no window.
+pub fn place(cx: &mut App) -> Option<(Rect, bool)> {
+    let state = cx.default_global::<Open>();
+    state.handle?;
+    Some((state.put?, state.docked))
+}
+
+/// Where the window system has the window.
+pub fn window_rect(cx: &mut App) -> Option<Rect> {
+    let handle = cx.default_global::<Open>().handle?;
+    handle
+        .update(cx, |_, window, _| rect_of(window.bounds()))
+        .ok()
+}
+
+/// The results window is at `now`, moved or sized by hand or by the app.
+/// What it is now is kept, and saved once it rests. Gives the place to
+/// move it to when it docked onto its corner.
+pub fn moved(now: Rect, cx: &mut App) -> Option<Rect> {
+    let state = cx.default_global::<Open>();
+    let main = state.main?;
+    let kept = results_window::after_move(&now, state.put.as_ref(), state.docked, &main)?;
+    state.docked = kept.docked;
+    state.put = Some(kept.rect);
+    state.moves += 1;
+    let (mine, session) = (state.moves, state.session.clone());
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(SAVE_AFTER).await;
+        cx.update(|cx| {
+            let state = cx.default_global::<Open>();
+            if state.moves != mine {
+                return;
+            }
+            if let Some(session) = session {
+                session.update(cx, |session, cx| session.save_settings(kept.patch(), cx));
+            }
+        });
+    })
+    .detach();
+    (kept.rect != now).then_some(kept.rect)
+}
+
+/// The main window is at `main` now. Gives the place a docked results
+/// window goes to, and moves it there.
+pub fn main_moved(main: Rect, cx: &mut App) -> Option<Rect> {
+    let state = cx.default_global::<Open>();
+    state.main = Some(main);
+    if !state.docked {
+        return None;
+    }
+    let handle = state.handle?;
+    let was = state.put?;
+    let rect = results_window::docked_rect(&main, (was.width, was.height));
+    if rect == was {
+        return None;
+    }
+    state.put = Some(rect);
+    handle
+        .update(cx, |_, window, _| {
+            crate::platform::window::move_to(window, rect)
+        })
+        .ok();
+    Some(rect)
+}
+
+/// Opens the results window: docked in the main window's lower right
+/// corner, or where it was last left.
+pub fn open(search: Entity<ThreadSearch>, main: Main, cx: &mut App) {
     close(cx);
     let generation = {
         let state = cx.default_global::<Open>();
         state.opening = true;
         state.generation
     };
+    let saved = main
+        .session
+        .read(cx)
+        .settings()
+        .search_results_bounds
+        .as_ref()
+        .and_then(Saved::from_value);
+    let place =
+        results_window::opening(saved.as_ref(), &main.rect, &crate::ui::window::displays(cx));
     // Always its own size. Without bounds a window takes the size and
     // state of the active one, which can be the whole screen.
-    let (x, y) = match display.as_ref() {
-        Some(display) => {
-            let area = display.visible_bounds();
-            results_origin((
-                f32::from(area.origin.x),
-                f32::from(area.origin.y),
-                f32::from(area.size.width),
-                f32::from(area.size.height),
-            ))
-        }
-        None => (RESULTS_MARGIN, RESULTS_MARGIN),
-    };
-    let bounds = Bounds::new(
-        point(px(x), px(y)),
-        size(px(RESULTS_SIZE.0), px(RESULTS_SIZE.1)),
-    );
+    let bounds = bounds_of(place.rect);
+    // The window system has to be told the display, or it takes the place
+    // for one on the primary display.
+    let display_id = cx
+        .displays()
+        .iter()
+        .find(|display| display.bounds().contains(&bounds.center()))
+        .map(|display| display.id());
     let options = WindowOptions {
-        display_id: display.as_ref().map(|display| display.id()),
+        display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        // A pop-up is the kind that stays over the app on every system. It
-        // has no title bar, so the view draws its own row to move it by
-        // and to close it.
-        titlebar: None,
+        // The system's own frame: the title bar moves it and the edges
+        // size it.
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(RESULTS_TITLE.into()),
+            ..Default::default()
+        }),
         // The app keeps the keyboard: the search box is being typed in.
         focus: false,
         show: true,
-        kind: WindowKind::PopUp,
-        is_resizable: false,
+        kind: WindowKind::Normal,
+        is_resizable: true,
         is_minimizable: false,
+        window_min_size: Some(size(px(RESULTS_MIN_SIZE.0), px(RESULTS_MIN_SIZE.1))),
         ..Default::default()
     };
-    let opening = cx.open_window(options, move |_, cx| {
-        cx.new(|cx| ResultsView::new(search, cx))
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| ResultsView::new(search, window, cx))
     });
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -300,6 +418,17 @@ pub fn open(search: Entity<ThreadSearch>, display: Option<Rc<dyn PlatformDisplay
                     let state = cx.default_global::<Open>();
                     state.opening = false;
                     state.handle = Some(handle);
+                    state.docked = place.docked;
+                    state.put = Some(place.rect);
+                    state.main = Some(main.rect);
+                    state.session = Some(main.session.clone());
+                    // It stays over the main window and has no button of
+                    // its own on the taskbar.
+                    handle
+                        .update(cx, |_, window, _| {
+                            crate::platform::window::adopt(window, main.native)
+                        })
+                        .ok();
                 }
                 Err(error) => {
                     if current {
@@ -320,12 +449,7 @@ pub fn open(search: Entity<ThreadSearch>, display: Option<Rc<dyn PlatformDisplay
 /// brings matches and it is not there, and it closes when nothing is asked.
 /// `shown_for` is the answer it was last opened or kept for, so a window
 /// the user closed stays closed until the next answer.
-pub fn sync(
-    search: &Entity<ThreadSearch>,
-    shown_for: &mut u64,
-    display: Option<Rc<dyn PlatformDisplay>>,
-    cx: &mut App,
-) {
+pub fn sync(search: &Entity<ThreadSearch>, shown_for: &mut u64, main: Main, cx: &mut App) {
     let (asked, runs, any) = {
         let search = search.read(cx);
         (search.asked(), search.runs(), !search.matches().is_empty())
@@ -337,7 +461,7 @@ pub fn sync(
     if runs != *shown_for {
         *shown_for = runs;
         if any && !is_open(cx) {
-            open(search.clone(), display, cx);
+            open(search.clone(), main, cx);
         }
     }
 }
@@ -350,7 +474,6 @@ mod tests {
 
     use super::*;
     use crate::store::live;
-    use crate::store::session::Session;
     use crate::store::testing::{Fixture, settle, until};
     use crate::store::thread::{ThreadStatus, ThreadStore};
 
@@ -368,19 +491,29 @@ mod tests {
         settle(cx, Duration::from_millis(400));
         let search = cx.new(|cx| ThreadSearch::new(session.clone(), cx));
         let mut shown_for = 0;
+        let main = Main {
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+            session: session.clone(),
+            native: None,
+        };
         // Nothing asked: no window.
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         assert!(!cx.update(is_open));
         search.update(cx, |s, cx| {
             s.open(cx);
             s.ask("message 23", cx);
         });
         // Still searching: no window yet.
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(!cx.update(is_open));
         until(cx, &search, |s| !s.searching());
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(cx.update(is_open));
         // A click on a line goes to that match.
@@ -398,35 +531,35 @@ mod tests {
         );
         // Closed by hand: it stays closed until the next answer.
         cx.update(close);
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(!cx.update(is_open));
         search.update(cx, |s, cx| s.ask("message 24", cx));
         until(cx, &search, |s| !s.searching());
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(cx.update(is_open));
         // An answer with no matches does not close it, and says so.
         search.update(cx, |s, cx| s.ask("zzzz", cx));
         until(cx, &search, |s| !s.searching());
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(cx.update(is_open));
         // But it does not open one: closed by hand, it stays closed.
         cx.update(close);
         search.update(cx, |s, cx| s.ask("yyyy", cx));
         until(cx, &search, |s| !s.searching());
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(!cx.update(is_open));
         search.update(cx, |s, cx| s.ask("message 24", cx));
         until(cx, &search, |s| !s.searching());
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         cx.run_until_parked();
         assert!(cx.update(is_open));
         // Nothing asked any more: it goes.
         search.update(cx, |s, cx| s.close(cx));
-        cx.update(|cx| sync(&search, &mut shown_for, None, cx));
+        cx.update(|cx| sync(&search, &mut shown_for, main.clone(), cx));
         assert!(!cx.update(is_open));
     }
 
@@ -435,12 +568,22 @@ mod tests {
         let f = Fixture::signed_in(cx);
         let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
         let search = cx.new(|cx| ThreadSearch::new(session.clone(), cx));
+        let main = Main {
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+            session: session.clone(),
+            native: None,
+        };
         let before = cx.update(|cx| cx.windows().len());
         // Opened twice and closed before either window exists.
         cx.update(|cx| {
-            open(search.clone(), None, cx);
+            open(search.clone(), main.clone(), cx);
             assert!(is_open(cx));
-            open(search.clone(), None, cx);
+            open(search.clone(), main.clone(), cx);
             close(cx);
             assert!(!is_open(cx));
         });
@@ -449,8 +592,8 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), before);
         // Opened twice: one window.
         cx.update(|cx| {
-            open(search.clone(), None, cx);
-            open(search.clone(), None, cx);
+            open(search.clone(), main.clone(), cx);
+            open(search.clone(), main.clone(), cx);
         });
         cx.run_until_parked();
         assert!(cx.update(is_open));

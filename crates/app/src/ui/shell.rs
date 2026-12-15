@@ -180,6 +180,8 @@ impl Shell {
             let state = crate::ui::window::state_of(window);
             this.session
                 .update(cx, |session, cx| session.window_moved(state, cx));
+            // A docked results window goes along.
+            crate::ui::results::main_moved(crate::ui::window::rect_of(window.bounds()), cx);
         })
         .detach();
         let menu = cx.new(|cx| MenuBar::new(session.clone(), cx));

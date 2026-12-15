@@ -83,6 +83,7 @@ publish; their tags stay.
 | rc.40 | The app downloads and installs a newer build itself, installed or portable |
 | rc.41 | Four fixes from the sorted list: Tab in the message box, unsent text at sign-out, failed settings save, unreadable chat picture |
 | rc.42 | Lines with links can be selected; notification sound; tooltip on the network badge |
+| rc.43 | Scroll bars and right-button drag scrolling in every list; the results window has a frame, docks, and keeps its place |
 
 ## Stage 3: composer
 
@@ -1129,3 +1130,27 @@ rc.42, from the review, not fixed:
 - The tooltip of the network badge and a click through the badge onto
   the chat row have no test.
 - Whether a screen reader reads a line with a link twice is not known.
+
+Asked for by Scott on 2026-12-14, done in rc.43:
+- "there is no scroll bar in either of the lists. Add one, and add
+  scrolling when i hold down right mouse and drag in any list." Every
+  list has a scroll bar (`ui/scroll.rs`). A right-button drag moves the
+  list with the pointer. The message and picture menus open at the
+  release of a right click, so that a drag is not a click. Right-drag
+  scrolling is not in the Electron app.
+- "i am unable to drag the search window around or change the size. It
+  should typically dock to the lower right side of the main window, but
+  be able to be pulled off, and it should remember its position." gpui
+  on Windows cannot move or size a pop-up window, so the results window
+  is now a normal framed window that the app makes the main window's own
+  (it stays over it and has no taskbar button). It opens in the main
+  window's lower right corner and follows it. Dragged away it stays and
+  the place is saved under `searchResultsBounds` with a `docked` flag.
+  Dropped within 24 pixels of its corner it docks again. Its size is
+  kept either way. This differs from the Electron app, whose window
+  opens at the top right of the display and does not dock.
+
+Not seen on a real desktop, any of it: the look of the scroll bars, the
+feel of the drag, and all of the results window's Windows part (owning,
+following the main window, the snap). On systems other than Windows the
+results window opens in its corner but does not follow the main window.

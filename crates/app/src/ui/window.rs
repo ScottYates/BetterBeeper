@@ -8,7 +8,7 @@ use gpui::{App, Bounds, DisplayId, Pixels, Window, WindowBounds, point, px, size
 
 use crate::model::window::{DEFAULT_HEIGHT, DEFAULT_WIDTH, looks_minimized, opening};
 
-fn rect_of(bounds: Bounds<Pixels>) -> Rect {
+pub fn rect_of(bounds: Bounds<Pixels>) -> Rect {
     let whole = |value: Pixels| f32::from(value).round() as i32;
     Rect {
         x: whole(bounds.origin.x),
@@ -18,7 +18,7 @@ fn rect_of(bounds: Bounds<Pixels>) -> Rect {
     }
 }
 
-fn bounds_of(rect: Rect) -> Bounds<Pixels> {
+pub fn bounds_of(rect: Rect) -> Bounds<Pixels> {
     Bounds::new(
         point(px(rect.x as f32), px(rect.y as f32)),
         size(px(rect.width as f32), px(rect.height as f32)),
