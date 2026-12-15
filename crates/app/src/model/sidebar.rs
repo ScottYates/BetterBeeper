@@ -118,6 +118,70 @@ pub fn narrowed(rows: Vec<ChatRow>, state: &State, needle: &str) -> Vec<ChatRow>
         .collect()
 }
 
+/// The chat an arrow key goes to from the open one: the next row down, or
+/// up with `back`. With `unread_only` only unread chats are stopped at.
+/// With no chat open it is the first row, or the last with `back`.
+/// Nothing at the end of the list.
+pub fn neighbour(rows: &[ChatRow], back: bool, unread_only: bool) -> Option<String> {
+    let wanted = |row: &&ChatRow| !unread_only || row.is_unread;
+    let found = match rows.iter().position(|row| row.is_active) {
+        Some(at) if back => rows[..at].iter().rev().find(wanted),
+        Some(at) => rows[at + 1..].iter().find(wanted),
+        None if back => rows.iter().rev().find(wanted),
+        None => rows.iter().find(wanted),
+    };
+    found.map(|row| row.id.clone())
+}
+
+/// The networks of the listed chats, each once, by name.
+pub fn networks(rows: &[ChatRow]) -> Vec<String> {
+    let mut names: Vec<String> = rows
+        .iter()
+        .map(|row| row.network.clone())
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// The rows of one network, or all of them when none is chosen.
+pub fn of_network(rows: Vec<ChatRow>, network: Option<&str>) -> Vec<ChatRow> {
+    match network {
+        Some(network) => rows
+            .into_iter()
+            .filter(|row| row.network == network)
+            .collect(),
+        None => rows,
+    }
+}
+
+pub const NETWORKS_TIP: &str = "Show only the chats of this network";
+
+/// What the menu of a chat's row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Pin,
+    Mute,
+    Archive,
+    MarkUnread,
+}
+
+/// The menu of a chat's row, opened with the right button. The words are
+/// those of the buttons in the chat's header.
+pub fn row_menu(state: &State, chat: &Chat) -> Vec<(&'static str, RowAction)> {
+    use crate::model::chat_actions::{UNREAD_TIP, archive_button, mute_button, pin_button};
+    vec![
+        (pin_button(state.is_pinned(chat)).tip, RowAction::Pin),
+        (mute_button(chat.is_muted).tip, RowAction::Mute),
+        (
+            archive_button(state.is_archived(chat)).tip,
+            RowAction::Archive,
+        ),
+        (UNREAD_TIP, RowAction::MarkUnread),
+    ]
+}
+
 /// How many rows the filter left, beside its box.
 pub fn filter_count(shown: usize, total: usize) -> String {
     if shown == 0 {
@@ -387,6 +451,95 @@ mod tests {
         let unknown = of("c3");
         assert_eq!(unknown.0, "Some Bridge");
         assert!(!unknown.1.is_empty() && !unknown.2.starts_with('#'));
+    }
+
+    #[test]
+    fn an_arrow_goes_to_the_next_chat_or_the_next_unread_one() {
+        let state = state_with(json!([
+            {"id": "a", "title": "A", "lastActivity": "2026-12-10T10:05:00Z", "unreadCount": 1},
+            {"id": "b", "title": "B", "lastActivity": "2026-12-10T10:04:00Z"},
+            {"id": "c", "title": "C", "lastActivity": "2026-12-10T10:03:00Z"},
+            {"id": "d", "title": "D", "lastActivity": "2026-12-10T10:02:00Z", "unreadCount": 2},
+        ]));
+        let at = |active: Option<&str>| rows(&state, View::Inbox, active, now());
+        let ids = |rows: &[ChatRow]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&at(None)), ["a", "b", "c", "d"]);
+        let go = |active, back, unread| neighbour(&at(active), back, unread);
+        assert_eq!(go(Some("b"), false, false).as_deref(), Some("c"));
+        assert_eq!(go(Some("b"), true, false).as_deref(), Some("a"));
+        // The ends of the list are where it stops.
+        assert_eq!(go(Some("a"), true, false), None);
+        assert_eq!(go(Some("d"), false, false), None);
+        // Only unread chats are stopped at.
+        assert_eq!(go(Some("b"), false, true).as_deref(), Some("d"));
+        assert_eq!(go(Some("b"), true, true).as_deref(), Some("a"));
+        assert_eq!(go(Some("d"), false, true), None);
+        // With no chat open: the first, or the last going up.
+        assert_eq!(go(None, false, false).as_deref(), Some("a"));
+        assert_eq!(go(None, true, false).as_deref(), Some("d"));
+        assert_eq!(go(None, true, true).as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn the_list_can_be_held_to_one_network() {
+        let state = state_with(json!([
+            {"id": "a", "title": "A", "network": "WhatsApp"},
+            {"id": "b", "title": "B", "network": "Signal"},
+            {"id": "c", "title": "C", "network": "WhatsApp"},
+        ]));
+        let all = rows(&state, View::Inbox, None, now());
+        assert_eq!(networks(&all), ["Signal", "WhatsApp"]);
+        let ids = |rows: Vec<ChatRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let mut whatsapp = ids(of_network(all.clone(), Some("WhatsApp")));
+        whatsapp.sort();
+        assert_eq!(whatsapp, ["a", "c"]);
+        assert_eq!(ids(of_network(all.clone(), None)).len(), 3);
+        assert!(of_network(all, Some("Telegram")).is_empty());
+    }
+
+    #[test]
+    fn the_menu_of_a_row_says_what_each_entry_will_do() {
+        let mut state = state_with(json!([
+            {"id": "a", "title": "A"},
+            {"id": "b", "title": "B", "isMuted": true, "isArchived": true},
+        ]));
+        let labels = |state: &State, id: &str| -> Vec<&'static str> {
+            row_menu(state, state.chat(id).unwrap())
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+        assert_eq!(
+            labels(&state, "a"),
+            [
+                "Pin to top",
+                "Mute notifications",
+                "Archive chat",
+                "Mark as unread"
+            ]
+        );
+        state.set_pinned("b", true);
+        assert_eq!(
+            labels(&state, "b"),
+            [
+                "Unpin from top",
+                "Unmute notifications",
+                "Move back to inbox",
+                "Mark as unread"
+            ]
+        );
+        assert_eq!(
+            row_menu(&state, state.chat("a").unwrap())
+                .into_iter()
+                .map(|(_, action)| action)
+                .collect::<Vec<_>>(),
+            [
+                RowAction::Pin,
+                RowAction::Mute,
+                RowAction::Archive,
+                RowAction::MarkUnread
+            ]
+        );
     }
 
     #[test]

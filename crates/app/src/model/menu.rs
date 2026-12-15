@@ -15,6 +15,8 @@ pub enum Command {
     TextDefault,
     ApiDocs,
     Releases,
+    /// Shows the list of keys.
+    Shortcuts,
     /// Search what is on screen: the open chat, or the chat list.
     Find,
     /// Search chats and messages.
@@ -115,6 +117,7 @@ pub const MENUS: [Menu; 4] = [
     Menu {
         label: "Help",
         entries: &[
+            item("Keyboard Shortcuts", "F1", Command::Shortcuts),
             item("Beeper Desktop API Docs", "", Command::ApiDocs),
             Entry::Separator,
             item("Check for updates", "", Command::CheckForUpdates),
@@ -129,6 +132,7 @@ pub const API_DOCS_URL: &str = "https://developers.beeper.com/desktop-api/";
 /// `ctrl` is whether Ctrl (or Cmd) is held.
 pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
     match (ctrl, key) {
+        (false, "f1") => Some(Command::Shortcuts),
         (false, "f5") => Some(Command::RefreshChats),
         (false, "f11") => Some(Command::FullScreen),
         (true, "n") => Some(Command::NewChat),
@@ -140,6 +144,69 @@ pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
         _ => None,
     }
 }
+
+/// Alt with the up or down arrow goes to the chat above or below the
+/// open one. With Shift as well, to the next unread one. Says whether to
+/// go up, and whether only unread chats count.
+pub fn chat_step_for_keystroke(key: &str, mods: Mods) -> Option<(bool, bool)> {
+    if !mods.alt || mods.control || mods.platform {
+        return None;
+    }
+    match key {
+        "up" => Some((true, mods.shift)),
+        "down" => Some((false, mods.shift)),
+        _ => None,
+    }
+}
+
+pub const SHORTCUTS_TITLE: &str = "Keyboard shortcuts";
+pub const SHORTCUTS_CLOSE: &str = "Close";
+
+/// The keys the app answers to, as the list under Help shows them: a
+/// heading, then the keys with what each does.
+pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "Chats",
+        &[
+            ("Alt+Down", "Next chat"),
+            ("Alt+Up", "Previous chat"),
+            ("Alt+Shift+Down", "Next unread chat"),
+            ("Alt+Shift+Up", "Previous unread chat"),
+            ("Ctrl+N", "New chat"),
+            ("Ctrl+K", "Search chats and messages"),
+            ("F5", "Check for new chats"),
+            ("Esc", "Close what is open, then the chat"),
+        ],
+    ),
+    (
+        "In a chat",
+        &[
+            ("Ctrl+F", "Search this chat"),
+            ("Enter", "Send"),
+            ("Shift+Enter", "New line"),
+            ("Up", "Edit your last message, in an empty box"),
+            ("Ctrl+V", "Paste text, pictures or files"),
+            ("Ctrl+C", "Copy the selected text"),
+        ],
+    ),
+    (
+        "View",
+        &[
+            ("Ctrl+=", "Larger text"),
+            ("Ctrl+-", "Smaller text"),
+            ("Ctrl+0", "Text at its usual size"),
+            ("F11", "Full screen"),
+        ],
+    ),
+    (
+        "App",
+        &[
+            ("F1", "This list"),
+            ("Ctrl+,", "Settings"),
+            ("Ctrl+Q", "Quit"),
+        ],
+    ),
+];
 
 /// The modifier keys held with a key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -226,6 +293,7 @@ mod tests {
         assert_eq!(
             labels(&MENUS[3]),
             [
+                "Keyboard Shortcuts",
                 "Beeper Desktop API Docs",
                 "-",
                 "Check for updates",
@@ -312,5 +380,53 @@ mod tests {
         // On a Mac the command key is the one.
         assert_eq!(command_for_keystroke("q", win, true), Some(Command::Quit));
         assert_eq!(command_for_keystroke("q", ctrl, true), None);
+    }
+
+    #[test]
+    fn alt_with_an_arrow_steps_through_the_chats() {
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let alt_shift = Mods { shift: true, ..alt };
+        assert_eq!(chat_step_for_keystroke("up", alt), Some((true, false)));
+        assert_eq!(chat_step_for_keystroke("down", alt), Some((false, false)));
+        assert_eq!(
+            chat_step_for_keystroke("down", alt_shift),
+            Some((false, true))
+        );
+        assert_eq!(chat_step_for_keystroke("left", alt), None);
+        // The arrow alone is the caret's, and AltGr arrives as Ctrl+Alt.
+        assert_eq!(chat_step_for_keystroke("up", Mods::default()), None);
+        let alt_gr = Mods {
+            control: true,
+            ..alt
+        };
+        assert_eq!(chat_step_for_keystroke("up", alt_gr), None);
+    }
+
+    #[test]
+    fn the_list_of_keys_names_every_key_of_the_menus() {
+        let listed: Vec<&str> = SHORTCUTS
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().map(|(key, _)| *key))
+            .collect();
+        for menu in MENUS {
+            for entry in menu.entries {
+                let Entry::Item { keys, command, .. } = entry else {
+                    continue;
+                };
+                // The Edit menu's keys are every text box's own.
+                if keys.is_empty() || (command.is_edit() && *command != Command::Copy) {
+                    continue;
+                }
+                assert!(listed.contains(keys), "{keys} is not in the list");
+            }
+        }
+        // No key is listed twice.
+        let mut once = listed.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), listed.len());
     }
 }

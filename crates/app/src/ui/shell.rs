@@ -1,6 +1,6 @@
 //! The root view of the main window.
 
-use crate::model::menu::{Mods, command_for_keystroke};
+use crate::model::menu::{Mods, chat_step_for_keystroke, command_for_keystroke};
 use crate::store::session::UpdateState;
 use crate::ui::button::{Kind, button};
 use crate::ui::menu_bar::MenuBar;
@@ -30,6 +30,7 @@ pub struct Shell {
     /// The scroll state of the two panels the shell draws itself.
     tools_scroll: crate::ui::scroll::Scrolled,
     members_scroll: crate::ui::scroll::Scrolled,
+    shortcuts_scroll: crate::ui::scroll::Scrolled,
     session: Entity<Session>,
     connect: Entity<ConnectScreen>,
     main: Entity<MainLayout>,
@@ -230,6 +231,7 @@ impl Shell {
             new_chat: None,
             tools_scroll: crate::ui::scroll::Scrolled::default(),
             members_scroll: crate::ui::scroll::Scrolled::default(),
+            shortcuts_scroll: crate::ui::scroll::Scrolled::default(),
             avatars,
             focus,
             thread,
@@ -295,6 +297,14 @@ impl Shell {
                     .update(cx, |session, cx| session.close_settings(cx));
                 return true;
             }
+            if self.session.read(cx).shortcuts_open() {
+                self.session
+                    .update(cx, |session, cx| session.close_shortcuts(cx));
+                return true;
+            }
+            if sidebar.update(cx, |sidebar, cx| sidebar.close_row_menu(cx)) {
+                return true;
+            }
             // A search is taken back first, then a filter, then the chat.
             let sidebar = self.main.read(cx).sidebar().clone();
             if sidebar.read(cx).search().read(cx).active() {
@@ -319,6 +329,15 @@ impl Shell {
             }
             return false;
         }
+        // Alt with an arrow goes through the chats, when they are what is
+        // on screen and nothing is open over them.
+        if let Some((back, unread_only)) = chat_step_for_keystroke(key, mods) {
+            let session = self.session.read(cx);
+            if session.phase() == crate::store::session::Phase::Main && !session.covered() {
+                sidebar.update(cx, |sidebar, cx| sidebar.step(back, unread_only, cx));
+            }
+            return true;
+        }
         match command_for_keystroke(key, mods, cfg!(target_os = "macos")) {
             Some(command) => {
                 crate::ui::menu_bar::run(&self.session, command, cx);
@@ -326,6 +345,10 @@ impl Shell {
             }
             None => false,
         }
+    }
+
+    pub fn sidebar(&self, cx: &gpui::App) -> Entity<crate::ui::sidebar::Sidebar> {
+        self.main.read(cx).sidebar().clone()
     }
 
     /// Ctrl+K opens the search over chats and messages. Ctrl+F opens the
@@ -728,6 +751,40 @@ impl Render for Shell {
             )
             .with_priority(1)
         }));
+        // The list of keys.
+        let shortcuts = self.session.read(cx).shortcuts_open().then(|| {
+            let session = self.session.clone();
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_shortcuts(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(crate::ui::shortcuts::panel(
+                                &session,
+                                &self.shortcuts_scroll,
+                                cx,
+                            )),
+                    ),
+            )
+            .with_priority(1)
+        });
+        let root = root.children(shortcuts);
         root.children(self.settings.clone().map(|dialog| {
             deferred(
                 div()
@@ -1136,6 +1193,77 @@ mod tests {
         vcx.simulate_keystrokes("f11");
         vcx.run_until_parked();
         assert!(!full(&mut vcx));
+    }
+
+    #[gpui::test]
+    fn alt_with_an_arrow_changes_the_chat_and_f1_lists_the_keys(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        cx.run_until_parked();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let sidebar = shell.read_with(&vcx, |shell, cx| shell.sidebar(cx));
+        let listed: Vec<String> = sidebar.read_with(&vcx, |sidebar, _| {
+            sidebar.rows().iter().map(|row| row.id.clone()).collect()
+        });
+        assert_eq!(listed.len(), 2);
+        let open = |vcx: &mut gpui::VisualTestContext| {
+            session.read_with(vcx, |s, _| s.active_chat().map(str::to_owned))
+        };
+        // With no chat open the arrow goes to the first one.
+        vcx.simulate_keystrokes("alt-down");
+        draw(&mut vcx);
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[0]));
+        // From the message box too, where the keyboard is after that.
+        let view = shell.read_with(&vcx, |shell, _| shell.thread_view().clone());
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.focus_box(window, cx)));
+        draw(&mut vcx);
+        vcx.simulate_keystrokes("alt-down");
+        draw(&mut vcx);
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[1]));
+        // The end of the list is where it stops.
+        vcx.simulate_keystrokes("alt-down");
+        draw(&mut vcx);
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[1]));
+        vcx.simulate_keystrokes("alt-up");
+        draw(&mut vcx);
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[0]));
+
+        // F1 lists the keys, and Escape closes the list before the chat.
+        vcx.simulate_keystrokes("f1");
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.shortcuts_open()));
+        assert!(vcx.debug_bounds("shortcuts-panel").is_some());
+        // Under the list the arrows change nothing.
+        vcx.simulate_keystrokes("alt-down");
+        draw(&mut vcx);
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[0]));
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.shortcuts_open()));
+        assert!(vcx.debug_bounds("shortcuts-panel").is_none());
+        assert_eq!(open(&mut vcx).as_ref(), Some(&listed[0]));
     }
 
     #[gpui::test]

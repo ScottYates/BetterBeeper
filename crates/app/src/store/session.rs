@@ -218,6 +218,8 @@ pub struct Session {
     /// The settings dialog is showing.
     settings_open: bool,
     menu_open: bool,
+    /// The list of keys is open.
+    shortcuts_open: bool,
     toast: Option<Toast>,
     share: Option<(Message, Option<Chat>)>,
     members: Option<Members>,
@@ -318,6 +320,7 @@ impl Session {
             last_windowed: None,
             settings_open: false,
             menu_open: false,
+            shortcuts_open: false,
             toast: None,
             share: None,
             members: None,
@@ -660,6 +663,7 @@ impl Session {
     /// Whether a dialog is open. Another one does not open over it.
     fn dialog_open(&self) -> bool {
         self.settings_open
+            || self.shortcuts_open
             || self.share.is_some()
             || self.members().is_some()
             || self.new_chat_open
@@ -1101,6 +1105,24 @@ impl Session {
         self.settings_open
     }
 
+    pub fn shortcuts_open(&self) -> bool {
+        self.shortcuts_open
+    }
+
+    /// Opens the list of keys, unless another dialog is open.
+    pub fn open_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if !self.dialog_open() {
+            self.shortcuts_open = true;
+            cx.notify();
+        }
+    }
+
+    pub fn close_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.shortcuts_open) {
+            cx.notify();
+        }
+    }
+
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         // Not over the share dialog: Escape would then act on the wrong one.
         if !self.dialog_open() {
@@ -1418,6 +1440,7 @@ impl Session {
                 self.set_text_scale(text_scale_step(self.text_scale(), false), cx)
             }
             Command::TextDefault => self.set_text_scale(1.0, cx),
+            Command::Shortcuts => self.open_shortcuts(cx),
             Command::ApiDocs => self.open_external(API_DOCS_URL, cx),
             Command::Releases => self.open_external(bb_core::update::RELEASES_PAGE, cx),
             Command::Settings | Command::Quit => return false,

@@ -17,6 +17,7 @@ pub mod scroll;
 pub mod settings;
 pub mod share;
 pub mod shell;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod theme;
 pub mod thread;

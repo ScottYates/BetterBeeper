@@ -14,8 +14,9 @@ use crate::model::chat_actions::archive_button;
 use crate::model::format::{hue_for, initials};
 use crate::model::search::{self, Hit};
 use crate::model::sidebar::{
-    ChatRow, FILTER_PLACEHOLDER, FILTERS_GLYPH, FILTERS_TIP, VIEW_MENU_TIP, View, empty_note,
-    filter_count, live_label, narrowed, no_match_note, row_for, rows,
+    ChatRow, FILTER_PLACEHOLDER, FILTERS_GLYPH, FILTERS_TIP, NETWORKS_TIP, RowAction,
+    VIEW_MENU_TIP, View, empty_note, filter_count, live_label, narrowed, neighbour, networks,
+    no_match_note, of_network, row_for, row_menu, rows,
 };
 use crate::store::avatars::Avatars;
 use crate::store::search::{ResultRow, SearchStore};
@@ -57,6 +58,12 @@ pub struct Sidebar {
     /// The right-button drag of each list.
     drag: crate::ui::scroll::Drag,
     results_drag: crate::ui::scroll::Drag,
+    /// The one network the list is held to.
+    network: Option<String>,
+    /// The networks of the chats of the view, for the chips.
+    networks: Vec<String>,
+    /// The chat whose menu is open, and where.
+    row_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
 }
 
 impl Sidebar {
@@ -75,6 +82,9 @@ impl Sidebar {
             results_scroll: gpui::ScrollHandle::new(),
             drag: crate::ui::scroll::Drag::new(),
             results_drag: crate::ui::scroll::Drag::new(),
+            network: None,
+            networks: Vec::new(),
+            row_menu: None,
             session,
             avatars,
             view: View::Inbox,
@@ -119,10 +129,30 @@ impl Sidebar {
             session.active_chat(),
             Local::now().fixed_offset(),
         );
+        // A network that has no chat in the view any more is let go, so
+        // the list is not left empty with no chip to undo it.
+        let networks = networks(&rows);
+        if self
+            .network
+            .as_ref()
+            .is_some_and(|network| !networks.contains(network))
+        {
+            self.network = None;
+        }
+        self.networks = networks;
+        let rows = of_network(rows, self.network.as_deref());
         self.total = rows.len();
         let rows = narrowed(rows, session.state(), &self.filter);
         if rows != self.rows {
             self.rows = rows;
+        }
+        // A menu about a chat that is not listed any more closes.
+        if self
+            .row_menu
+            .as_ref()
+            .is_some_and(|(id, _)| !self.rows.iter().any(|row| row.id == *id))
+        {
+            self.row_menu = None;
         }
         // The footer and the empty note also come from the session.
         cx.notify();
@@ -505,6 +535,74 @@ impl Sidebar {
         });
     }
 
+    /// Goes to the chat above or below the open one, as Alt with an arrow
+    /// does. With `unread_only`, to the next one that is unread.
+    pub fn step(&mut self, back: bool, unread_only: bool, cx: &mut Context<Self>) {
+        let Some(id) = neighbour(&self.rows, back, unread_only) else {
+            return;
+        };
+        if let Some(ix) = self.rows.iter().position(|row| row.id == id) {
+            self.scroll
+                .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+        }
+        self.select(&id, cx);
+    }
+
+    /// The one network the list is held to.
+    pub fn network(&self) -> Option<&str> {
+        self.network.as_deref()
+    }
+
+    /// Holds the list to one network, or shows all of them again.
+    pub fn set_network(&mut self, network: Option<String>, cx: &mut Context<Self>) {
+        if self.network != network {
+            self.network = network;
+            self.refresh(cx);
+        }
+    }
+
+    /// The chat whose menu is open.
+    pub fn row_menu(&self) -> Option<&str> {
+        self.row_menu.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    pub fn open_row_menu(
+        &mut self,
+        chat_id: &str,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_menu = Some((chat_id.to_owned(), at));
+        self.session
+            .update(cx, |session, cx| session.set_menu_open(true, cx));
+        cx.notify();
+    }
+
+    /// Closes the menu of a chat's row. False when none was open.
+    pub fn close_row_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.row_menu.take().is_none() {
+            return false;
+        }
+        self.session
+            .update(cx, |session, cx| session.set_menu_open(false, cx));
+        cx.notify();
+        true
+    }
+
+    /// Does what an entry of a row's menu says, to the chat it is about.
+    pub fn choose_row(&mut self, action: RowAction, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.row_menu.clone() else {
+            return;
+        };
+        self.close_row_menu(cx);
+        self.session.update(cx, |session, cx| match action {
+            RowAction::Pin => session.toggle_pin(&id, cx),
+            RowAction::Mute => session.toggle_mute(&id, cx),
+            RowAction::Archive => session.archive_from_list(&id, cx),
+            RowAction::MarkUnread => session.mark_unread(&id, cx),
+        });
+    }
+
     fn render_row(&self, row: &ChatRow, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let picture = row
@@ -512,6 +610,7 @@ impl Sidebar {
             .as_deref()
             .and_then(|url| self.avatars.update(cx, |avatars, cx| avatars.get(url, cx)));
         let id = row.id.clone();
+        let (menu_id, menu_for) = (row.id.clone(), row.id.clone());
         // The network's badge sits on the picture's lower left corner.
         let badge = crate::ui::network_badge::network_badge(
             gpui::SharedString::from(format!("net-badge-{}", row.id)).into(),
@@ -658,6 +757,17 @@ impl Sidebar {
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)))
+            .debug_selector(move || format!("chat-row-{menu_id}"))
+            // The menu, at the release of the right button, and only when
+            // the press did not travel: a drag with it scrolls the list.
+            .on_mouse_up(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                    if this.drag.clicked() {
+                        this.open_row_menu(&menu_for, event.position, cx);
+                    }
+                }),
+            )
             .into_any_element()
     }
 }
@@ -1216,6 +1326,82 @@ impl Render for Sidebar {
                 }))
         });
 
+        // One chip for each network, when there is more than one to
+        // choose between. A click on the chosen one shows all again.
+        let network_chips = (self.filters_open && self.networks.len() > 1).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(5.))
+                .px(px(12.))
+                .pb(px(8.))
+                .children(self.networks.iter().enumerate().map(|(ix, network)| {
+                    let active = self.network.as_deref() == Some(network.as_str());
+                    let (name, chosen) = (network.clone(), network.clone());
+                    div()
+                        .id(("network-chip", ix))
+                        .debug_selector(move || format!("network-chip-{name}"))
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded(px(999.))
+                        .border_1()
+                        .text_size(px(t.scaled(11.5)))
+                        .cursor_pointer()
+                        .border_color(color(if active { t.accent } else { t.border }))
+                        .text_color(color(if active { t.accent } else { t.text_dim }))
+                        .when_active(active, color(t.accent_soft))
+                        .tooltip(|window, cx| Tooltip::new(NETWORKS_TIP).build(window, cx))
+                        .child(network.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let next = (this.network.as_deref() != Some(chosen.as_str()))
+                                .then(|| chosen.clone());
+                            this.set_network(next, cx);
+                        }))
+                }))
+        });
+        let row_menu = self.row_menu.clone().and_then(|(id, at)| {
+            let session = self.session.read(cx);
+            let chat = session.state().chat(&id)?;
+            let panel = div()
+                .p(px(5.))
+                .rounded(px(8.))
+                .bg(color(t.bg_elev))
+                .border_1()
+                .border_color(color(t.border))
+                .text_color(color(t.text))
+                .text_size(px(t.scaled(13.)))
+                .min_w(px(t.scaled(190.)))
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.close_row_menu(cx);
+                }))
+                .children(row_menu(session.state(), chat).into_iter().enumerate().map(
+                    |(n, (label, action))| {
+                        div()
+                            .id(("row-menu", n))
+                            .debug_selector(move || format!("row-menu-{n}"))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .child(label)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.choose_row(action, cx)),
+                            )
+                    },
+                ));
+            Some(
+                gpui::deferred(
+                    gpui::anchored()
+                        .position(at)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(panel),
+                )
+                .with_priority(1),
+            )
+        });
+
         div()
             .size_full()
             .flex()
@@ -1224,10 +1410,12 @@ impl Render for Sidebar {
             .child(header)
             .children(search_row)
             .children(self.filters_open.then_some(chips))
+            .children(network_chips)
             .children(filter_row)
             .child(list)
             .children(jobs_list)
             .child(footer)
+            .children(row_menu)
     }
 }
 
@@ -1485,6 +1673,110 @@ mod tests {
                 .unwrap(),
             ""
         );
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_chat_opens_its_menu(cx: &mut TestAppContext) {
+        let (_f, session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let row = vcx.debug_bounds("chat-row-c2").expect("the chat's row");
+        let none = gpui::Modifiers::default();
+        let right = gpui::MouseButton::Right;
+        vcx.simulate_mouse_down(row.center(), right, none);
+        vcx.simulate_mouse_up(row.center(), right, none);
+        draw(&mut vcx);
+        assert_eq!(
+            window
+                .read_with(&vcx, |sidebar, _| sidebar.row_menu().map(str::to_owned))
+                .unwrap()
+                .as_deref(),
+            Some("c2")
+        );
+        // The chat was not opened by that.
+        assert_eq!(
+            session.read_with(&vcx, |s, _| s.active_chat().map(str::to_owned)),
+            None
+        );
+        let pin = vcx.debug_bounds("row-menu-0").expect("the first entry");
+        vcx.simulate_click(pin.center(), none);
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| {
+            s.state()
+                .chat("c2")
+                .is_some_and(|chat| s.state().is_pinned(chat))
+        }));
+        assert_eq!(
+            window
+                .read_with(&vcx, |sidebar, _| sidebar.row_menu().map(str::to_owned))
+                .unwrap(),
+            None
+        );
+        assert!(vcx.debug_bounds("row-menu-0").is_none());
+
+        // A press beside the menu closes it and does nothing else.
+        vcx.simulate_mouse_down(row.center(), right, none);
+        vcx.simulate_mouse_up(row.center(), right, none);
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("row-menu-0").is_some());
+        window
+            .update(&mut vcx, |sidebar, _, cx| sidebar.close_row_menu(cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("row-menu-0").is_none());
+    }
+
+    #[gpui::test]
+    fn the_list_is_held_to_one_network_by_its_chip(cx: &mut TestAppContext) {
+        let (f, session, window) = opened(cx);
+        f.fake.seed_chat(
+            serde_json::json!({"id": "w1", "title": "On WhatsApp", "type": "single",
+            "network": "WhatsApp"}),
+        );
+        f.fake.seed_chat(
+            serde_json::json!({"id": "s1", "title": "On Signal", "type": "single",
+            "network": "Signal"}),
+        );
+        session.update(cx, |s, cx| s.load_chats(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 4);
+        cx.run_until_parked();
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        window
+            .update(&mut vcx, |sidebar, _, cx| sidebar.show_filters(cx))
+            .unwrap();
+        draw(&mut vcx);
+        let chip = vcx
+            .debug_bounds("network-chip-WhatsApp")
+            .expect("a chip for the network");
+        vcx.simulate_click(chip.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        let shown = |vcx: &mut gpui::VisualTestContext| -> Vec<String> {
+            window
+                .read_with(vcx, |sidebar, _| {
+                    sidebar.rows().iter().map(|r| r.network.clone()).collect()
+                })
+                .unwrap()
+        };
+        assert!(!shown(&mut vcx).is_empty());
+        assert!(shown(&mut vcx).iter().all(|network| network == "WhatsApp"));
+        // A second click on the chip shows every network again.
+        vcx.simulate_click(chip.center(), gpui::Modifiers::default());
+        draw(&mut vcx);
+        assert_eq!(shown(&mut vcx).len(), 4);
     }
 
     #[gpui::test]
