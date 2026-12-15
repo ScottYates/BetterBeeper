@@ -69,6 +69,9 @@ pub struct ThreadView {
     seen_last: Option<String>,
     /// The message the "New messages" line was last drawn above.
     shown_unread: Option<String>,
+    /// The chat and the making of its rows that the selection last went
+    /// over.
+    selection_rows: Option<(Option<String>, u64)>,
     /// The chat and the items the list was last told about.
     listed_chat: Option<String>,
     listed: Vec<(String, u64)>,
@@ -300,6 +303,7 @@ impl ThreadView {
             first_shown: None,
             seen_last: None,
             shown_unread: None,
+            selection_rows: None,
             listed_chat: None,
             listed: Vec::new(),
             focus: cx.focus_handle(),
@@ -1211,6 +1215,7 @@ impl ThreadView {
         self.was_editing = editing;
         if chat != self.listed_chat {
             self.selection.forget();
+            self.selection_rows = None;
             self.first_shown = None;
             self.seen_last = None;
             self.popup = None;
@@ -2300,20 +2305,30 @@ impl Render for ThreadView {
             (ThreadStatus::Ready | ThreadStatus::Failed, false) => {
                 // The selection is told the chat as it stands now, and how
                 // to read a message's lines when they are copied.
-                let order: Vec<(String, usize)> = self
-                    .store
-                    .read(cx)
-                    .items()
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, item)| match item {
-                        ThreadItem::Message(row) => Some((row.id.clone(), index)),
-                        ThreadItem::Day(_) => None,
-                    })
-                    .collect();
+                // The rows are gone over only when they have changed.
+                let rows_as_of = (
+                    self.store.read(cx).chat_id().map(str::to_owned),
+                    self.store.read(cx).rebuilds(),
+                );
+                let order: Option<Vec<(String, usize)>> =
+                    (self.selection_rows.as_ref() != Some(&rows_as_of)).then(|| {
+                        self.store
+                            .read(cx)
+                            .items()
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, item)| match item {
+                                ThreadItem::Message(row) => Some((row.id.clone(), index)),
+                                ThreadItem::Day(_) => None,
+                            })
+                            .collect()
+                    });
+                self.selection_rows = Some(rows_as_of);
                 let store = self.store.clone();
                 self.selection.begin(
-                    order.iter().map(|(id, index)| (id.as_str(), *index)),
+                    order
+                        .as_ref()
+                        .map(|order| order.iter().map(|(id, index)| (id.as_str(), *index))),
                     move |index, cx| match store.read(cx).items().get(index)? {
                         ThreadItem::Message(row) => match &row.body {
                             Body::Text(text) | Body::TextWithMissing(text) => Some(
@@ -4141,16 +4156,15 @@ mod tests {
         );
         // The view took the request and scrolled.
         assert_eq!(thread.update(cx, |t, _| t.take_jump()), None);
-        // A message that is not loaded is said to be too far back.
+        // A message the stored history does not have is said to be
+        // missing from it, once the store has been asked.
         window
             .update(cx, |view, _, cx| view.open_quote("not-loaded", cx))
             .unwrap();
-        assert_eq!(
-            session
-                .read_with(cx, |s, _| s.toast().map(|t| t.text.clone()))
-                .as_deref(),
-            Some(crate::model::message_menu::TOO_FAR_BACK)
-        );
+        until(cx, &session, |s| {
+            s.toast()
+                .is_some_and(|t| t.text == crate::model::message_menu::NOT_STORED)
+        });
     }
 
     #[gpui::test]

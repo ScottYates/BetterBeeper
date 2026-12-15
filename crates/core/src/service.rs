@@ -1037,6 +1037,12 @@ impl Service {
         })
     }
 
+    /// How many stored messages of the chat are newer than this one, or
+    /// nothing when it is not stored.
+    pub fn history_newer_than(&self, chat_id: &str, message_id: &str) -> Result<Option<u64>> {
+        self.inner.history.newer_than(chat_id, message_id)
+    }
+
     pub fn history_around(
         &self,
         chat_id: &str,

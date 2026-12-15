@@ -596,6 +596,29 @@ impl Store {
         Ok(ids)
     }
 
+    /// How many stored messages of the chat are newer than this one.
+    /// Nothing when the message is not stored, or is marked gone.
+    pub fn newer_than(&self, chat_id: &str, message_id: &str) -> Result<Option<u64>> {
+        let db = self.db();
+        let at: Option<i64> = db
+            .query_row(
+                "SELECT ts FROM messages WHERE chatID = ? AND id = ? AND gone = 0",
+                [chat_id, message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(ts) = at else {
+            return Ok(None);
+        };
+        let newer: i64 = db.query_row(
+            "SELECT COUNT(*) FROM messages
+              WHERE chatID = ?1 AND gone = 0 AND (ts > ?2 OR (ts = ?2 AND id > ?3))",
+            rusqlite::params![chat_id, ts, message_id],
+            |row| row.get(0),
+        )?;
+        Ok(Some(newer.max(0) as u64))
+    }
+
     /// The id and time of the oldest stored message.
     pub fn oldest_message(&self, chat_id: &str) -> Result<Option<(String, i64)>> {
         Ok(self

@@ -755,3 +755,18 @@ fn a_database_written_by_the_electron_app_reads_and_searches() {
         .unwrap();
     assert_eq!(store.search("rust", 10, None).unwrap().len(), 1);
 }
+
+#[test]
+fn a_stored_message_knows_how_many_are_newer() {
+    let (_dir, store) = open();
+    let rows: Vec<Value> = (0..30)
+        .map(|n| msg(&format!("m{n:02}"), 1000 + n, "x"))
+        .collect();
+    store.upsert_messages("c", &rows, None).unwrap();
+    assert_eq!(store.newer_than("c", "m29").unwrap(), Some(0));
+    assert_eq!(store.newer_than("c", "m00").unwrap(), Some(29));
+    assert_eq!(store.newer_than("c", "m10").unwrap(), Some(19));
+    // Not stored, or of another chat: nothing.
+    assert_eq!(store.newer_than("c", "nope").unwrap(), None);
+    assert_eq!(store.newer_than("other", "m10").unwrap(), None);
+}

@@ -90,6 +90,7 @@ publish; their tags stay.
 | rc.47 | Jump-to-newest button with a count, "New messages" line, "Select all in this chat", "Copy selection with names and times" |
 | rc.48 | Alt+Up/Down between chats (Shift: unread only), Keyboard Shortcuts under Help and F1, right-click menu on chat rows, a chip per network |
 | rc.49 | Retry and Delete on a failed send, a small picture on the chip of a waiting picture, compact rows, Settings says "Saved" before it closes |
+| rc.50 | A click on a reply quote reaches a message that is not loaded; a far message is read towards a thousand messages at a time |
 
 ## Stage 3: composer
 
@@ -430,6 +431,10 @@ app, or plainly wrong:
    (`history.around`) and does not keep the chat as one unbroken list.
    Doing the same here means a windowed message list, which is a piece
    of work of its own.
+   Better in rc.50: the way to a message is read a thousand messages at
+   a time, up to twenty thousand back, and a click on a reply quote
+   uses it. The chat is still one unbroken list, so every message on
+   the way is loaded and stays loaded.
 9. Fixed in rc.42: the network badge names its network under the
    pointer.
 10. Better in rc.45: a starting copy of the app removes only files in
@@ -1309,3 +1314,20 @@ rc.49, from the review, not fixed:
   measure is off for a moment, as after a change of text size.
 - The small picture on a chip is made from files up to 64 MB and
   pictures up to 256 MB unpacked. Not drawn in any test.
+
+rc.50, from the review, not fixed:
+- Every message on the way to a far one is loaded into the chat and
+  stays there until the app is closed. Measured in a test build: with
+  10,000 messages loaded one incoming message holds the main thread for
+  about 0.18 s, and reading that far takes about 1.6 s. A release build
+  was not measured. A list that holds only a window of rows around the
+  place being read would take this away, and is not built.
+- A search result further back than 20,000 messages is not reached (it
+  was 5,000). A quote that far back says how far it is.
+- A far quote clicked while the chat is still catching up with Beeper
+  says "Looking for that message" and goes there only when the catch-up
+  has ended.
+- Scrolling or typing does not give up the way to a far message. A
+  click on another quote does.
+- The way to a search result reads a thousand messages a step even
+  when the result is just above what is loaded.

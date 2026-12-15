@@ -258,9 +258,13 @@ impl Selection {
     /// Starts a draw of the list. `order` gives the messages as they stand
     /// in the chat now, by id with their place; `lines_at` reads a
     /// message's lines for copying.
+    ///
+    /// `order` is given only when the chat's rows have changed since the
+    /// last draw: going over every message of a long chat at each draw
+    /// is work that shows.
     pub fn begin<'a>(
         &self,
-        order: impl Iterator<Item = (&'a str, usize)>,
+        order: Option<impl Iterator<Item = (&'a str, usize)>>,
         lines_at: impl Fn(usize, &App) -> Option<Vec<String>> + 'static,
         window: &Window,
         cx: &App,
@@ -268,9 +272,11 @@ impl Selection {
         {
             let mut state = self.state.borrow_mut();
             let state = &mut *state;
-            state.order.clear();
-            state.whole = None;
-            for (id, index) in order {
+            if order.is_some() {
+                state.order.clear();
+                state.whole = None;
+            }
+            for (id, index) in order.into_iter().flatten() {
                 let number = state.numbers.of(id);
                 state.order.insert(number, index);
                 let here = (number, index);

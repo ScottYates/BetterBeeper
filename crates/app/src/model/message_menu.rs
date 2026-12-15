@@ -168,6 +168,17 @@ pub const ATTACHMENT_BEFORE_EDIT: &str = "Send or remove the attachment before e
 /// Said when a quote points at a message that is not loaded.
 pub const TOO_FAR_BACK: &str = "That message is further back than this chat has loaded.";
 
+/// Said when a quote points at a message the stored history does not
+/// have.
+pub const NOT_STORED: &str = "That message is not in this chat's stored history.";
+/// Shown while older messages are read on the way to a quoted message.
+pub const LOOKING: &str = "Looking for that message\u{2026}";
+
+/// Said when a quoted message is further back than is read for a click.
+pub fn too_far_text(back: u64) -> String {
+    format!("That message is {back} messages back, too far to go to from here.")
+}
+
 /// Said when a message that is asked for is deleted on this device.
 pub const NOT_SHOWN: &str = "That message is deleted on this device.";
 /// Said when Beeper does not give a match it found.
