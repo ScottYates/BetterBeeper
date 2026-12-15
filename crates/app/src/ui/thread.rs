@@ -58,6 +58,8 @@ pub struct ThreadView {
     list: ListState,
     /// The list's right-button press: a drag scrolls, a click is a menu.
     drag: crate::ui::scroll::Drag,
+    /// The text selected in the messages.
+    selection: crate::ui::message_selection::Selection,
     /// The first row that showed at the last draw, to see the top being
     /// reached by the scroll bar or a drag. gpui only tells of the wheel.
     first_shown: Option<usize>,
@@ -284,6 +286,7 @@ impl ThreadView {
             avatars,
             list,
             drag,
+            selection: crate::ui::message_selection::Selection::new(cx),
             first_shown: None,
             listed_chat: None,
             listed: Vec::new(),
@@ -1096,6 +1099,7 @@ impl ThreadView {
         }
         self.was_editing = editing;
         if chat != self.listed_chat {
+            self.selection.forget();
             self.first_shown = None;
             self.popup = None;
             self.picture_menu = None;
@@ -1228,7 +1232,7 @@ impl ThreadView {
         };
         match item {
             ThreadItem::Day(label) => self.render_day(&label, cx),
-            ThreadItem::Message(row) => self.render_message(&row, ix, cx),
+            ThreadItem::Message(row) => self.render_message(&row, cx),
         }
     }
 
@@ -1251,7 +1255,7 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn render_message(&self, row: &MessageRow, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_message(&self, row: &MessageRow, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let out = row.outgoing;
         let mark = {
@@ -1291,13 +1295,13 @@ impl ThreadView {
         let body: Option<AnyElement> = match &row.body {
             Body::Text(text) => Some(rich_text::element(
                 &row.id,
-                ix as u64,
                 text,
                 &t,
                 rich_text::Look {
                     link: link_color,
                     selection: selection_color,
                     terms: &terms,
+                    lines: &self.selection,
                 },
                 open.clone(),
             )),
@@ -1310,13 +1314,13 @@ impl ThreadView {
                     .child(missing_note(cx))
                     .child(rich_text::element(
                         &row.id,
-                        ix as u64,
                         text,
                         &t,
                         rich_text::Look {
                             link: link_color,
                             selection: selection_color,
                             terms: &terms,
+                            lines: &self.selection,
                         },
                         open.clone(),
                     ))
@@ -2092,29 +2096,61 @@ impl Render for ThreadView {
             (ThreadStatus::Failed, true) => note(FAILED_TEXT),
             (ThreadStatus::Empty, _) => div().flex_1().into_any_element(),
             (ThreadStatus::Ready, true) => note(EMPTY_TEXT),
-            (ThreadStatus::Ready | ThreadStatus::Failed, false) => crate::ui::scroll::frame(
-                "thread-list-frame",
-                &self.list,
-                &self.drag,
-                // The space above the first row and under the last is part
-                // of those rows. As padding of the list it is counted by
-                // gpui and not by the scroll bar, and the two then disagree
-                // about where the end is.
-                list(
-                    self.list.clone(),
-                    cx.processor(|this, ix: usize, _, cx| {
-                        let last = this.store.read(cx).items().len().saturating_sub(1);
-                        div()
-                            .when(ix == 0, |row| row.pt(px(10.)))
-                            .when(ix == last, |row| row.pb(px(10.)))
-                            .child(this.render_item(ix, cx))
-                            .into_any_element()
-                    }),
+            (ThreadStatus::Ready | ThreadStatus::Failed, false) => {
+                // The selection is told the chat as it stands now, and how
+                // to read a message's lines when they are copied.
+                let order: Vec<(String, usize)> = self
+                    .store
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| match item {
+                        ThreadItem::Message(row) => Some((row.id.clone(), index)),
+                        ThreadItem::Day(_) => None,
+                    })
+                    .collect();
+                let store = self.store.clone();
+                self.selection.begin(
+                    order.iter().map(|(id, index)| (id.as_str(), *index)),
+                    move |index, cx| match store.read(cx).items().get(index)? {
+                        ThreadItem::Message(row) => match &row.body {
+                            Body::Text(text) | Body::TextWithMissing(text) => Some(
+                                rich_text::lines(text)
+                                    .iter()
+                                    .map(|line| line.text())
+                                    .collect(),
+                            ),
+                            _ => None,
+                        },
+                        ThreadItem::Day(_) => None,
+                    },
+                );
+                crate::ui::scroll::frame(
+                    "thread-list-frame",
+                    &self.list,
+                    &self.drag,
+                    // The space above the first row and under the last is part
+                    // of those rows. As padding of the list it is counted by
+                    // gpui and not by the scroll bar, and the two then disagree
+                    // about where the end is.
+                    list(
+                        self.list.clone(),
+                        cx.processor(|this, ix: usize, _, cx| {
+                            let last = this.store.read(cx).items().len().saturating_sub(1);
+                            div()
+                                .when(ix == 0, |row| row.pt(px(10.)))
+                                .when(ix == last, |row| row.pb(px(10.)))
+                                .child(this.render_item(ix, cx))
+                                .into_any_element()
+                        }),
+                    )
+                    .flex_1(),
+                    cx,
                 )
-                .flex_1(),
-                cx,
-            )
-            .into_any_element(),
+                .child(self.selection.finish())
+                .into_any_element()
+            }
         };
 
         let drop_tint = color(t.accent_soft);
@@ -4109,6 +4145,175 @@ mod tests {
             Some("https://example.test/page")
         );
         assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
+    }
+
+    #[gpui::test]
+    fn a_double_click_selects_a_word_and_shift_click_extends_it(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
+        });
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let bubble = vcx.debug_bounds("bubble-m0238").expect("a message");
+        let at = gpui::point(bubble.origin.x + px(20.), bubble.origin.y + px(20.));
+        let press = |vcx: &mut gpui::VisualTestContext, at, clicks, modifiers| {
+            vcx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: clicks,
+                first_mouse: false,
+            });
+            vcx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: clicks,
+            });
+        };
+        press(&mut vcx, at, 1, gpui::Modifiers::default());
+        press(&mut vcx, at, 2, gpui::Modifiers::default());
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert_eq!(
+            vcx.update(gpui_base::TextSelection::selected_text),
+            "message"
+        );
+
+        // A click with Shift held on the next message takes the selection
+        // as far as the word clicked there.
+        let next = vcx.debug_bounds("bubble-m0239").expect("the next message");
+        press(
+            &mut vcx,
+            gpui::point(next.origin.x + px(20.), next.origin.y + px(20.)),
+            1,
+            gpui::Modifiers::shift(),
+        );
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert_eq!(
+            vcx.update(gpui_base::TextSelection::selected_text),
+            "message 238\nmessage"
+        );
+    }
+
+    #[gpui::test]
+    fn a_selection_can_be_longer_than_what_is_on_screen(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        cx.update(gpui_component::init);
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        let window = cx.add_window({
+            let (thread, session) = (thread.clone(), session.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| ThreadView::new(thread, session, avatars, window, cx));
+                gpui_component::Root::new(view, window, cx)
+            }
+        });
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let frame = vcx.debug_bounds("thread-list-frame").expect("the frame");
+        let none = gpui::Modifiers::default();
+        let left = gpui::MouseButton::Left;
+        // Where a message's words begin.
+        let words = |bubble: gpui::Bounds<gpui::Pixels>| {
+            gpui::point(bubble.origin.x + px(14.), bubble.origin.y + px(20.))
+        };
+
+        // Pressed at the start of the newest message.
+        let newest = vcx
+            .debug_bounds("bubble-m0239")
+            .expect("the newest message");
+        let from = words(newest);
+        vcx.simulate_mouse_down(from, left, none);
+        vcx.simulate_mouse_move(gpui::point(from.x + px(30.), from.y), Some(left), none);
+        draw(&mut vcx);
+
+        // With the button held, the chat is scrolled until the message is
+        // out of view.
+        for _ in 0..8 {
+            vcx.simulate_event(gpui::ScrollEvent {
+                position: frame.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
+                ..Default::default()
+            });
+            draw(&mut vcx);
+        }
+        assert!(
+            vcx.debug_bounds("bubble-m0239").is_none(),
+            "the message the selection began in is no longer drawn"
+        );
+
+        // Dragged on to the start of the topmost message that is in view.
+        let top = (0..239usize)
+            .find(|i| {
+                vcx.debug_bounds(Box::leak(format!("bubble-m{i:04}").into_boxed_str()))
+                    .is_some_and(|b| b.origin.y >= frame.origin.y)
+            })
+            .expect("a message in view");
+        assert!(top < 230, "the view moved well away: {top}");
+        let to = words(
+            vcx.debug_bounds(Box::leak(format!("bubble-m{top:04}").into_boxed_str()))
+                .unwrap(),
+        );
+        vcx.simulate_mouse_move(gpui::point(to.x + px(5.), to.y), Some(left), none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_move(to, Some(left), none);
+        draw(&mut vcx);
+        vcx.simulate_mouse_up(to, left, none);
+        draw(&mut vcx);
+
+        // Every message from there to the one it began in is selected,
+        // most of them not drawn now.
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        let lines: Vec<&str> = selected.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some(format!("message {top}").as_str())
+        );
+        for i in top..239 {
+            assert_eq!(
+                lines.get(i - top).copied(),
+                Some(format!("message {i}").as_str()),
+                "line {} of {selected:?}",
+                i - top
+            );
+        }
+        assert_eq!(
+            lines.len(),
+            239 - top,
+            "it began before the newest message's words"
+        );
     }
 
     #[gpui::test]

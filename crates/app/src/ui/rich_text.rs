@@ -10,7 +10,6 @@ use gpui::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle,
     Styled, StyledText, UnderlineStyle, div, px,
 };
-use gpui_base::SelectableText;
 
 /// How far the pointer may move between press and release and still
 /// click a link, in pixels.
@@ -159,9 +158,6 @@ fn run_ranges(line: &Line) -> Vec<(Range<usize>, &RunSpec)> {
         .collect()
 }
 
-/// Room for the lines of one text in the reading order.
-const LINES_PER_TEXT: u64 = 4096;
-
 /// Draws rich text. `id` tells this text's lines from every other text's,
 /// `order` is this text's place among the texts on screen (a selection over
 /// several of them is copied in that order), `link` is the colour of a
@@ -178,11 +174,12 @@ pub struct Look<'a> {
     /// The words of a search in the conversation. They are marked where
     /// they are found.
     pub terms: &'a [String],
+    /// The selection of the list the text is in.
+    pub lines: &'a crate::ui::message_selection::Selection,
 }
 
 pub fn element(
     id: &str,
-    order: u64,
     text: &RichText,
     tokens: &Tokens,
     look: Look<'_>,
@@ -192,6 +189,7 @@ pub fn element(
         link,
         selection,
         terms,
+        lines: lines_of_list,
     } = look;
     let rows = lines(text).into_iter().enumerate().map(|(ix, line)| {
         let content: SharedString = if line.runs.is_empty() {
@@ -266,14 +264,15 @@ pub fn element(
                 (range, style)
             })
             .collect();
-        // Text that can be selected with the pointer and copied.
-        let selectable =
-            SelectableText::new(SharedString::from(format!("{id}-{ix}")), content.clone())
-                .highlights(highlights.clone())
-                // Lines are copied in this order. Without it the order of a
-                // selection over several lines is arbitrary.
-                .document_order(order * LINES_PER_TEXT + ix as u64 + 1)
-                .selection_color(selection);
+        // Text that can be selected with the pointer and copied. The list
+        // it is in keeps the selection, also when this line is not drawn.
+        let selectable = lines_of_list.line(
+            id,
+            ix,
+            content.clone(),
+            StyledText::new(content.clone()).with_highlights(highlights.clone()),
+            selection,
+        );
         let words: AnyElement = if link_ranges.is_empty() {
             selectable.into_any_element()
         } else {
