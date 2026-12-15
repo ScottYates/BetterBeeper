@@ -32,13 +32,14 @@ use crate::model::composer::{
 use crate::model::format::{hue_for, initials};
 use crate::model::message_menu::{
     Action, CANCEL_EDIT_TIP, CANCEL_REPLY_TIP, DELETE_CONFIRM, DELETE_TEXT, DELETE_TITLE, EMOJI,
-    EditStep, Hover, Mark, SAVE_LABEL, SHOW_TIP, hover_buttons, mark as mark_of, menu_items,
-    plain_text,
+    EditStep, Hover, Item, Mark, SAVE_LABEL, SHOW_TIP, hover_buttons, mark as mark_of, menu_items,
+    plain_text, selection_items,
 };
 use crate::model::picture_menu::{self, PictureAction};
 use crate::model::thread::{
-    Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, MISSING_TEXT, MessageRow, MetaBit,
-    ThreadItem, picture_box, shown_in_viewer, subtitle,
+    Body, DELETED_TEXT, EMPTY_TEXT, FAILED_TEXT, JUMP_TIP, LOADING_TEXT, MISSING_TEXT, MessageRow,
+    MetaBit, OWN_NAME, ThreadItem, UNKNOWN_NAME, UNREAD_LINE, picture_box, shown_in_viewer,
+    subtitle, unseen_after, unseen_label,
 };
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
@@ -63,6 +64,8 @@ pub struct ThreadView {
     /// The first row that showed at the last draw, to see the top being
     /// reached by the scroll bar or a drag. gpui only tells of the wheel.
     first_shown: Option<usize>,
+    /// The last row of the chat when its end was last in view.
+    seen_last: Option<String>,
     /// The chat and the items the list was last told about.
     listed_chat: Option<String>,
     listed: Vec<(String, u64)>,
@@ -288,6 +291,7 @@ impl ThreadView {
             drag,
             selection: crate::ui::message_selection::Selection::new(window, cx),
             first_shown: None,
+            seen_last: None,
             listed_chat: None,
             listed: Vec::new(),
             focus: cx.focus_handle(),
@@ -467,6 +471,27 @@ impl ThreadView {
                 }
             }
             Action::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
+            Action::SelectAll => {
+                let ids: Vec<String> = self
+                    .store
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .filter_map(|item| match item {
+                        ThreadItem::Message(row) => Some(row.id.clone()),
+                        ThreadItem::Day(_) => None,
+                    })
+                    .collect();
+                if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
+                    self.selection.select_all(first, last, window, cx);
+                }
+            }
+            Action::CopyWithNames => {
+                let text = self.selected_with_names(cx);
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
             Action::Download => {
                 if let Some(message) = self.store.read(cx).message(&id, cx) {
                     self.session.update(cx, |session, cx| {
@@ -954,6 +979,81 @@ impl ThreadView {
         }
     }
 
+    /// Whether the newest message is in view: the list follows the end of
+    /// the chat, or its last row ends inside it.
+    fn at_newest(&self) -> bool {
+        let count = self.list.item_count();
+        let viewport = self.list.viewport_bounds();
+        if count == 0 || viewport.size.height <= px(0.) {
+            return true;
+        }
+        self.list.logical_scroll_top().item_ix >= count
+            || self
+                .list
+                .bounds_for_item(count - 1)
+                .is_some_and(|last| last.bottom() <= viewport.bottom() + px(1.))
+    }
+
+    /// How many messages of others came in below what is in view.
+    pub fn unseen(&self, cx: &gpui::App) -> usize {
+        if self.at_newest() {
+            return 0;
+        }
+        unseen_after(self.store.read(cx).items(), self.seen_last.as_deref())
+    }
+
+    /// Goes to the newest message, as the button over the list does.
+    pub fn go_to_newest(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    /// The menu's entries about selected text.
+    pub fn selection_entries(&self, _: &mut Window, _: &mut gpui::App) -> Vec<Item> {
+        selection_items(self.selection.is_any())
+    }
+
+    /// The selected text with, for each message, when it was written and
+    /// by whom.
+    fn selected_with_names(&self, cx: &gpui::App) -> String {
+        let store = self.store.read(cx);
+        let names: HashMap<String, String> = store
+            .chat_id()
+            .map(|chat| {
+                self.session
+                    .read(cx)
+                    .state()
+                    .messages(chat)
+                    .iter()
+                    .filter_map(|message| Some((message.id.clone(), message.sender_name.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let said: Vec<(String, String, String)> = self
+            .selection
+            .parts(cx)
+            .into_iter()
+            .filter_map(|(index, text)| match store.items().get(index)? {
+                ThreadItem::Message(row) => {
+                    let who = if row.outgoing {
+                        OWN_NAME.to_owned()
+                    } else {
+                        names
+                            .get(&row.id)
+                            .cloned()
+                            .unwrap_or_else(|| UNKNOWN_NAME.to_owned())
+                    };
+                    Some((who, row.full_time.clone(), text))
+                }
+                ThreadItem::Day(_) => None,
+            })
+            .collect();
+        crate::model::message_selection::with_names(
+            said.iter()
+                .map(|(who, when, text)| (who.as_str(), when.as_str(), text.as_str())),
+        )
+    }
+
     /// A click on a reply quote: go to the message it answers.
     pub fn open_quote(&mut self, message_id: &str, cx: &mut Context<Self>) {
         self.store
@@ -1101,6 +1201,7 @@ impl ThreadView {
         if chat != self.listed_chat {
             self.selection.forget();
             self.first_shown = None;
+            self.seen_last = None;
             self.popup = None;
             self.picture_menu = None;
             self.emoji_open = false;
@@ -1207,6 +1308,9 @@ impl ThreadView {
     /// or by a drag does not call the scroll handler, so reaching the top
     /// that way is seen here.
     fn watch_top(&mut self, cx: &mut Context<Self>) {
+        if self.at_newest() {
+            self.seen_last = self.store.read(cx).items().last().map(ThreadItem::key);
+        }
         let first = self.list.logical_scroll_top().item_ix;
         let was = self.first_shown.replace(first);
         if first == 0 && was.is_some_and(|was| was > 0) {
@@ -1232,7 +1336,34 @@ impl ThreadView {
         };
         match item {
             ThreadItem::Day(label) => self.render_day(&label, cx),
-            ThreadItem::Message(row) => self.render_message(&row, cx),
+            ThreadItem::Message(row) => {
+                let message = self.render_message(&row, cx);
+                if self.store.read(cx).unread_from() != Some(row.id.as_str()) {
+                    return message;
+                }
+                // What was not read when the chat was opened begins here.
+                let t = tokens(cx);
+                let rule = || div().flex_1().h(px(1.)).bg(color(t.accent));
+                div()
+                    .child(
+                        div()
+                            .debug_selector(|| "unread-line".to_owned())
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px(px(20.))
+                            .pt(px(10.))
+                            .pb(px(6.))
+                            .text_size(px(t.scaled(11.5)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(t.accent))
+                            .child(rule())
+                            .child(UNREAD_LINE)
+                            .child(rule()),
+                    )
+                    .child(message)
+                    .into_any_element()
+            }
         }
     }
 
@@ -2151,6 +2282,46 @@ impl Render for ThreadView {
                     cx,
                 )
                 .child(self.selection.finish())
+                .children((!self.at_newest()).then(|| {
+                    // Over the list's lower right corner while the newest
+                    // message is out of view.
+                    let unseen = self.unseen(cx);
+                    div()
+                        .id("jump-newest")
+                        .debug_selector(|| "jump-newest".to_owned())
+                        .absolute()
+                        .right(px(22.))
+                        .bottom(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(t.scaled(30.)))
+                        .min_w(px(t.scaled(30.)))
+                        .px(px(9.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(color(t.bg_elev))
+                        .border_1()
+                        .border_color(color(t.border))
+                        .shadow_md()
+                        .cursor_pointer()
+                        .text_size(px(t.scaled(13.)))
+                        .text_color(color(t.text))
+                        .hover(|style| style.bg(color(t.bg_hover)))
+                        .child("\u{2193}")
+                        .children((unseen > 0).then(|| {
+                            div()
+                                .px(px(5.))
+                                .rounded_full()
+                                .bg(color(t.accent))
+                                .text_color(gpui::white())
+                                .text_size(px(t.scaled(11.)))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(unseen_label(unseen))
+                        }))
+                        .tooltip(|window, cx| Tooltip::new(JUMP_TIP).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.go_to_newest(cx)))
+                }))
                 .into_any_element()
             }
         };
@@ -2245,6 +2416,7 @@ impl Render for ThreadView {
                 panel.min_w(px(t.scaled(190.))).children(
                     menu_items(&chat, &message, now)
                         .into_iter()
+                        .chain(selection_items(self.selection.is_any()))
                         .enumerate()
                         .map(|(n, item)| {
                             div()
@@ -4406,6 +4578,165 @@ mod tests {
             Some(format!("message {top}").as_str())
         );
         assert_eq!(lines.last().copied(), Some("message"));
+    }
+
+    fn thread_view(vcx: &mut gpui::VisualTestContext) -> Entity<ThreadView> {
+        vcx.update(|window, cx| {
+            window
+                .root::<gpui_component::Root>()
+                .flatten()
+                .map(|root| {
+                    root.read(cx)
+                        .view()
+                        .clone()
+                        .downcast::<ThreadView>()
+                        .unwrap()
+                })
+                .unwrap()
+        })
+    }
+
+    #[gpui::test]
+    fn a_line_stands_above_the_first_message_that_was_unread(cx: &mut TestAppContext) {
+        let (_f, _thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let line = vcx.debug_bounds("unread-line").expect("the line is drawn");
+        let first = vcx.debug_bounds("bubble-m0238").expect("the first unread");
+        let before = vcx.debug_bounds("bubble-m0237").expect("the last read");
+        assert!(line.bottom() <= first.top(), "{line:?} {first:?}");
+        assert!(line.top() >= before.bottom(), "{line:?} {before:?}");
+    }
+
+    #[gpui::test]
+    fn a_button_goes_to_the_newest_message_and_counts_what_came_meanwhile(cx: &mut TestAppContext) {
+        let (f, thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        // At the newest message there is nothing to go to.
+        assert!(vcx.debug_bounds("jump-newest").is_none());
+        let frame = vcx.debug_bounds("thread-list-frame").expect("the frame");
+        for _ in 0..4 {
+            vcx.simulate_event(gpui::ScrollEvent {
+                position: frame.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
+                ..Default::default()
+            });
+            draw_now(&mut vcx);
+        }
+        draw_now(&mut vcx);
+        let button = vcx
+            .debug_bounds("jump-newest")
+            .expect("the button shows when scrolled up");
+        let view = thread_view(&mut vcx);
+        assert_eq!(view.read_with(&vcx, |view, cx| view.unseen(cx)), 0);
+
+        // Two messages of others and one of mine come in. Mine is not
+        // counted.
+        let now = chrono::Utc::now().timestamp_millis();
+        f.deliver(
+            "c1",
+            json!({"id": "new-1", "senderID": "x", "text": "one", "timestamp": now}),
+        );
+        f.deliver("c1", json!({"id": "new-2", "senderID": "me", "isSender": true, "text": "mine", "timestamp": now + 1}));
+        f.deliver(
+            "c1",
+            json!({"id": "new-3", "senderID": "x", "text": "three", "timestamp": now + 2}),
+        );
+        until(&mut vcx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:new-3")
+        });
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        assert_eq!(view.read_with(&vcx, |view, cx| view.unseen(cx)), 2);
+        assert!(
+            vcx.debug_bounds("bubble-new-3").is_none(),
+            "still scrolled up"
+        );
+
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        assert!(vcx.debug_bounds("bubble-new-3").is_some(), "at the newest");
+        assert!(vcx.debug_bounds("jump-newest").is_none());
+        assert_eq!(view.read_with(&vcx, |view, cx| view.unseen(cx)), 0);
+    }
+
+    #[gpui::test]
+    fn all_the_loaded_text_of_a_chat_can_be_selected_and_copied_with_names(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, thread, window) = long_chat(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let view = thread_view(&mut vcx);
+        let loaded = thread.read_with(&vcx, |t, _| {
+            t.items()
+                .iter()
+                .filter(|item| matches!(item, ThreadItem::Message(_)))
+                .count()
+        });
+        // Nothing is selected: copying with names is not offered.
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_menu("m0239", (1.0, 2.0), cx);
+                assert_eq!(
+                    view.selection_entries(window, cx)
+                        .into_iter()
+                        .map(|item| item.action)
+                        .collect::<Vec<_>>(),
+                    [Action::SelectAll]
+                );
+                view.choose(Action::SelectAll, window, cx);
+                assert_eq!(view.popup(), None);
+            })
+        });
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        let lines: Vec<&str> = selected.lines().collect();
+        assert_eq!(lines.len(), loaded);
+        assert_eq!(lines.last().copied(), Some("message 239"));
+        assert!(vcx.update(gpui_base::TextSelection::has_selection));
+
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_menu("m0239", (1.0, 2.0), cx);
+                assert_eq!(
+                    view.selection_entries(window, cx)
+                        .into_iter()
+                        .map(|item| item.action)
+                        .collect::<Vec<_>>(),
+                    [Action::CopyWithNames, Action::SelectAll]
+                );
+                view.choose(Action::CopyWithNames, window, cx);
+            })
+        });
+        let copied = vcx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("something was copied");
+        let copied: Vec<&str> = copied.lines().collect();
+        assert_eq!(copied.len(), loaded);
+        let last = copied.last().copied().unwrap();
+        assert!(
+            last.starts_with('[') && last.ends_with("] Sam: message 239"),
+            "{last}"
+        );
+
+        // A press in the chat lets the selection go.
+        let bubble = vcx.debug_bounds("bubble-m0239").expect("a message");
+        vcx.simulate_click(
+            gpui::point(bubble.right() + px(30.), bubble.center().y),
+            gpui::Modifiers::default(),
+        );
+        draw_now(&mut vcx);
+        draw_now(&mut vcx);
+        assert_eq!(vcx.update(gpui_base::TextSelection::selected_text), "");
     }
 
     #[gpui::test]

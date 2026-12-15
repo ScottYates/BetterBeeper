@@ -61,6 +61,14 @@ impl Ordinals {
     }
 }
 
+/// Selected text as it is copied with names: a line for each message that
+/// says when it was written and by whom, then its text.
+pub fn with_names<'a>(said: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> String {
+    said.map(|(who, when, text)| format!("[{when}] {who}: {text}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A selection with its ends in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -121,15 +129,15 @@ impl Span {
         (from < to || (here != first && here != last)).then_some(from..to.max(from))
     }
 
-    /// The selected text. `lines_at` gives the lines of the message
-    /// standing at an index, or nothing for a row that has no text of its
-    /// own, such as a day's heading.
-    pub fn text(&self, lines_at: impl Fn(usize) -> Option<Vec<String>>) -> String {
-        let mut out: Vec<String> = Vec::new();
+    /// The selected text of each message, with where the message stands.
+    /// A message none of whose text is selected is left out.
+    pub fn parts(&self, lines_at: impl Fn(usize) -> Option<Vec<String>>) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
         for index in self.start_at..=self.end_at {
             let Some(lines) = lines_at(index) else {
                 continue;
             };
+            let mut chosen: Vec<&str> = Vec::new();
             for (line, text) in lines.iter().enumerate() {
                 let Some(part) = self.part_of(index, line as u32, text.len()) else {
                     continue;
@@ -142,10 +150,24 @@ impl Span {
                     }
                     at
                 };
-                out.push(text[floor(part.start)..floor(part.end)].to_owned());
+                chosen.push(&text[floor(part.start)..floor(part.end)]);
+            }
+            if !chosen.is_empty() {
+                out.push((index, chosen.join("\n")));
             }
         }
-        out.join("\n")
+        out
+    }
+
+    /// The selected text. `lines_at` gives the lines of the message
+    /// standing at an index, or nothing for a row that has no text of its
+    /// own, such as a day's heading.
+    pub fn text(&self, lines_at: impl Fn(usize) -> Option<Vec<String>>) -> String {
+        self.parts(lines_at)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -245,5 +267,48 @@ mod tests {
         // An end that falls inside a character is moved before it.
         let cut = Span::between(place(3, 0, 6), place(3, 0, 8), index).unwrap();
         assert_eq!(cut.text(lines), "h");
+    }
+
+    #[test]
+    fn the_selected_text_is_given_message_by_message() {
+        let span = Span {
+            start: Place {
+                message: 1,
+                line: 0,
+                at: 2,
+            },
+            end: Place {
+                message: 3,
+                line: 1,
+                at: 3,
+            },
+            start_at: 4,
+            end_at: 7,
+        };
+        let lines_at = |index: usize| match index {
+            4 => Some(vec!["alpha".to_owned()]),
+            // A day's heading, and a message that is a picture only.
+            5 => None,
+            6 => Some(vec![]),
+            7 => Some(vec!["one".to_owned(), "two two".to_owned()]),
+            _ => Some(vec!["beyond".to_owned()]),
+        };
+        assert_eq!(
+            span.parts(lines_at),
+            [(4, "pha".to_owned()), (7, "one\ntwo".to_owned())]
+        );
+        assert_eq!(span.text(lines_at), "pha\none\ntwo");
+    }
+
+    #[test]
+    fn text_copied_with_names_says_who_and_when_for_each_message() {
+        let said = [
+            ("Ana", "Dec 15, 10:02", "hello"),
+            ("Me", "Dec 15, 10:03", "two\nlines"),
+        ];
+        assert_eq!(
+            with_names(said.iter().map(|(who, when, text)| (*who, *when, *text))),
+            "[Dec 15, 10:02] Ana: hello\n[Dec 15, 10:03] Me: two\nlines"
+        );
     }
 }

@@ -59,6 +59,9 @@ struct State {
     /// What was selected when a click with Shift held began. The click
     /// extends this.
     held: Option<(Place, Place)>,
+    /// All of the chat was selected from the menu. The library has no
+    /// ends for that; it is only told that there is a selection.
+    all: bool,
     /// Where the library's points are counted from.
     origin: Point<Pixels>,
     lines_at: Option<LinesAt>,
@@ -204,6 +207,29 @@ impl Selection {
             },
             cx,
         );
+        // The library lets go of what was selected from the menu at a
+        // press or at Escape, and says so here.
+        handle.clear_with(
+            {
+                let state = state.clone();
+                let window = window.window_handle();
+                move |cx: &mut App| {
+                    let had = {
+                        let mut state = state.borrow_mut();
+                        let had = state.all;
+                        if had {
+                            state.all = false;
+                            state.chosen = None;
+                        }
+                        had
+                    };
+                    if had {
+                        _ = window.update(cx, |_, window, _| window.refresh());
+                    }
+                }
+            },
+            cx,
+        );
         let refresh = Rc::new(handle.refresh_window_on_change(window, cx));
         Selection {
             state,
@@ -246,11 +272,14 @@ impl Selection {
         let mut state = self.state.borrow_mut();
         let before = state.chosen;
         match snapshot {
+            None if state.all && self.handle.has_local_selection(cx) => {}
             None => {
+                state.all = false;
                 state.chosen = None;
                 state.keys = (None, None);
             }
             Some(snapshot) => {
+                state.all = false;
                 let key = |end: gpui_base::TextSelectionEndpoint| {
                     end.content_key().map(TextSelectionContentKey::value)
                 };
@@ -284,6 +313,7 @@ impl Selection {
     pub fn forget(&self) {
         let mut state = self.state.borrow_mut();
         state.chosen = None;
+        state.all = false;
         state.keys = (None, None);
         state.keys_at = None;
         state.held = None;
@@ -316,6 +346,52 @@ impl Selection {
     pub fn finish(&self) -> Finish {
         Finish {
             selection: self.clone(),
+        }
+    }
+
+    /// Selects the text of every message from `first` to `last`, which
+    /// are message ids.
+    pub fn select_all(&self, first: &str, last: &str, window: &mut Window, cx: &mut App) {
+        // A selection made with the pointer goes first: the library
+        // would report it on.
+        gpui_base::TextSelection::clear(window, cx);
+        {
+            let mut state = self.state.borrow_mut();
+            let (first, last) = (state.numbers.of(first), state.numbers.of(last));
+            state.chosen = Some((
+                Place {
+                    message: first,
+                    line: 0,
+                    at: 0,
+                },
+                Place {
+                    message: last,
+                    line: u32::MAX,
+                    at: u32::MAX,
+                },
+            ));
+            state.all = true;
+            state.held = None;
+        }
+        self.handle.set_local_selection(true, cx);
+        window.refresh();
+    }
+
+    /// Whether any text of the list is selected.
+    pub fn is_any(&self) -> bool {
+        self.state.borrow().span().is_some()
+    }
+
+    /// The selected text of each message, with where the message stands
+    /// in the chat.
+    pub fn parts(&self, cx: &App) -> Vec<(usize, String)> {
+        let (span, lines_at) = {
+            let state = self.state.borrow();
+            (state.span(), state.lines_at.clone())
+        };
+        match (span, lines_at) {
+            (Some(span), Some(lines_at)) => span.parts(|index| lines_at(index, cx)),
+            _ => Vec::new(),
         }
     }
 

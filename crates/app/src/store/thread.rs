@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::session::Session;
 use crate::model::composer::{self, PendingAttachment};
 use crate::model::message_menu::{self, Arrow, EditStep};
-use crate::model::thread::{ThreadItem, items, renderable};
+use crate::model::thread::{ThreadItem, first_unread, items, renderable};
 
 /// How many older messages one scroll to the top asks for.
 pub const OLDER_PAGE: usize = 50;
@@ -84,6 +84,10 @@ pub struct ThreadStore {
     not_editable: Option<String>,
     /// A message the view is asked to scroll to.
     jump: Option<String>,
+    /// How many messages the chat had unread when it was opened, until the
+    /// line for them has been placed.
+    unread_at_open: u32,
+    unread_from: Option<String>,
     lit: Option<String>,
     /// Counts jumps, so an earlier one does not put out a later light.
     jumps: u64,
@@ -165,6 +169,8 @@ impl ThreadStore {
             sends: 0,
             not_editable: None,
             jump: None,
+            unread_at_open: 0,
+            unread_from: None,
             lit: None,
             jumps: 0,
         }
@@ -412,6 +418,12 @@ impl ThreadStore {
             .ok();
         })
         .detach();
+    }
+
+    /// The message the "New messages" line goes above: the first one that
+    /// was not read when the chat was opened.
+    pub fn unread_from(&self) -> Option<&str> {
+        self.unread_from.as_deref()
     }
 
     /// The message the view was asked to show, once.
@@ -1109,6 +1121,8 @@ impl ThreadStore {
                 Some(chat_id) => self.begin_open(chat_id, cx),
                 None => {
                     self.opening += 1;
+                    self.unread_from = None;
+                    self.unread_at_open = 0;
                     self.chat_id = None;
                     self.status = ThreadStatus::Empty;
                     self.has_more = false;
@@ -1208,6 +1222,13 @@ impl ThreadStore {
         self.has_more = false;
         self.loading_older = false;
         self.drawn_from = None;
+        self.unread_from = None;
+        self.unread_at_open = self
+            .session
+            .read(cx)
+            .state()
+            .chat(&chat_id)
+            .map_or(0, |chat| chat.unread());
         self.rebuild(cx);
         self.status = if self.items.is_empty() {
             ThreadStatus::Loading
@@ -1664,6 +1685,7 @@ impl ThreadStore {
             record,
         );
         if self.drawn_from == Some(version) {
+            self.place_unread_line(cx);
             return;
         }
         self.rebuilds += 1;
@@ -1678,6 +1700,19 @@ impl ThreadStore {
             self.items = fresh;
             cx.notify();
         }
+        self.place_unread_line(cx);
+    }
+
+    /// Places the line above the first message that was unread when the
+    /// chat was opened, once the chat's newest messages are here. It stays
+    /// there until another chat is opened.
+    fn place_unread_line(&mut self, cx: &mut Context<Self>) {
+        if self.unread_at_open == 0 || !(self.caught_up || self.reread) || self.items.is_empty() {
+            return;
+        }
+        self.unread_from = first_unread(&self.items, self.unread_at_open);
+        self.unread_at_open = 0;
+        cx.notify();
     }
 }
 
@@ -1738,6 +1773,48 @@ pub(crate) mod tests {
         until(cx, &session, |s| {
             s.state().chat("c1").is_some_and(|c| c.unread() == 0)
         });
+    }
+
+    #[gpui::test]
+    fn a_chat_opened_with_unread_messages_says_where_they_begin(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        // Two were unread: the line goes above the older of them.
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            Some("m0238".to_owned())
+        );
+        // It stays there when the chat has been marked read.
+        until(cx, &session, |s| {
+            s.state().chat("c1").is_some_and(|c| c.unread() == 0)
+        });
+        f.deliver("c1", json!({"id": "new-1", "senderID": "x", "text": "fresh", "timestamp": chrono::Utc::now().timestamp_millis()}));
+        until(cx, &thread, |t| {
+            t.items().iter().any(|i| i.key() == "msg:new-1")
+        });
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            Some("m0238".to_owned())
+        );
+        // A chat with nothing unread has no line, and coming back to the
+        // first one, now read, has none either.
+        thread.update(cx, |t, cx| t.open("c2", cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            None
+        );
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            None
+        );
     }
 
     #[gpui::test]

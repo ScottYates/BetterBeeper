@@ -22,6 +22,10 @@ pub enum Action {
     Edit,
     DeleteForEveryone,
     CopyId,
+    /// Selects the text of every message of the chat that is loaded.
+    SelectAll,
+    /// Copies the selected text with who wrote each message and when.
+    CopyWithNames,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +66,25 @@ pub fn menu_items(chat: &Chat, message: &Message, now_ms: i64) -> Vec<Item> {
         });
     }
     items.push(item("Copy message ID", Action::CopyId));
+    items
+}
+
+pub const SELECT_ALL_LABEL: &str = "Select all in this chat";
+pub const COPY_WITH_NAMES_LABEL: &str = "Copy selection with names and times";
+
+/// The entries about selected text, which close the menu of any message.
+/// Copying with names is offered while text is selected.
+pub fn selection_items(selected: bool) -> Vec<Item> {
+    let item = |label: &str, action| Item {
+        label: label.to_owned(),
+        action,
+        danger: false,
+    };
+    let mut items = Vec::new();
+    if selected {
+        items.push(item(COPY_WITH_NAMES_LABEL, Action::CopyWithNames));
+    }
+    items.push(item(SELECT_ALL_LABEL, Action::SelectAll));
     items
 }
 
@@ -372,6 +395,18 @@ pub fn with_reaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_with_names_is_offered_while_text_is_selected() {
+        let labels = |selected| -> Vec<String> {
+            selection_items(selected)
+                .into_iter()
+                .map(|item| item.label)
+                .collect()
+        };
+        assert_eq!(labels(false), [SELECT_ALL_LABEL]);
+        assert_eq!(labels(true), [COPY_WITH_NAMES_LABEL, SELECT_ALL_LABEL]);
+    }
 
     fn chat(value: Value) -> Chat {
         serde_json::from_value(value).unwrap()

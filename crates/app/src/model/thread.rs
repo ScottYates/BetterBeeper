@@ -23,6 +23,20 @@ use super::format::{day_key, day_label, file_size, full_time, hue_for, initials,
 pub const DELETED_TEXT: &str = "This message was deleted";
 pub const MISSING_TEXT: &str = "Attachment could not be downloaded";
 pub const EMPTY_TEXT: &str = "No messages here yet.";
+pub const UNREAD_LINE: &str = "New messages";
+pub const JUMP_TIP: &str = "Go to the newest message";
+/// Who wrote a message of the user's own, in text copied with names.
+pub const OWN_NAME: &str = "Me";
+pub const UNKNOWN_NAME: &str = "Unknown";
+
+/// The count on the button that goes to the newest message.
+pub fn unseen_label(count: usize) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
+}
 pub const EARLIER_TEXT: &str = "Scroll up for earlier messages";
 pub const LOADING_TEXT: &str = "Loading messages\u{2026}";
 pub const FAILED_TEXT: &str = "Could not load messages. Beeper may still be indexing this chat.";
@@ -53,6 +67,35 @@ impl ThreadItem {
             ThreadItem::Message(row) => row.signature,
         }
     }
+}
+
+/// The message the "New messages" line goes above when a chat is opened
+/// with `unread` messages not read: counted back from the newest over the
+/// messages of others. Above the oldest of them that is loaded when there
+/// are fewer.
+pub fn first_unread(items: &[ThreadItem], unread: u32) -> Option<String> {
+    items
+        .iter()
+        .rev()
+        .filter_map(|item| match item {
+            ThreadItem::Message(row) if !row.outgoing => Some(&row.id),
+            _ => None,
+        })
+        .take(unread as usize)
+        .last()
+        .cloned()
+}
+
+/// How many messages of others stand after the item with key `seen`, the
+/// last one that was in view at the end of the chat.
+pub fn unseen_after(items: &[ThreadItem], seen: Option<&str>) -> usize {
+    let Some(at) = seen.and_then(|seen| items.iter().position(|item| item.key() == seen)) else {
+        return 0;
+    };
+    items[at + 1..]
+        .iter()
+        .filter(|item| matches!(item, ThreadItem::Message(row) if !row.outgoing))
+        .count()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -665,6 +708,48 @@ mod tests {
         // The chat's own network is not said again; a message that names
         // none gets none; the user's own has no picture to put one on.
         assert_eq!(badges, [None, Some("WhatsApp".to_owned()), None, None]);
+    }
+
+    #[test]
+    fn the_first_unread_message_is_counted_back_over_those_of_others() {
+        let c = chat(json!({"id": "g", "type": "group"}));
+        let at = |n: u32| format!("2026-12-10T22:{n:02}:00Z");
+        let list = [
+            msg(json!({"id": "1", "senderID": "a", "text": "one", "timestamp": at(0)})),
+            msg(json!({"id": "2", "senderID": "a", "text": "two", "timestamp": at(1)})),
+            msg(
+                json!({"id": "3", "senderID": "me", "isSender": true, "text": "mine", "timestamp": at(2)}),
+            ),
+            msg(json!({"id": "4", "senderID": "a", "text": "four", "timestamp": at(3)})),
+        ];
+        let got = items(&c, &list, &State::new(), now());
+        assert_eq!(first_unread(&got, 0), None);
+        assert_eq!(first_unread(&got, 1).as_deref(), Some("4"));
+        // My own message between them is not one of the unread.
+        assert_eq!(first_unread(&got, 2).as_deref(), Some("2"));
+        // More unread than are loaded: the line goes above the oldest one.
+        assert_eq!(first_unread(&got, 9).as_deref(), Some("1"));
+        assert_eq!(first_unread(&[], 3), None);
+    }
+
+    #[test]
+    fn the_messages_not_yet_seen_are_those_of_others_after_the_last_seen_one() {
+        let c = chat(json!({"id": "g", "type": "group"}));
+        let at = |n: u32| format!("2026-12-10T22:{n:02}:00Z");
+        let list = [
+            msg(json!({"id": "1", "senderID": "a", "text": "one", "timestamp": at(0)})),
+            msg(json!({"id": "2", "senderID": "a", "text": "two", "timestamp": at(1)})),
+            msg(
+                json!({"id": "3", "senderID": "me", "isSender": true, "text": "mine", "timestamp": at(2)}),
+            ),
+            msg(json!({"id": "4", "senderID": "a", "text": "four", "timestamp": at(3)})),
+        ];
+        let got = items(&c, &list, &State::new(), now());
+        assert_eq!(unseen_after(&got, Some("msg:1")), 2);
+        assert_eq!(unseen_after(&got, Some("msg:4")), 0);
+        // The last seen one is gone: nothing is counted.
+        assert_eq!(unseen_after(&got, Some("msg:x")), 0);
+        assert_eq!(unseen_after(&got, None), 0);
     }
 
     #[test]
