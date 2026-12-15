@@ -17,6 +17,7 @@ pub mod new_chat;
 pub mod notify;
 pub mod participants;
 pub mod picture_menu;
+pub mod player;
 pub mod results_window;
 pub mod search;
 pub mod settings;

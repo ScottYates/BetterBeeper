@@ -61,6 +61,15 @@ pub fn run() {
         let outcome = bb_core::update_apply::apply(&handover, &bb_core::update_apply::ThisMachine);
         std::process::exit(outcome.code);
     }
+    // Started to try the video library: a clip is played with no window,
+    // and the outcome is the exit code.
+    if let Some((clip, folder)) = platform::mpv_source::self_test_from_args(&args) {
+        std::process::exit(if platform::mpv_source::self_test(&clip, &folder) {
+            0
+        } else {
+            1
+        });
+    }
     startup::mark("process");
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
         Ok((backend, events)) => {
@@ -102,6 +111,9 @@ pub fn run_with(
         startup::mark("application running");
         gpui_component::init(cx);
         startup::mark("components ready");
+        // Videos opened from a chat are played in the app's own player,
+        // with the copy of libmpv that is unpacked to the data folder.
+        ui::player::install(backend.service().dirs().data.clone(), cx);
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
         let thread = cx.new(|cx| store::thread::ThreadStore::new(session.clone(), cx));
         store::live::pump(events, session.clone(), thread.clone(), cx);
@@ -222,6 +234,7 @@ pub fn run_with(
                     let state = ui::window::state_of(window);
                     session_for_close.update(cx, |session, _| session.window_closing(state));
                     ui::viewer::close(cx);
+                    ui::player::close(cx);
                     ui::results::close(cx);
                     true
                 });

@@ -612,6 +612,7 @@ impl Render for SettingsDialog {
             ))
             .child(hint(UPDATES_HINT, &t))
             .child(about)
+            .child(hint(crate::model::settings::MPV_NOTE, &t))
             .children((!update_text.is_empty()).then(|| hint(update_text, &t)));
 
         let saving = self.session.read(cx).dialog_save().clone();

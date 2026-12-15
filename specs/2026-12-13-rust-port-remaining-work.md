@@ -92,6 +92,7 @@ publish; their tags stay.
 | rc.49 | Retry and Delete on a failed send, a small picture on the chip of a waiting picture, compact rows, Settings says "Saved" before it closes |
 | rc.50 | A click on a reply quote reaches a message that is not loaded; a far message is read towards a thousand messages at a time |
 | rc.51 | "Minimize to the notification area": an icon with the unread count that a minimized window goes to |
+| rc.52 | Videos play in a player window of the app, through libmpv carried in the program |
 
 ## Stage 3: composer
 
@@ -1356,3 +1357,33 @@ CI. From the review, not fixed:
   comes back maximized; no dead icon is left after Quit, after closing
   the window and after "Restart and install"; the taskbar button has
   its count again after the window comes back.
+
+rc.52, the video player.
+- mpv does the playing: `platform/mpv.rs` loads libmpv from a file,
+  hands it the video, and fetches each picture through mpv's software
+  render interface, scaled by mpv to at most 1280 by 720. The sound is
+  mpv's own.
+- The Windows program carries libmpv packed with gzip (about 43 MB of
+  the program; the library is 103 MB unpacked). It is unpacked to
+  `mpv/<id>/libmpv-2.dll` in the app's data folder at the first video.
+  A `libmpv-2.dll` beside the program is used in its place.
+- Which libmpv is carried is pinned in `tools/rust-mpv/pin.txt`:
+  zhongfly/mpv-winbuild release 2026-12-15-412645e6e2, the LGPL package
+  for x86_64, with the SHA-256 of the package and of the library. The
+  release workflow stops when either differs.
+- Before a release is published the built program unpacks the library
+  it carries and plays the test clip through it on the Windows runner
+  (`--video-selftest`), without sound and without a window.
+- Played here: mp4, mov, m4v, webm, mkv, avi, opened from a chat. Sound
+  files still go to the system's app.
+- Run here on Linux against Ubuntu's libmpv 0.37: the bridge, the
+  player window, and a build that carries a library. Not run on a
+  Windows desktop: the window with real pictures and sound.
+Not done:
+- Pictures are decoded and scaled on the processor. A large video on a
+  slow machine may not keep up. mpv can decode on the graphics card
+  with a setting that was not turned on, since it could not be tried.
+- zhongfly's builds may be removed from GitHub after some weeks. The
+  release workflow then stops and says to pin a newer build.
+- No subtitles, no choice of sound track, no speed setting, no
+  remembered volume.

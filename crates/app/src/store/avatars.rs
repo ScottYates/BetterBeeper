@@ -43,15 +43,33 @@ pub const NOT_FOUND_TEXT: &str =
 /// How often a file that could not be found is asked for again.
 pub const TRIES: u8 = 3;
 
-/// Opens a file in the system's app for it, or shows it in its folder.
+/// What plays a video in the app itself, when the app has a player. It
+/// says whether it took the file.
+pub struct PlayHere(pub std::rc::Rc<Play>);
+
+/// Takes a file to play, and says whether it did.
+pub type Play = dyn Fn(&std::path::Path, &mut gpui::App) -> bool;
+
+impl gpui::Global for PlayHere {}
+
+/// Opens a file in the app's player or the system's app for it, or shows
+/// it in its folder.
 fn system_open(
     action: OpenAction,
     path: &std::path::Path,
     cx: &mut gpui::App,
 ) -> Result<(), String> {
     match action {
-        OpenAction::Launch => open::that_detached(path)
-            .map_err(|error| format!("Could not open {}: {error}", path.display())),
+        OpenAction::Launch => {
+            // A video goes to the app's own player when there is one and
+            // it can play. Otherwise to the system's app, as before.
+            let play = cx.try_global::<PlayHere>().map(|hook| hook.0.clone());
+            if play.is_some_and(|play| play(path, cx)) {
+                return Ok(());
+            }
+            open::that_detached(path)
+                .map_err(|error| format!("Could not open {}: {error}", path.display()))
+        }
         // The platform selects the file through its own API: no command
         // line is built from the path.
         OpenAction::Reveal => {

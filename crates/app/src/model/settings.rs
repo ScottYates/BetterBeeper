@@ -24,6 +24,8 @@ pub const DRAG_SPEEDS: [(f32, &str); 5] = [
     (2.0, "Double"),
     (3.0, "Triple"),
 ];
+/// Who plays the videos, and under which licence, as About says it.
+pub const MPV_NOTE: &str = "Videos are played by mpv (mpv.io), used as a library under the LGPL. A libmpv-2.dll placed beside the program is used in its place.";
 pub const TRAY_LABEL: &str = "Minimize to the notification area";
 pub const TRAY_HINT: &str = "Shows an icon beside the clock with the unread count. A minimized window leaves the taskbar; a click on the icon brings it back.";
 pub const COMPACT_LABEL: &str = "Compact rows in the chat list and in chats";

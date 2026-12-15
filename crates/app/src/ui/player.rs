@@ -1,0 +1,662 @@
+//! The video player: a window that plays one file. mpv does the playing
+//! (`platform::mpv`); this window draws the pictures it hands over and
+//! has the few controls: play and pause, a bar to go to a place, the
+//! sound, and full screen. What the keys do and how times are written is
+//! in `model::player`.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext as _, Context, FocusHandle, FontWeight, Global, InteractiveElement,
+    IntoElement, ParentElement, PlatformDisplay, Render, RenderImage, StatefulInteractiveElement,
+    Styled, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px,
+};
+
+use crate::model::player::{
+    AGAIN_GLYPH, Key, LOADING_TEXT, MUTED_GLYPH, PAUSE_GLYPH, PLAY_GLYPH, SOUND_GLYPH, failed_text,
+    fitted, key, place_at, played_share, times,
+};
+use crate::platform::mpv::{Library, Options, Player};
+use crate::ui::theme::{color, tokens};
+
+/// The largest picture fetched from mpv. A larger video is scaled down
+/// to this by mpv, which keeps the work of fetching and drawing each
+/// picture small.
+const LARGEST: (u32, u32) = (1280, 720);
+/// How often the place in the file is read for the bar.
+const TICK: Duration = Duration::from_millis(250);
+/// The height of the bar of controls, and the room at its sides.
+const BAR: f32 = 44.0;
+const PAD: f32 = 14.0;
+
+pub struct PlayerView {
+    name: String,
+    /// The file being played. Nothing when it could not be opened.
+    player: Option<Player>,
+    failed: Option<String>,
+    /// The newest picture, and its size in dots.
+    picture: Option<(Arc<RenderImage>, (u32, u32))>,
+    position: f64,
+    duration: Option<f64>,
+    paused: bool,
+    ended: bool,
+    muted: bool,
+    /// The window's inside, as of the last draw.
+    stage: (f32, f32),
+    focus: FocusHandle,
+}
+
+impl PlayerView {
+    /// Opens a file with a loaded libmpv, or with the reason there is
+    /// none. `silent` plays no sound, for tests.
+    pub fn new(
+        library: Result<Arc<Library>, String>,
+        path: &Path,
+        name: String,
+        silent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // mpv says from a thread of its own that a picture is ready. The
+        // word is carried over to the app's thread, which fetches it.
+        let (told, mut fresh) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let opened = library.and_then(|library| {
+            Player::open(
+                library,
+                path,
+                Options {
+                    largest: LARGEST,
+                    silent,
+                    paused: false,
+                },
+                move || {
+                    let _ = told.send(());
+                },
+            )
+        });
+        let (player, failed) = match opened {
+            Ok(player) => (Some(player), None),
+            Err(why) => (None, Some(why)),
+        };
+        cx.spawn(async move |this, cx| {
+            while fresh.recv().await.is_some() {
+                if this.update(cx, |this, cx| this.take_picture(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        // The place in the file, for the bar.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update(cx, |this, cx| this.read_state(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let size = window.viewport_size();
+        PlayerView {
+            name,
+            player,
+            failed,
+            picture: None,
+            position: 0.0,
+            duration: None,
+            paused: false,
+            ended: false,
+            muted: false,
+            stage: (f32::from(size.width), f32::from(size.height)),
+            focus,
+        }
+    }
+
+    /// Takes the newest picture from mpv. What the window kept of the
+    /// one before is let go.
+    fn take_picture(&mut self, cx: &mut Context<Self>) {
+        let Some(frame) = self.player.as_ref().and_then(Player::take_frame) else {
+            return;
+        };
+        let size = (frame.width, frame.height);
+        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) else {
+            return;
+        };
+        let picture = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+        if let Some((old, _)) = self.picture.replace((picture, size)) {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+
+    fn read_state(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        let now = (
+            player.position(),
+            player.duration(),
+            player.paused(),
+            player.ended(),
+            player.muted(),
+        );
+        if now
+            != (
+                self.position,
+                self.duration,
+                self.paused,
+                self.ended,
+                self.muted,
+            )
+        {
+            (
+                self.position,
+                self.duration,
+                self.paused,
+                self.ended,
+                self.muted,
+            ) = now;
+            cx.notify();
+        }
+    }
+
+    pub fn has_picture(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    pub fn picture_size(&self) -> Option<(u32, u32)> {
+        self.picture.as_ref().map(|(_, size)| *size)
+    }
+
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn position(&self) -> f64 {
+        self.position
+    }
+
+    pub fn duration(&self) -> Option<f64> {
+        self.duration
+    }
+
+    /// Plays, or pauses. At the end of the file it starts again.
+    pub fn play_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        if self.ended || player.ended() {
+            player.seek_to(0.0);
+            player.set_paused(false);
+        } else {
+            player.set_paused(!player.paused());
+        }
+        self.read_state(cx);
+    }
+
+    pub fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.seek_by(seconds);
+        }
+        self.read_state(cx);
+    }
+
+    /// Goes to the place a press on the bar asks for: `at` is how far
+    /// along the bar it was, from 0 to 1.
+    pub fn seek_on_bar(&mut self, at: f32, cx: &mut Context<Self>) {
+        if let (Some(player), Some(place)) = (&self.player, place_at(at, self.duration)) {
+            player.seek_to(place);
+        }
+        self.read_state(cx);
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.set_muted(!player.muted());
+        }
+        self.read_state(cx);
+    }
+
+    pub fn change_volume(&mut self, by: f64, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.set_volume(player.volume() + by);
+            // Turning the sound up is asking for sound.
+            if by > 0.0 {
+                player.set_muted(false);
+            }
+        }
+        self.read_state(cx);
+    }
+
+    pub fn key(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match key(name) {
+            Some(Key::Close) if window.is_fullscreen() => window.toggle_fullscreen(),
+            Some(Key::Close) => window.remove_window(),
+            Some(Key::PlayPause) => self.play_pause(cx),
+            Some(Key::Seek(seconds)) => self.seek_by(seconds, cx),
+            Some(Key::Volume(by)) => self.change_volume(by, cx),
+            Some(Key::Mute) => self.toggle_mute(cx),
+            Some(Key::FullScreen) => window.toggle_fullscreen(),
+            None => return false,
+        }
+        true
+    }
+
+    /// How far along the bar a point of the window is, from 0 to 1.
+    fn along_bar(&self, x: f32) -> f32 {
+        let width = (self.stage.0 - 2.0 * PAD).max(1.0);
+        ((x - PAD) / width).clamp(0.0, 1.0)
+    }
+}
+
+impl Render for PlayerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let size = window.viewport_size();
+        self.stage = (f32::from(size.width), f32::from(size.height));
+        // The pictures have the window above the controls.
+        let stage = (self.stage.0, (self.stage.1 - BAR - 10.0).max(1.0));
+        let note = |text: String| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(30.))
+                .text_color(gpui::white().opacity(0.8))
+                .child(text)
+        };
+        let shown = match (&self.failed, &self.picture) {
+            (Some(why), _) => note(failed_text(why))
+                .debug_selector(|| "player-failed".to_owned())
+                .into_any_element(),
+            (None, Some((picture, size))) => {
+                let (left, top, w, h) = fitted(*size, stage);
+                div()
+                    .debug_selector(|| "player-picture".to_owned())
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(w))
+                    .h(px(h))
+                    .child(crate::ui::gif::still(picture.clone(), 0.))
+                    .into_any_element()
+            }
+            (None, None) => note(LOADING_TEXT.to_owned()).into_any_element(),
+        };
+        let button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex_none()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(t.scaled(15.)))
+                .hover(|style| style.bg(gpui::white().opacity(0.14)))
+                .child(glyph)
+        };
+        let share = played_share(self.position, self.duration);
+        let bar = div()
+            .id("player-bar")
+            .debug_selector(|| "player-bar".to_owned())
+            .w_full()
+            .h(px(10.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    let at = this.along_bar(f32::from(event.position.x));
+                    this.seek_on_bar(at, cx);
+                }),
+            )
+            // Held and moved along the bar, the place follows.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(gpui::MouseButton::Left) {
+                    let at = this.along_bar(f32::from(event.position.x));
+                    this.seek_on_bar(at, cx);
+                }
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(gpui::white().opacity(0.25))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(share))
+                            .rounded(px(2.))
+                            .bg(color(t.accent)),
+                    ),
+            );
+        let controls = div()
+            .flex_none()
+            .px(px(PAD))
+            .pb(px(4.))
+            .bg(gpui::black())
+            .text_color(gpui::white())
+            .child(bar)
+            .child(
+                div()
+                    .h(px(BAR - 10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button(
+                            "player-play",
+                            if self.ended {
+                                AGAIN_GLYPH
+                            } else if self.paused {
+                                PLAY_GLYPH
+                            } else {
+                                PAUSE_GLYPH
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.play_pause(cx))),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "player-times".to_owned())
+                            .flex_none()
+                            .text_size(px(t.scaled(12.5)))
+                            .child(times(self.position, self.duration)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(t.scaled(12.5)))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui::white().opacity(0.7))
+                            .child(self.name.clone()),
+                    )
+                    .child(
+                        button(
+                            "player-mute",
+                            if self.muted { MUTED_GLYPH } else { SOUND_GLYPH },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
+                    )
+                    .child(
+                        button("player-full", "\u{26F6}")
+                            .on_click(|_, window, _| window.toggle_fullscreen()),
+                    ),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(gpui::black())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .id("player-stage")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    // A click on the picture plays or pauses; two make
+                    // the window fill the screen.
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        if event.click_count() >= 2 {
+                            // The first click of the two paused or played:
+                            // that is put back.
+                            this.play_pause(cx);
+                            window.toggle_fullscreen();
+                        } else {
+                            this.play_pause(cx);
+                        }
+                    }))
+                    .child(shown),
+            )
+            .child(controls)
+    }
+}
+
+/// The player window that is open, if one is. There is only ever one.
+#[derive(Default)]
+struct Open(Option<WindowHandle<PlayerView>>);
+
+impl Global for Open {}
+
+/// Where the app keeps its data, for the copy of libmpv it carries.
+struct DataFolder(PathBuf);
+
+impl Global for DataFolder {}
+
+/// Tells the player where the app's data folder is, and has videos that
+/// are opened from a chat played here. Until then none are.
+pub fn install(data: PathBuf, cx: &mut App) {
+    cx.set_global(DataFolder(data));
+    cx.set_global(crate::store::avatars::PlayHere(Rc::new(|path, cx| {
+        // On the display the app's window is on.
+        let display = cx
+            .active_window()
+            .and_then(|window| window.update(cx, |_, window, cx| window.display(cx)).ok())
+            .flatten()
+            .or_else(|| cx.primary_display());
+        open(path, display, cx)
+    })));
+}
+
+/// Closes the player if one is open.
+pub fn close(cx: &mut App) {
+    if let Some(old) = cx.default_global::<Open>().0.take() {
+        old.update(cx, |_, window, _| window.remove_window()).ok();
+    }
+}
+
+/// Plays a file in the player's window, on the display the app is on. A
+/// player that is already open is closed first. False when the file is
+/// not one the player plays, or mpv is not there to play it: the caller
+/// then opens it some other way.
+pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App) -> bool {
+    if !crate::model::player::played_here(path) {
+        return false;
+    }
+    let Some(data) = cx.try_global::<DataFolder>().map(|folder| folder.0.clone()) else {
+        return false;
+    };
+    // Loading the library the first time unpacks it, which takes a
+    // moment; it is loaded before the window is asked for, so that a
+    // machine without it never shows an empty player.
+    let library = match crate::platform::mpv_source::library(&data) {
+        Ok(library) => library,
+        Err(why) => {
+            eprintln!("{}: videos are not played here: {why}", crate::PRODUCT);
+            return false;
+        }
+    };
+    close(cx);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let bounds = display.as_ref().map(|display| {
+        // In the middle of the display, at a size that suits a video.
+        let area = display.visible_bounds();
+        let size = gpui::size(
+            px(960.).min(area.size.width * 0.9),
+            px(600.).min(area.size.height * 0.9),
+        );
+        WindowBounds::Windowed(gpui::Bounds::centered_at(area.center(), size))
+    });
+    let options = WindowOptions {
+        display_id: display.as_ref().map(|display| display.id()),
+        window_bounds: bounds,
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(name.clone().into()),
+            ..Default::default()
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        window_min_size: Some(gpui::size(px(320.), px(220.))),
+        ..Default::default()
+    };
+    let path = path.to_owned();
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| PlayerView::new(Ok(library), &path, name, false, window, cx))
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => {
+            cx.update(|cx| cx.default_global::<Open>().0 = Some(handle));
+        }
+        Err(error) => eprintln!(
+            "{}: the player could not be opened: {error:#}",
+            crate::PRODUCT
+        ),
+    })
+    .detach();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::platform::mpv::system_library;
+
+    /// Waits until the view is as asked, while its tasks keep running.
+    fn wait(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<PlayerView>,
+        what: &str,
+        done: impl Fn(&PlayerView) -> bool,
+    ) {
+        cx.executor().allow_parking();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            // The test's clock stands still by itself: the timer that
+            // reads the place in the file needs it moved.
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if window.read_with(cx, |view, _| done(view)).unwrap() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: not reached");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn clip() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/testdata/clip.mp4")
+    }
+
+    #[gpui::test]
+    fn a_video_plays_in_the_window_when_libmpv_is_installed(cx: &mut TestAppContext) {
+        let Ok(library) = Library::load(system_library()) else {
+            eprintln!("libmpv is not installed here: nothing is played");
+            return;
+        };
+        let window = cx.add_window(|window, cx| {
+            PlayerView::new(
+                Ok(library),
+                &clip(),
+                "clip.mp4".to_owned(),
+                true,
+                window,
+                cx,
+            )
+        });
+        // Pictures arrive and are drawn in the clip's shape.
+        wait(cx, window, "a picture", |view| view.has_picture());
+        assert_eq!(
+            window.read_with(cx, |view, _| view.picture_size()).unwrap(),
+            Some((160, 120))
+        );
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let picture = vcx
+            .debug_bounds("player-picture")
+            .expect("the picture is drawn");
+        let shape = f32::from(picture.size.width) / f32::from(picture.size.height);
+        assert!((shape - 160.0 / 120.0).abs() < 0.01, "{picture:?}");
+        // The length is known after a moment, and the bar says it.
+        wait(&mut vcx, window, "the length", |view| {
+            view.duration().is_some()
+        });
+        // Space pauses. A press in the middle of the bar goes there, and
+        // the left arrow then goes back towards the start.
+        vcx.simulate_keystrokes("space");
+        wait(&mut vcx, window, "paused", |view| view.paused());
+        window
+            .update(&mut vcx, |view, _, cx| view.seek_on_bar(0.5, cx))
+            .unwrap();
+        wait(&mut vcx, window, "the middle", |view| {
+            (view.position() - 1.0).abs() < 0.3
+        });
+        vcx.simulate_keystrokes("left");
+        wait(&mut vcx, window, "back at the start", |view| {
+            view.position() < 0.3
+        });
+        // Escape closes the window, and with it the player.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(window.read_with(&vcx, |_, _| ()).is_err());
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_played_says_why(cx: &mut TestAppContext) {
+        let window = cx.add_window(|window, cx| {
+            PlayerView::new(
+                Err("no library".to_owned()),
+                &clip(),
+                "clip.mp4".to_owned(),
+                true,
+                window,
+                cx,
+            )
+        });
+        assert_eq!(
+            window
+                .read_with(cx, |view, _| view.failed().map(str::to_owned))
+                .unwrap(),
+            Some("no library".to_owned())
+        );
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(vcx.debug_bounds("player-failed").is_some());
+        // The keys still work on a window with nothing to play.
+        vcx.simulate_keystrokes("space");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(window.read_with(&vcx, |_, _| ()).is_err());
+    }
+
+    #[gpui::test]
+    fn only_videos_are_taken_by_the_player(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            // No data folder is known yet: nothing is played here.
+            assert!(!open(&clip(), None, cx));
+            install(std::env::temp_dir(), cx);
+            assert!(!open(Path::new("photo.png"), None, cx));
+        });
+    }
+}

@@ -118,8 +118,52 @@ jobs:
             exit 1
           fi
 
+      # The program carries libmpv, which plays videos: the one build
+      # that tools/rust-mpv/pin.txt names, and nothing else.
+      - name: Fetch libmpv
+        id: mpv
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin() { grep -E "^$1=" tools/rust-mpv/pin.txt | head -n 1 | cut -d= -f2- | tr -d '\r'; }
+          tag=$(pin TAG); file=$(pin FILE); sha=$(pin SHA256); dll_sha=$(pin DLL_SHA256)
+          for value in "$tag" "$file" "$sha" "$dll_sha"; do
+            [ -n "$value" ] || { echo "::error::tools/rust-mpv/pin.txt is missing a value."; exit 1; }
+          done
+          mkdir -p "$RUNNER_TEMP/mpv"
+          if ! gh release download "$tag" --repo zhongfly/mpv-winbuild --pattern "$file" --dir "$RUNNER_TEMP/mpv"; then
+            echo "::error::The pinned mpv build ($tag) could not be downloaded. If that release is gone, run the Rust mpv info workflow and pin a newer one in tools/rust-mpv/pin.txt."
+            exit 1
+          fi
+          echo "$sha *$RUNNER_TEMP/mpv/$file" | sha256sum --check --strict -
+          7z x -y -o"$RUNNER_TEMP/mpv/out" "$RUNNER_TEMP/mpv/$file" libmpv-2.dll > /dev/null
+          echo "$dll_sha *$RUNNER_TEMP/mpv/out/libmpv-2.dll" | sha256sum --check --strict -
+          gzip -9 "$RUNNER_TEMP/mpv/out/libmpv-2.dll"
+          ls -l "$RUNNER_TEMP/mpv/out"
+          echo "gz=$(cygpath -w "$RUNNER_TEMP/mpv/out/libmpv-2.dll.gz")" >> "$GITHUB_OUTPUT"
+
       - name: Build
+        env:
+          BB_MPV_GZ: ${{ steps.mpv.outputs.gz }}
         run: cargo build --release --locked -p "$APP_PACKAGE"
+
+      # The program unpacks the library it carries and plays two seconds
+      # of a test clip through it, without sound and without a window.
+      - name: Play a clip through the carried libmpv
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          exe=$(ls target/release/*.exe | head -n 1)
+          mkdir -p "$RUNNER_TEMP/selftest"
+          code=0
+          "$exe" --video-selftest "$(cygpath -w "$PWD/crates/app/src/platform/testdata/clip.mp4")" "$(cygpath -w "$RUNNER_TEMP/selftest")" || code=$?
+          cat "$RUNNER_TEMP/selftest/video-selftest.txt" || true
+          if [ "$code" != "0" ]; then
+            echo "::error::The program could not play the test clip through the libmpv it carries (exit $code)."
+            exit 1
+          fi
+          grep -q "^carried: yes" "$RUNNER_TEMP/selftest/video-selftest.txt"
 
       - name: Package
         id: package

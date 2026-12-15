@@ -11,6 +11,7 @@ pub mod menu_bar;
 pub mod message_selection;
 pub mod network_badge;
 pub mod new_chat;
+pub mod player;
 pub mod results;
 pub mod rich_text;
 pub mod scroll;

@@ -510,7 +510,7 @@ fn render_loop(
             }
             // mpv leaves the fourth byte of each dot alone. The window
             // reads it as how solid the dot is.
-            for dot in bgra.chunks_exact_mut(4) {
+            for dot in bgra.as_chunks_mut::<4>().0 {
                 dot[3] = 0xff;
             }
             if let Ok(mut frame) = shared.frame.lock() {
@@ -588,12 +588,21 @@ mod tests {
             if let Some(frame) = player.take_frame() {
                 assert_eq!((frame.width, frame.height), (80, 60));
                 assert_eq!(frame.bgra.len(), 80 * 60 * 4);
-                assert!(frame.bgra.chunks_exact(4).all(|dot| dot[3] == 0xff));
+                assert!(
+                    frame
+                        .bgra
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|dot| dot[3] == 0xff)
+                );
                 // The test picture is not one flat colour.
                 assert!(
                     frame
                         .bgra
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .any(|dot| dot[..3] != frame.bgra[..3])
                 );
                 frames += 1;

@@ -1,0 +1,12 @@
+# The copy of libmpv the Windows program carries: one release of
+# zhongfly/mpv-winbuild (https://github.com/zhongfly/mpv-winbuild), its
+# LGPL package for x86_64, and the SHA-256 of the package and of the
+# library inside it. The release workflow downloads exactly this file and
+# stops when either hash differs.
+#
+# To carry a newer build: run the "Rust mpv info" workflow, which prints
+# these four values for a release, and change them here together.
+TAG=2026-12-15-412645e6e2
+FILE=mpv-dev-lgpl-x86_64-20261215-git-412645e6e2.7z
+SHA256=2067550c065a74ad79da1b7fe43cfc54eace652b0c52b40cd1d38c4e7f8ea26f
+DLL_SHA256=494fb69f97aa629fdf21e06d956b20bc3285bbed2469af5db6ac2aedc2447d2e
