@@ -13,7 +13,7 @@ use gpui::Context;
 use serde_json::json;
 
 use super::backend::Backend;
-use crate::model::thread::OpenAction;
+use crate::model::thread::{OpenAction, SNIFFED_BYTES, Sniffed};
 
 pub const CAPACITY: usize = 200;
 
@@ -47,7 +47,7 @@ pub const TRIES: u8 = 3;
 /// says whether it took the file.
 pub struct PlayHere(pub std::rc::Rc<Play>);
 
-/// Takes a file to play, and says whether it did.
+/// Takes a file to play or to show, and says whether it did.
 pub type Play = dyn Fn(&std::path::Path, &mut gpui::App) -> bool;
 
 impl gpui::Global for PlayHere {}
@@ -58,14 +58,50 @@ pub struct ViewHere(pub std::rc::Rc<Play>);
 
 impl gpui::Global for ViewHere {}
 
-/// Whether a file is a picture by its first bytes. A file that cannot
-/// be read is not.
-pub fn is_picture_file(path: &std::path::Path) -> bool {
+/// What a file is by its first bytes. Nothing is known of one that is
+/// no plain file or cannot be read.
+pub fn sniff_file(path: &std::path::Path) -> Sniffed {
     use std::io::Read as _;
-    let mut head = [0u8; 12];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut head))
-        .is_ok_and(|()| crate::model::thread::picture_bytes(&head))
+    if !path.is_file() {
+        return Sniffed::Unknown;
+    }
+    let mut head = Vec::with_capacity(SNIFFED_BYTES);
+    match std::fs::File::open(path)
+        .and_then(|file| file.take(SNIFFED_BYTES as u64).read_to_end(&mut head))
+    {
+        Ok(_) => crate::model::thread::sniff(&head),
+        Err(_) => Sniffed::Unknown,
+    }
+}
+
+/// Whether a file is a picture the viewer draws, by its first bytes.
+pub fn is_picture_file(path: &std::path::Path) -> bool {
+    sniff_file(path) == Sniffed::Viewable
+}
+
+/// Copies a file to the app's folder among the temporary files, under a
+/// name with the given ending, and gives the copy. The name keeps what
+/// letters and digits the file's own name starts with and nothing else
+/// of it. A copy that is there already, of the same length, is used.
+pub fn named_copy(path: &std::path::Path, ending: &str) -> std::io::Result<PathBuf> {
+    let folder = std::env::temp_dir().join("BetterBeeperRust-opened");
+    std::fs::create_dir_all(&folder)?;
+    let own = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem: String = own
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    let stem = if stem.is_empty() { "picture" } else { &stem };
+    let copy = folder.join(format!("{stem}.{ending}"));
+    let length = std::fs::metadata(path)?.len();
+    if !std::fs::metadata(&copy).is_ok_and(|about| about.is_file() && about.len() == length) {
+        std::fs::copy(path, &copy)?;
+    }
+    Ok(copy)
 }
 
 /// Opens a file in the app's player or the system's app for it, or shows
@@ -96,8 +132,9 @@ fn system_open(
             Ok(())
         }
         // The platform selects the file through its own API: no command
-        // line is built from the path.
-        OpenAction::Reveal => {
+        // line is built from the path. A copy is made before this is
+        // reached; a file that still asks for one is not launched.
+        OpenAction::Reveal | OpenAction::Copy(_) => {
             cx.reveal_path(path);
             Ok(())
         }
@@ -225,8 +262,20 @@ impl Avatars {
     /// Hands a found file to the opener. The file's own name has the
     /// last word on whether it may be launched.
     fn hand_over(&mut self, action: OpenAction, path: &std::path::Path, cx: &mut Context<Self>) {
-        let action = crate::model::thread::checked_action(action, path, is_picture_file(path));
-        self.problem = (self.opener)(action, path, cx).err();
+        let action = crate::model::thread::checked_action(action, path, sniff_file(path));
+        // A picture under a name that is not a picture's goes to the
+        // system's app as a copy the app names. When no copy can be
+        // made the file is shown in its folder.
+        let copy = match action {
+            OpenAction::Copy(ending) => named_copy(path, ending).ok(),
+            _ => None,
+        };
+        self.problem = match (action, &copy) {
+            (OpenAction::Copy(_), Some(copy)) => (self.opener)(OpenAction::Launch, copy, cx),
+            (OpenAction::Copy(_), None) => (self.opener)(OpenAction::Reveal, path, cx),
+            _ => (self.opener)(action, path, cx),
+        }
+        .err();
         cx.notify();
     }
 
@@ -527,6 +576,43 @@ mod tests {
             // And again once the file is known.
             avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
             assert_eq!(opened.borrow()[2 * n + 1], (expected, file), "{name}");
+        }
+    }
+
+    /// A picture the app cannot draw, kept under a name with no ending,
+    /// goes to the system's app as a copy with the ending of what it is.
+    #[gpui::test]
+    fn a_picture_the_app_cannot_draw_is_opened_as_a_copy_with_its_ending(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let f = Fixture::signed_in(cx);
+        let media = f.root.path().join("BeeperTexts").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let mut heic = b"\x00\x00\x00\x18ftypheic".to_vec();
+        heic.extend([7u8; 40]);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        avatars.update(cx, |a, _| {
+            let opened = opened.clone();
+            a.set_opener(move |action, path, _| {
+                opened.borrow_mut().push((action, path.to_path_buf()));
+                Ok(())
+            });
+        });
+        // A name with no ending, and a program's name.
+        for (n, name) in ["5b1c-no-ending", "holiday.exe"].into_iter().enumerate() {
+            let file = media.join(name);
+            std::fs::write(&file, &heic).unwrap();
+            let source = serde_json::json!({"id": format!("att-{n}"), "srcURL": file.to_string_lossy(), "fileName": "", "mimeType": "image/heic"}).to_string();
+            avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
+            until(cx, &avatars, |_| opened.borrow().len() == n + 1);
+            let (action, copy) = opened.borrow()[n].clone();
+            assert_eq!(action, OpenAction::Launch);
+            // Not the file itself: a copy, named by the app.
+            assert_ne!(copy, file);
+            assert_eq!(copy.extension().and_then(|e| e.to_str()), Some("heic"));
+            assert!(!copy.to_string_lossy().contains(".exe"), "{copy:?}");
+            assert_eq!(std::fs::read(&copy).unwrap(), heic);
         }
     }
 

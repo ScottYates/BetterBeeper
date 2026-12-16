@@ -429,12 +429,10 @@ pub fn install(cx: &mut App) {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // On the display the app's window is on.
-        let display = cx
-            .active_window()
-            .and_then(|window| window.update(cx, |_, window, cx| window.display(cx)).ok())
-            .flatten()
-            .or_else(|| cx.primary_display());
+        // On the display the app's window is on. This is asked of the
+        // app and not of the window: the window may be the one a click
+        // is being handled in, which cannot be asked just then.
+        let display = cx.active_display().or_else(|| cx.primary_display());
         open(path.to_owned(), name, None, display, cx);
         true
     })));
@@ -453,6 +451,19 @@ pub fn open(
     if !can_show(&path) {
         return;
     }
+    open_vetted(path, name, pixels, display, cx);
+}
+
+/// Opens the viewer on a file the caller knows it can draw: a whole GIF
+/// the chat is playing, for one, which `open` does not take by its
+/// bytes.
+pub fn open_vetted(
+    path: PathBuf,
+    name: String,
+    pixels: Option<(u32, u32)>,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    cx: &mut App,
+) {
     close(cx);
     let options = WindowOptions {
         // Without the display's id the bounds are checked against the

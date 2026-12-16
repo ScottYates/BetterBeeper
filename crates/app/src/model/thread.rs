@@ -151,13 +151,18 @@ pub enum OpenAction {
     /// viewer, whatever it is called. The app only reads it. No message
     /// says this of a file: it is found when the file is looked at.
     View,
+    /// A file that is a picture by its bytes, of a kind the viewer does
+    /// not draw and under a name that is not a picture's, is copied
+    /// under a name with this ending, and the copy is launched. Found
+    /// when the file is looked at, as `View` is.
+    Copy(&'static str),
 }
 
 /// What clicking an attachment of this kind and type does.
 /// The file endings that are pictures, video or sound.
-const MEDIA: [&str; 22] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff", "mp4", "mov", "m4v",
-    "webm", "mkv", "avi", "mp3", "m4a", "ogg", "oga", "opus", "wav",
+const MEDIA: [&str; 25] = [
+    "png", "jpg", "jpeg", "jfif", "gif", "apng", "webp", "bmp", "heic", "heif", "avif", "tif",
+    "tiff", "mp4", "mov", "m4v", "webm", "mkv", "avi", "mp3", "m4a", "ogg", "oga", "opus", "wav",
 ];
 
 /// A file name's ending, in lower case, read the way Windows reads the
@@ -186,39 +191,91 @@ pub fn open_action(kind: MediaKind, mime: &str, name: &str) -> OpenAction {
     }
 }
 
-/// Whether a file that starts with these bytes is a picture the app's
-/// viewer draws: PNG, JPEG, WebP or BMP. A GIF is left out, because the
-/// viewer would unpack one without a limit.
-pub fn picture_bytes(head: &[u8]) -> bool {
-    // Enough of the file to hold any of the marks.
-    if head.len() < 12 {
-        return false;
+/// What a file is, by its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sniffed {
+    /// A picture the app's viewer draws: PNG, JPEG, BMP, or a WebP
+    /// that does not move.
+    Viewable,
+    /// A picture the app does not draw in its viewer, with the ending
+    /// such a file has. HEIC and AVIF have no decoder here. A GIF and a
+    /// WebP that moves would be unpacked without a limit.
+    Other(&'static str),
+    /// Not known to be a picture.
+    Unknown,
+}
+
+/// How many of a file's first bytes `sniff` wants.
+pub const SNIFFED_BYTES: usize = 32;
+
+/// Says what a file is from its first bytes. With fewer than
+/// `SNIFFED_BYTES` of them it says what it still can.
+pub fn sniff(head: &[u8]) -> Sniffed {
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return Sniffed::Other("gif");
     }
-    head.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+    if head.len() < 12 {
+        return Sniffed::Unknown;
+    }
+    if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
         || head.starts_with(&[0xff, 0xd8, 0xff])
-        || (head.starts_with(b"RIFF") && &head[8..12] == b"WEBP")
         // A BMP says its own length next, and then has four bytes of
         // nothing. "BM" alone could begin any words.
         || (head.starts_with(b"BM") && head[6..10] == [0, 0, 0, 0])
+    {
+        return Sniffed::Viewable;
+    }
+    if head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
+        // The plain kinds hold one picture. The extended kind says in
+        // its flags whether it moves.
+        let still = match head.get(12..16) {
+            Some(b"VP8 " | b"VP8L") => true,
+            Some(b"VP8X") => head.get(20).is_some_and(|flags| flags & 0x02 == 0),
+            _ => false,
+        };
+        return if still {
+            Sniffed::Viewable
+        } else {
+            Sniffed::Other("webp")
+        };
+    }
+    if &head[4..8] == b"ftyp" {
+        return match &head[8..12] {
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1" => {
+                Sniffed::Other("heic")
+            }
+            b"avif" | b"avis" => Sniffed::Other("avif"),
+            _ => Sniffed::Unknown,
+        };
+    }
+    Sniffed::Unknown
+}
+
+/// Whether a file that starts with these bytes is a picture the app's
+/// viewer draws.
+pub fn picture_bytes(head: &[u8]) -> bool {
+    sniff(head) == Sniffed::Viewable
 }
 
 /// What may be done with the file an attachment turned out to be. The
 /// message's name for it is only a claim; the file on disk is what would
-/// be launched, so its own name decides. `picture` says the file's bytes
-/// are a picture: it is then shown in the app, which only reads it, and
-/// its name does not matter.
-pub fn checked_action(action: OpenAction, path: &std::path::Path, picture: bool) -> OpenAction {
-    if picture {
-        return OpenAction::View;
-    }
+/// be launched, so its own name decides. What the file's bytes are comes
+/// before that. A picture the viewer draws is shown in the app, which
+/// only reads it, so its name does not matter. A picture of another
+/// kind goes to the system's app: under its own name when that ends
+/// like media, and otherwise as a copy the app names.
+pub fn checked_action(action: OpenAction, path: &std::path::Path, sniffed: Sniffed) -> OpenAction {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if action == OpenAction::Launch && MEDIA.contains(&ending(&name).as_str()) {
-        OpenAction::Launch
-    } else {
-        OpenAction::Reveal
+    let media_name = MEDIA.contains(&ending(&name).as_str());
+    match sniffed {
+        Sniffed::Viewable => OpenAction::View,
+        Sniffed::Other(_) if media_name => OpenAction::Launch,
+        Sniffed::Other(ending) => OpenAction::Copy(ending),
+        Sniffed::Unknown if action == OpenAction::Launch && media_name => OpenAction::Launch,
+        Sniffed::Unknown => OpenAction::Reveal,
     }
 }
 
@@ -1276,9 +1333,34 @@ mod tests {
         for head in [&png[..], &jpeg[..], &webp[..], &bmp[..]] {
             assert!(picture_bytes(head), "{head:?}");
         }
-        // A GIF is not: the viewer has no limits for one, so it keeps
-        // going where its name says.
-        assert!(!picture_bytes(b"GIF89a\x01\x00\x01\x00\x00\x00"));
+        // A GIF is not: the viewer has no limits for one. It is known
+        // as a GIF all the same.
+        let gif = b"GIF89a\x01\x00\x01\x00\x00\x00";
+        assert!(!picture_bytes(gif));
+        assert_eq!(sniff(gif), Sniffed::Other("gif"));
+        // A WebP that moves is unpacked without a limit too. One that
+        // says it does not move is drawn.
+        let webp_x = |flags: u8| {
+            let mut head = b"RIFF\x24\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00".to_vec();
+            head.extend([flags, 0, 0, 0]);
+            head
+        };
+        assert_eq!(sniff(&webp_x(0x10)), Sniffed::Viewable);
+        assert_eq!(sniff(&webp_x(0x12)), Sniffed::Other("webp"));
+        // Cut off before it says whether it moves: not drawn.
+        assert_eq!(sniff(&webp_x(0)[..20]), Sniffed::Other("webp"));
+        // Pictures the app cannot draw are known for what they are.
+        let boxed = |brand: &[u8; 4]| {
+            let mut head = b"\x00\x00\x00\x18ftyp".to_vec();
+            head.extend(brand);
+            head.extend([0; 8]);
+            head
+        };
+        assert_eq!(sniff(&boxed(b"heic")), Sniffed::Other("heic"));
+        assert_eq!(sniff(&boxed(b"mif1")), Sniffed::Other("heic"));
+        assert_eq!(sniff(&boxed(b"avif")), Sniffed::Other("avif"));
+        // A video in the same wrapping is not a picture.
+        assert_eq!(sniff(&boxed(b"isom")), Sniffed::Unknown);
         // A program, a sound file in the same wrapping as WebP, words,
         // and files too short to tell.
         assert!(!picture_bytes(
@@ -1299,8 +1381,25 @@ mod tests {
         for name in ["/m/3f9a", "/m/photo.jfif", "/m/photo.exe", "/m/photo.png"] {
             for claimed in [OpenAction::Launch, OpenAction::Reveal] {
                 assert_eq!(
-                    checked_action(claimed, Path::new(name), true),
+                    checked_action(claimed, Path::new(name), Sniffed::Viewable),
                     OpenAction::View,
+                    "{name}"
+                );
+            }
+        }
+        // A picture the app cannot draw goes to the system's app. Under
+        // its own name when that ends like a picture's. Otherwise as a
+        // copy under a name the app gives it: never under a program's.
+        let heic = Sniffed::Other("heic");
+        for claimed in [OpenAction::Launch, OpenAction::Reveal] {
+            assert_eq!(
+                checked_action(claimed, Path::new("/m/photo.heic"), heic),
+                OpenAction::Launch
+            );
+            for name in ["/m/3f9a", "/m/photo.exe", "/m/photo.hei"] {
+                assert_eq!(
+                    checked_action(claimed, Path::new(name), heic),
+                    OpenAction::Copy("heic"),
                     "{name}"
                 );
             }
@@ -1308,19 +1407,19 @@ mod tests {
         // Anything else goes by its name, as before.
         let path = Path::new;
         assert_eq!(
-            checked_action(OpenAction::Launch, path("/m/clip.mp4"), false),
+            checked_action(OpenAction::Launch, path("/m/clip.mp4"), Sniffed::Unknown),
             OpenAction::Launch
         );
         assert_eq!(
-            checked_action(OpenAction::Launch, path("/m/3f9a"), false),
+            checked_action(OpenAction::Launch, path("/m/3f9a"), Sniffed::Unknown),
             OpenAction::Reveal
         );
         assert_eq!(
-            checked_action(OpenAction::Launch, path("/m/photo.exe"), false),
+            checked_action(OpenAction::Launch, path("/m/photo.exe"), Sniffed::Unknown),
             OpenAction::Reveal
         );
         assert_eq!(
-            checked_action(OpenAction::Reveal, path("/m/clip.mp4"), false),
+            checked_action(OpenAction::Reveal, path("/m/clip.mp4"), Sniffed::Unknown),
             OpenAction::Reveal
         );
     }
@@ -1388,7 +1487,8 @@ mod tests {
     #[test]
     fn the_file_on_disk_decides_whether_it_is_launched() {
         use std::path::Path;
-        let launch = |path: &str| checked_action(OpenAction::Launch, Path::new(path), false);
+        let launch =
+            |path: &str| checked_action(OpenAction::Launch, Path::new(path), Sniffed::Unknown);
         assert_eq!(launch("/m/a.png"), OpenAction::Launch);
         assert_eq!(launch("/m/clip.MP4"), OpenAction::Launch);
         // The message said picture; the file is a program.
@@ -1398,7 +1498,7 @@ mod tests {
         // A file with no ending could be anything.
         assert_eq!(launch("/m/abcdef"), OpenAction::Reveal);
         assert_eq!(
-            checked_action(OpenAction::Reveal, Path::new("/m/a.png"), false),
+            checked_action(OpenAction::Reveal, Path::new("/m/a.png"), Sniffed::Unknown),
             OpenAction::Reveal
         );
     }

@@ -540,11 +540,7 @@ pub fn install(data: PathBuf, cx: &mut App) {
     cx.set_global(DataFolder(data));
     cx.set_global(crate::store::avatars::PlayHere(Rc::new(|path, cx| {
         // On the display the app's window is on.
-        let display = cx
-            .active_window()
-            .and_then(|window| window.update(cx, |_, window, cx| window.display(cx)).ok())
-            .flatten()
-            .or_else(|| cx.primary_display());
+        let display = cx.active_display().or_else(|| cx.primary_display());
         open(path, display, cx)
     })));
 }

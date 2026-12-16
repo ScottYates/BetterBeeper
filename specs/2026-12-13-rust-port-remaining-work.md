@@ -94,7 +94,7 @@ publish; their tags stay.
 | rc.51 | "Minimize to the notification area": an icon with the unread count that a minimized window goes to |
 | rc.52 | Videos play in a player window of the app, through libmpv carried in the program |
 | rc.53 | One copy of the app at a time: starting it again shows the window of the copy that runs |
-| rc.54 | A picture whose file has no picture ending opens in the viewer and not in its folder |
+| rc.54 | A picture is known by its bytes: it opens in the viewer or the system's app whatever its file is called, and not in its folder |
 
 ## Stage 3: composer
 
@@ -1481,15 +1481,46 @@ Known to fail now and then:
 
 rc.54, pictures known by their bytes.
 - Reported: some pictures do not show, and a click opens an Explorer
-  window. Found by reading: a click went to the viewer or the system's
-  app only when the file on disk had a picture's ending. Pictures this
-  app sent are kept under their hash with no ending, and Beeper keeps
-  some under endings the list does not have (`jfif`, for one). Those
-  were shown in their folder.
-- A file whose first bytes are PNG, JPEG, WebP or BMP now opens in the
-  app's viewer, whatever it is called. The app only reads the file, so
-  a program's name on it does no harm. A GIF and every other kind go by
-  the name as before, and nothing more is ever launched.
-- Not explained: why such a picture would not be drawn in the chat. The
-  chat draws a file by its bytes already. Which files these were is not
-  known; the reporter's files were not seen.
+  window. The reporter's files were not seen. Found by reading: a click
+  went to the viewer or the system's app only when the file on disk had
+  an ending from a short list. The app's store keeps a file under its
+  hash with no ending when the message gave no name or an ending the
+  store does not know, and keeps endings the list lacked (`jfif`,
+  `heif`, `apng`). Those files were shown in their folder.
+- What a file is now comes from its first bytes.
+  - PNG, JPEG, BMP and a WebP that does not move open in the app's
+    viewer, whatever the file is called. The app only reads the file.
+    This also holds for a row (a picture sent as a file), which went to
+    the system's app or to its folder before.
+  - HEIC and AVIF, which the app cannot draw, and a GIF or a moving
+    WebP, which the viewer would unpack without a limit, go to the
+    system's app. Under the file's own name when that ends like media.
+    Otherwise as a copy among the temporary files
+    (`BetterBeeperRust-opened`), under a name the app makes with the
+    ending of what the file is. A program's name is never launched.
+  - A whole GIF the chat is playing opens in the viewer whatever its
+    file is called.
+  - Any other file goes by its name as before.
+- The likely case behind the report is a phone's HEIC photo with no
+  file name: the chat shows a box with a name in it, because the app
+  has no decoder, and the click showed the folder. The click now opens
+  the system's app, which shows it when Windows has the HEIF extension.
+  The chat still shows the box. Not confirmed with the reporter.
+- From the review, fixed: the viewer and the player, opened from a row,
+  came up on the primary display and not the app's (`active_display`);
+  "Open image" in a picture's menu went by the name.
+- From the review, not fixed:
+  - HEIC and AVIF are not drawn in the chat or the viewer.
+  - TIFF, ICO and SVG files under names that are not media are shown in
+    their folder.
+  - A picture whose file was short or missing when first read stays a
+    box or a row until the chat is opened again.
+  - When the viewer cannot read a file it says so and offers no way to
+    the file.
+  - The file's first bytes are read on the app's thread at the click,
+    up to three times.
+  - The copies among the temporary files are never removed.
+  - The chat's own picture element unpacks a moving WebP without a
+    limit, as before this change.
+  - No test clicks a picture in the chat, and none covers what
+    `system_open` does with `View`.

@@ -350,6 +350,17 @@ impl GifPlayers {
         }
     }
 
+    /// Whether this file is a GIF the chat holds whole, within its
+    /// limits. The viewer may be given one whatever its name is.
+    pub fn whole_gif(&self, path: &Path) -> bool {
+        matches!(
+            self.entries.get(path).map(|entry| &entry.slot),
+            Some(Slot::Known(
+                State::Single { whole: true, .. } | State::Playing { whole: true, .. }
+            ))
+        )
+    }
+
     /// The menu entry: pause, or play without end.
     pub fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some(player) = self.player(path) {

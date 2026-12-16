@@ -40,7 +40,7 @@ use crate::model::picture_menu::{self, PictureAction};
 use crate::model::thread::{
     Body, DELETED_TEXT, DISCARD_LABEL, EMPTY_TEXT, FAILED_TEXT, JUMP_TIP, LOADING_TEXT,
     MISSING_TEXT, MessageRow, MetaBit, OWN_NAME, RETRY_LABEL, ThreadItem, UNKNOWN_NAME,
-    UNREAD_LINE, picture_box, shown_in_viewer, subtitle, unseen_after, unseen_label,
+    UNREAD_LINE, picture_box, subtitle, unseen_after, unseen_label,
 };
 use crate::store::avatars::Avatars;
 use crate::store::session::Session;
@@ -390,9 +390,12 @@ impl ThreadView {
         cx.notify();
         match action {
             PictureAction::Open => {
-                if shown_in_viewer(&menu.path) && self.gifs.read(cx).safe_for_viewer(&menu.path) {
+                let gifs = self.gifs.read(cx);
+                if (crate::ui::viewer::can_show(&menu.path) || gifs.whole_gif(&menu.path))
+                    && gifs.safe_for_viewer(&menu.path)
+                {
                     let display = window.display(cx);
-                    crate::ui::viewer::open(menu.path, menu.name, menu.pixels, display, cx);
+                    crate::ui::viewer::open_vetted(menu.path, menu.name, menu.pixels, display, cx);
                 } else {
                     self.avatars
                         .update(cx, |avatars, cx| avatars.open(&menu.source, menu.open, cx));
@@ -1527,10 +1530,10 @@ impl ThreadView {
                     .flatten();
                 if let Some(path) = picture {
                     // A picture the viewer can draw opens there. Any
-                    // other goes to the system's app, as before. Which
-                    // it is shows at the click, when the file is looked
-                    // at: one this app sent has no ending to its name.
-                    let view = Some({
+                    // other goes to the system's app. Which it is shows
+                    // at the click, when the file is looked at: a file
+                    // may have no ending to its name.
+                    let view = {
                         let (path, name, pixels) =
                             (path.clone(), attachment.name.clone(), attachment.pixels);
                         let (source, action) = (attachment.source.clone(), attachment.open);
@@ -1538,15 +1541,16 @@ impl ThreadView {
                             // A GIF that was refused or cut short goes to
                             // the system's app: the viewer would unpack
                             // it without a limit.
-                            if !crate::ui::viewer::can_show(&path)
-                                || !this.gifs.read(cx).safe_for_viewer(&path)
+                            let gifs = this.gifs.read(cx);
+                            if !(crate::ui::viewer::can_show(&path) || gifs.whole_gif(&path))
+                                || !gifs.safe_for_viewer(&path)
                             {
                                 this.avatars
                                     .update(cx, |avatars, cx| avatars.open(&source, action, cx));
                                 return;
                             }
                             let display = window.display(cx);
-                            crate::ui::viewer::open(
+                            crate::ui::viewer::open_vetted(
                                 path.clone(),
                                 name.clone(),
                                 pixels,
@@ -1554,7 +1558,7 @@ impl ThreadView {
                                 cx,
                             );
                         })
-                    });
+                    };
                     let shown = path.clone();
                     let (w, h) = picture_box(attachment.pixels, t.scaled(PICTURE_MAX));
                     let picture = div()
@@ -1631,11 +1635,7 @@ impl ThreadView {
                                 this.drag.spent();
                             }),
                         );
-                    return match view {
-                        Some(view) => picture.on_click(view),
-                        None => picture.on_click(open),
-                    }
-                    .into_any_element();
+                    return picture.on_click(view).into_any_element();
                 }
                 let glyph = match attachment.kind {
                     MediaKind::Image => "\u{1F5BC}",
