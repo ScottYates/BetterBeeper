@@ -120,6 +120,7 @@ pub fn run_with(
         // Videos opened from a chat are played in the app's own player,
         // with the copy of libmpv that is unpacked to the data folder.
         ui::player::install(backend.service().dirs().data.clone(), cx);
+        ui::viewer::install(cx);
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
         let thread = cx.new(|cx| store::thread::ThreadStore::new(session.clone(), cx));
         store::live::pump(events, session.clone(), thread.clone(), cx);

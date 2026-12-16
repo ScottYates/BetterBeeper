@@ -94,6 +94,7 @@ publish; their tags stay.
 | rc.51 | "Minimize to the notification area": an icon with the unread count that a minimized window goes to |
 | rc.52 | Videos play in a player window of the app, through libmpv carried in the program |
 | rc.53 | One copy of the app at a time: starting it again shows the window of the copy that runs |
+| rc.54 | A picture whose file has no picture ending opens in the viewer and not in its folder |
 
 ## Stage 3: composer
 
@@ -1477,3 +1478,18 @@ Known to fail now and then:
   the sync that "refresh" queues can bring the messages again as Beeper
   has them, with the old names. If that is the cause, the app has the
   same gap: a refresh could show old names until the next one.
+
+rc.54, pictures known by their bytes.
+- Reported: some pictures do not show, and a click opens an Explorer
+  window. Found by reading: a click went to the viewer or the system's
+  app only when the file on disk had a picture's ending. Pictures this
+  app sent are kept under their hash with no ending, and Beeper keeps
+  some under endings the list does not have (`jfif`, for one). Those
+  were shown in their folder.
+- A file whose first bytes are PNG, JPEG, WebP or BMP now opens in the
+  app's viewer, whatever it is called. The app only reads the file, so
+  a program's name on it does no harm. A GIF and every other kind go by
+  the name as before, and nothing more is ever launched.
+- Not explained: why such a picture would not be drawn in the chat. The
+  chat draws a file by its bytes already. Which files these were is not
+  known; the reporter's files were not seen.

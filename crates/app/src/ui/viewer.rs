@@ -411,6 +411,35 @@ pub fn close(cx: &mut App) {
     }
 }
 
+/// Whether the viewer shows this file: its name ends like a picture's,
+/// or its bytes are a picture's. A file this app sent is kept under a
+/// name with no ending.
+pub fn can_show(path: &std::path::Path) -> bool {
+    crate::model::thread::shown_in_viewer(path) || crate::store::avatars::is_picture_file(path)
+}
+
+/// Has pictures that are opened from a row, and not from a picture in
+/// the chat, shown in the viewer too.
+pub fn install(cx: &mut App) {
+    cx.set_global(crate::store::avatars::ViewHere(Rc::new(|path, cx| {
+        if !can_show(path) {
+            return false;
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // On the display the app's window is on.
+        let display = cx
+            .active_window()
+            .and_then(|window| window.update(cx, |_, window, cx| window.display(cx)).ok())
+            .flatten()
+            .or_else(|| cx.primary_display());
+        open(path.to_owned(), name, None, display, cx);
+        true
+    })));
+}
+
 /// Opens the viewer on a picture, over the work area of a display (the
 /// one the app is on). A viewer that is already open is closed first.
 /// Only pictures the viewer can draw are opened.
@@ -421,7 +450,7 @@ pub fn open(
     display: Option<Rc<dyn PlatformDisplay>>,
     cx: &mut App,
 ) {
-    if !crate::model::thread::shown_in_viewer(&path) {
+    if !can_show(&path) {
         return;
     }
     close(cx);
@@ -502,6 +531,25 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(8), "timed out");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_picture_is_shown_whatever_its_file_is_called() {
+        let folder = tempfile::tempdir().unwrap();
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        let file = |name: &str, bytes: &[u8]| {
+            let file = folder.path().join(name);
+            std::fs::write(&file, bytes).unwrap();
+            file
+        };
+        // By its bytes, with no ending or an unknown one.
+        assert!(can_show(&file("3f9a", &png)));
+        assert!(can_show(&file("photo.jfif", &png)));
+        // By its name, as before, whatever is in it.
+        assert!(can_show(&file("photo.png", b"not yet written")));
+        // Neither: words under a name with no ending, and no file.
+        assert!(!can_show(&file("77aa", b"these are words, no picture")));
+        assert!(!can_show(&folder.path().join("gone")));
     }
 
     #[gpui::test]

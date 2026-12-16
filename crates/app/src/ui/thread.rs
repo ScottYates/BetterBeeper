@@ -1527,8 +1527,10 @@ impl ThreadView {
                     .flatten();
                 if let Some(path) = picture {
                     // A picture the viewer can draw opens there. Any
-                    // other goes to the system's app, as before.
-                    let view = shown_in_viewer(&path).then(|| {
+                    // other goes to the system's app, as before. Which
+                    // it is shows at the click, when the file is looked
+                    // at: one this app sent has no ending to its name.
+                    let view = Some({
                         let (path, name, pixels) =
                             (path.clone(), attachment.name.clone(), attachment.pixels);
                         let (source, action) = (attachment.source.clone(), attachment.open);
@@ -1536,7 +1538,9 @@ impl ThreadView {
                             // A GIF that was refused or cut short goes to
                             // the system's app: the viewer would unpack
                             // it without a limit.
-                            if !this.gifs.read(cx).safe_for_viewer(&path) {
+                            if !crate::ui::viewer::can_show(&path)
+                                || !this.gifs.read(cx).safe_for_viewer(&path)
+                            {
                                 this.avatars
                                     .update(cx, |avatars, cx| avatars.open(&source, action, cx));
                                 return;

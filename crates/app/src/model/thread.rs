@@ -147,6 +147,10 @@ pub enum OpenAction {
     /// Anything else is shown in its folder. Opening it would run whatever
     /// the file is, and a message is not a trusted source of programs.
     Reveal,
+    /// A file that is a picture by its bytes is shown in the app's own
+    /// viewer, whatever it is called. The app only reads it. No message
+    /// says this of a file: it is found when the file is looked at.
+    View,
 }
 
 /// What clicking an attachment of this kind and type does.
@@ -182,10 +186,31 @@ pub fn open_action(kind: MediaKind, mime: &str, name: &str) -> OpenAction {
     }
 }
 
+/// Whether a file that starts with these bytes is a picture the app's
+/// viewer draws: PNG, JPEG, WebP or BMP. A GIF is left out, because the
+/// viewer would unpack one without a limit.
+pub fn picture_bytes(head: &[u8]) -> bool {
+    // Enough of the file to hold any of the marks.
+    if head.len() < 12 {
+        return false;
+    }
+    head.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+        || head.starts_with(&[0xff, 0xd8, 0xff])
+        || (head.starts_with(b"RIFF") && &head[8..12] == b"WEBP")
+        // A BMP says its own length next, and then has four bytes of
+        // nothing. "BM" alone could begin any words.
+        || (head.starts_with(b"BM") && head[6..10] == [0, 0, 0, 0])
+}
+
 /// What may be done with the file an attachment turned out to be. The
 /// message's name for it is only a claim; the file on disk is what would
-/// be launched, so its own name decides.
-pub fn checked_action(action: OpenAction, path: &std::path::Path) -> OpenAction {
+/// be launched, so its own name decides. `picture` says the file's bytes
+/// are a picture: it is then shown in the app, which only reads it, and
+/// its name does not matter.
+pub fn checked_action(action: OpenAction, path: &std::path::Path, picture: bool) -> OpenAction {
+    if picture {
+        return OpenAction::View;
+    }
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1243,6 +1268,64 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_is_known_by_its_first_bytes() {
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 16, b'J', b'F', b'I', b'F', 0, 1];
+        let webp = *b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        let bmp = *b"BM\x46\x00\x00\x00\x00\x00\x00\x00\x36\x00";
+        for head in [&png[..], &jpeg[..], &webp[..], &bmp[..]] {
+            assert!(picture_bytes(head), "{head:?}");
+        }
+        // A GIF is not: the viewer has no limits for one, so it keeps
+        // going where its name says.
+        assert!(!picture_bytes(b"GIF89a\x01\x00\x01\x00\x00\x00"));
+        // A program, a sound file in the same wrapping as WebP, words,
+        // and files too short to tell.
+        assert!(!picture_bytes(
+            b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00"
+        ));
+        assert!(!picture_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt "));
+        assert!(!picture_bytes(b"these are words"));
+        assert!(!picture_bytes(b"BM"));
+        assert!(!picture_bytes(&png[..4]));
+        assert!(!picture_bytes(b""));
+    }
+
+    #[test]
+    fn a_file_that_is_a_picture_is_viewed_in_the_app_whatever_its_name() {
+        use std::path::Path;
+        // The app only reads a picture, so the name does not matter: not
+        // a missing ending, not an unknown one, not a program's.
+        for name in ["/m/3f9a", "/m/photo.jfif", "/m/photo.exe", "/m/photo.png"] {
+            for claimed in [OpenAction::Launch, OpenAction::Reveal] {
+                assert_eq!(
+                    checked_action(claimed, Path::new(name), true),
+                    OpenAction::View,
+                    "{name}"
+                );
+            }
+        }
+        // Anything else goes by its name, as before.
+        let path = Path::new;
+        assert_eq!(
+            checked_action(OpenAction::Launch, path("/m/clip.mp4"), false),
+            OpenAction::Launch
+        );
+        assert_eq!(
+            checked_action(OpenAction::Launch, path("/m/3f9a"), false),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            checked_action(OpenAction::Launch, path("/m/photo.exe"), false),
+            OpenAction::Reveal
+        );
+        assert_eq!(
+            checked_action(OpenAction::Reveal, path("/m/clip.mp4"), false),
+            OpenAction::Reveal
+        );
+    }
+
+    #[test]
     fn a_picture_is_fitted_without_being_stretched() {
         assert_eq!(picture_box(Some((1600, 1200)), 320.0), (320.0, 240.0));
         assert_eq!(picture_box(Some((600, 1200)), 320.0), (160.0, 320.0));
@@ -1305,7 +1388,7 @@ mod tests {
     #[test]
     fn the_file_on_disk_decides_whether_it_is_launched() {
         use std::path::Path;
-        let launch = |path: &str| checked_action(OpenAction::Launch, Path::new(path));
+        let launch = |path: &str| checked_action(OpenAction::Launch, Path::new(path), false);
         assert_eq!(launch("/m/a.png"), OpenAction::Launch);
         assert_eq!(launch("/m/clip.MP4"), OpenAction::Launch);
         // The message said picture; the file is a program.
@@ -1315,7 +1398,7 @@ mod tests {
         // A file with no ending could be anything.
         assert_eq!(launch("/m/abcdef"), OpenAction::Reveal);
         assert_eq!(
-            checked_action(OpenAction::Reveal, Path::new("/m/a.png")),
+            checked_action(OpenAction::Reveal, Path::new("/m/a.png"), false),
             OpenAction::Reveal
         );
     }

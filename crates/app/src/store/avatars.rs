@@ -52,6 +52,22 @@ pub type Play = dyn Fn(&std::path::Path, &mut gpui::App) -> bool;
 
 impl gpui::Global for PlayHere {}
 
+/// What shows a picture in the app's own viewer. It says whether it took
+/// the file.
+pub struct ViewHere(pub std::rc::Rc<Play>);
+
+impl gpui::Global for ViewHere {}
+
+/// Whether a file is a picture by its first bytes. A file that cannot
+/// be read is not.
+pub fn is_picture_file(path: &std::path::Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 12];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .is_ok_and(|()| crate::model::thread::picture_bytes(&head))
+}
+
 /// Opens a file in the app's player or the system's app for it, or shows
 /// it in its folder.
 fn system_open(
@@ -69,6 +85,15 @@ fn system_open(
             }
             open::that_detached(path)
                 .map_err(|error| format!("Could not open {}: {error}", path.display()))
+        }
+        // A picture goes to the app's viewer. Without one it is shown in
+        // its folder: its name was not checked, so it is not launched.
+        OpenAction::View => {
+            let view = cx.try_global::<ViewHere>().map(|hook| hook.0.clone());
+            if !view.is_some_and(|view| view(path, cx)) {
+                cx.reveal_path(path);
+            }
+            Ok(())
         }
         // The platform selects the file through its own API: no command
         // line is built from the path.
@@ -200,7 +225,7 @@ impl Avatars {
     /// Hands a found file to the opener. The file's own name has the
     /// last word on whether it may be launched.
     fn hand_over(&mut self, action: OpenAction, path: &std::path::Path, cx: &mut Context<Self>) {
-        let action = crate::model::thread::checked_action(action, path);
+        let action = crate::model::thread::checked_action(action, path, is_picture_file(path));
         self.problem = (self.opener)(action, path, cx).err();
         cx.notify();
     }
@@ -464,6 +489,45 @@ mod tests {
         // And again once the file is known.
         avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
         assert_eq!(opened.borrow()[1], (OpenAction::Reveal, file));
+    }
+
+    /// Pictures this app sent are kept under a name with no ending. They
+    /// are pictures all the same, and are viewed in the app.
+    #[gpui::test]
+    fn a_picture_with_no_ending_to_its_name_is_viewed_in_the_app(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let f = Fixture::signed_in(cx);
+        let media = f.root.path().join("BeeperTexts").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let avatars = cx.new(|cx| Avatars::new(f.backend.clone(), cx));
+        avatars.update(cx, |a, _| {
+            let opened = opened.clone();
+            a.set_opener(move |action, path, _| {
+                opened.borrow_mut().push((action, path.to_path_buf()));
+                Ok(())
+            });
+        });
+        // A picture with no ending, one with a program's ending, and a
+        // file with no ending that is no picture.
+        let cases = [
+            ("3f9a", &png[..], OpenAction::View),
+            ("photo.exe", &png[..], OpenAction::View),
+            ("77aa", &b"MZ and more of a program"[..], OpenAction::Reveal),
+        ];
+        for (n, (name, bytes, expected)) in cases.into_iter().enumerate() {
+            let file = media.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let source = serde_json::json!({"id": format!("att-{n}"), "srcURL": file.to_string_lossy(), "fileName": "photo.png", "mimeType": "image/png"}).to_string();
+            avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
+            until(cx, &avatars, |_| opened.borrow().len() == 2 * n + 1);
+            assert_eq!(opened.borrow()[2 * n], (expected, file.clone()), "{name}");
+            // And again once the file is known.
+            avatars.update(cx, |a, cx| a.open(&source, OpenAction::Launch, cx));
+            assert_eq!(opened.borrow()[2 * n + 1], (expected, file), "{name}");
+        }
     }
 
     #[gpui::test]
