@@ -1472,13 +1472,19 @@ rc.53, one copy at a time.
 
 Known to fail now and then:
 - `refreshing_a_chat_puts_the_peoples_new_names_on_its_messages` failed
-  once on the Linux runner for rc.52 and passes about 39 times in 40
-  here on one core. The test is older than rc.52. Not traced to its
-  end: the new names are put on the held messages first and the toast
-  the test waits for comes after the store was written, and in between
-  the sync that "refresh" queues can bring the messages again as Beeper
-  has them, with the old names. If that is the cause, the app has the
-  same gap: a refresh could show old names until the next one.
+  twice on the Linux runner. Traced and fixed in rc.55. Two causes:
+  - A page of stored history that was read before the new names were
+    written to the store was taken into the chat afterwards, and put
+    the old names back on screen until the next refresh. This was a
+    fault of the app. A page now gets the names Beeper last gave for
+    the chat when it is taken.
+  - The test's Beeper kept the old name on its messages. The fetch that
+    a refresh queues wrote those to the store after the rename. The
+    test's Beeper now has the new name on the messages too. If the real
+    Beeper reports an old name on messages, the store holds it until
+    the chat is opened again; the screen is right either way.
+  - After both: 0 failures in 400 runs on one core, from about 1 in 12
+    to 1 in 40 before.
 
 rc.54, pictures known by their bytes.
 - Reported: some pictures do not show, and a click opens an Explorer

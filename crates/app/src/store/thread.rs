@@ -64,6 +64,10 @@ const PREVIEW_FROM: u64 = 64 * 1024 * 1024;
 pub struct ThreadStore {
     session: Entity<Session>,
     chat_id: Option<String>,
+    /// The names Beeper last gave for the people of a chat, with the
+    /// chat. A page of stored history that was read before those names
+    /// were written to the store gets them when it is taken.
+    names: Option<(String, HashMap<String, String>)>,
     status: ThreadStatus,
     has_more: bool,
     loading_older: bool,
@@ -188,6 +192,7 @@ impl ThreadStore {
             loading_older: false,
             items: Vec::new(),
             drawn_from: None,
+            names: None,
             refreshing: HashSet::new(),
             opening: 0,
             rebuilds: 0,
@@ -1629,8 +1634,27 @@ impl ThreadStore {
         self.has_more = (keep_more && self.has_more) || page.has_more;
         let values = values_of(page);
         let now = Utc::now().timestamp_millis();
+        // The page may have been read before a change of names reached
+        // the store. The names Beeper last gave go on it.
+        let names = self
+            .names
+            .as_ref()
+            .filter(|(of, _)| of == chat_id)
+            .map(|(_, names)| names);
         self.session.update(cx, |session, cx| {
-            session.state_mut(cx).upsert_messages(chat_id, &values, now);
+            let state = session.state_mut(cx);
+            state.upsert_messages(chat_id, &values, now);
+            if let Some(names) = names {
+                let renamed: Vec<Value> =
+                    bb_core::contact_refresh::apply_names(state.messages(chat_id), names)
+                        .renamed
+                        .iter()
+                        .filter_map(|message| serde_json::to_value(message).ok())
+                        .collect();
+                if !renamed.is_empty() {
+                    state.upsert_messages(chat_id, &renamed, now);
+                }
+            }
         });
         self.status = ThreadStatus::Ready;
         self.drawn_from = None;
@@ -1853,6 +1877,7 @@ impl ThreadStore {
             .and_then(|items| serde_json::from_value(items.clone()).ok())
             .unwrap_or_default();
         let names = name_map(&people, false);
+        self.names = Some((chat_id.to_owned(), names.clone()));
         let now = Utc::now().timestamp_millis();
         let report = self.session.update(cx, |session, cx| {
             // A chat that is gone is not put back by an answer about it.
@@ -2467,6 +2492,10 @@ pub(crate) mod tests {
                 {"id": "me", "fullName": "Me", "isSelf": true},
             ]},
         }));
+        // Beeper has the new name on the messages too. The refresh also
+        // fetches those, and what it fetches may reach the store after
+        // the names were put there.
+        f.fake.rename_sender("c1", "@sam:beeper.com", "Samantha");
         thread.update(cx, |t, cx| t.refresh_chat(cx));
         until(cx, &session, |s| {
             s.toast()

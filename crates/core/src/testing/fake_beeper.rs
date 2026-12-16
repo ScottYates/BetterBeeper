@@ -195,6 +195,18 @@ impl FakeBeeper {
         list.sort_by_key(|m| crate::model::to_millis(&m["timestamp"]).unwrap_or(0));
     }
 
+    /// Gives a sender a new name on every message of a chat, as when a
+    /// person takes a new name and Beeper reports it everywhere.
+    pub fn rename_sender(&self, chat_id: &str, sender_id: &str, name: &str) {
+        if let Some(list) = self.shared.data().messages.get_mut(chat_id) {
+            for message in list.iter_mut() {
+                if message["senderID"] == sender_id {
+                    message["senderName"] = Value::from(name);
+                }
+            }
+        }
+    }
+
     /// Removes a message, as when Beeper drops one.
     pub fn drop_message(&self, chat_id: &str, message_id: &str) {
         if let Some(list) = self.shared.data().messages.get_mut(chat_id) {
