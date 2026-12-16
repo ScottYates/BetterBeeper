@@ -408,6 +408,9 @@ impl ThreadView {
             PictureAction::CopyAddress => cx.write_to_clipboard(ClipboardItem::new_string(
                 picture_menu::address(&menu.source, &menu.path),
             )),
+            PictureAction::CopyName => cx.write_to_clipboard(ClipboardItem::new_string(
+                picture_menu::file_name(&menu.name, &menu.path),
+            )),
             PictureAction::Copy => {
                 // The file is the one the thread already draws. What kind
                 // of picture it is comes from its bytes, not its name.
@@ -1577,7 +1580,12 @@ impl ThreadView {
                             // be paused. While a file is read the box is
                             // empty.
                             use crate::ui::gif::State;
-                            let name = attachment.name.clone();
+                            // With the file's own name, which says what
+                            // kind it is. The picture's menu copies it.
+                            let name = gpui::SharedString::from(picture_menu::file_name(
+                                &attachment.name,
+                                &path,
+                            ));
                             let dim = color(t.text_dim);
                             // A file that cannot be drawn is named instead.
                             let named = move || {
@@ -5751,6 +5759,31 @@ mod tests {
         assert_eq!(popup, None, "the message menu stays shut");
         assert_eq!(menu.name, "cat.png");
 
+        // Copy file name: the name in the message, and the file's own
+        // when that is another.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.open_picture_menu(menu.clone(), cx);
+                view.choose_picture(PictureAction::CopyName, window, cx);
+                assert_eq!(view.picture_menu(), None);
+            })
+            .unwrap();
+        assert_eq!(
+            vcx.read_from_clipboard().and_then(|item| item.text()),
+            Some(picture_menu::file_name(&menu.name, &menu.path))
+        );
+        assert!(
+            picture_menu::file_name(&menu.name, &menu.path).starts_with("cat.png"),
+            "{}",
+            picture_menu::file_name(&menu.name, &menu.path)
+        );
+
+        window
+            .update(&mut vcx, |view, _, cx| {
+                view.open_picture_menu(menu.clone(), cx)
+            })
+            .unwrap();
+
         // Copy image address: the address Beeper gave. The menu closes.
         window
             .update(&mut vcx, |view, window, cx| {
@@ -5932,7 +5965,7 @@ mod tests {
         vcx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        assert!(vcx.debug_bounds("picture-menu-4").is_some(), "five entries");
+        assert!(vcx.debug_bounds("picture-menu-5").is_some(), "six entries");
         let entry = vcx.debug_bounds("picture-menu-0").unwrap();
         vcx.simulate_click(entry.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
@@ -5970,8 +6003,8 @@ mod tests {
         vcx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        assert!(vcx.debug_bounds("picture-menu-3").is_some());
-        assert!(vcx.debug_bounds("picture-menu-4").is_none());
+        assert!(vcx.debug_bounds("picture-menu-4").is_some());
+        assert!(vcx.debug_bounds("picture-menu-5").is_none());
 
         // Leaving the chat forgets the frames.
         thread.update(&mut vcx, |t, cx| t.open("c1", cx));

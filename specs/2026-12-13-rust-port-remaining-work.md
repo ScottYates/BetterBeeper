@@ -95,6 +95,7 @@ publish; their tags stay.
 | rc.52 | Videos play in a player window of the app, through libmpv carried in the program |
 | rc.53 | One copy of the app at a time: starting it again shows the window of the copy that runs |
 | rc.54 | A picture is known by its bytes: it opens in the viewer or the system's app whatever its file is called, and not in its folder |
+| rc.55 | A picture that is not drawn shows its file name, and the picture menu copies it |
 
 ## Stage 3: composer
 
@@ -1524,3 +1525,14 @@ rc.54, pictures known by their bytes.
     limit, as before this change.
   - No test clicks a picture in the chat, and none covers what
     `system_open` does with `View`.
+
+rc.55, the file name of a picture.
+- Asked for after rc.54, to find out which pictures are not drawn.
+- The box that stands for a picture the app cannot draw shows the name
+  the message gave and, when it is another, the name of the file on
+  disk: "IMG_0042.HEIC (stored as 5b1c9e.heic)".
+- The picture menu (right click) has "Copy file name", which copies the
+  same text. The entry is on every picture, drawn or not.
+- A row for an attachment that has no file yet shows the message's name
+  only and has no menu.
+- Not reviewed by a second reader: two small functions with tests.
