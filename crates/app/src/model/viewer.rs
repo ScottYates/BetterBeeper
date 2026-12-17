@@ -132,7 +132,47 @@ pub enum ViewerKey {
     In,
     Out,
     Fit,
+    /// To the picture before this one in the chat, or after it.
+    Previous,
+    Next,
 }
+
+pub const PREVIOUS_TIP: &str = "Previous picture (Left)";
+pub const NEXT_TIP: &str = "Next picture (Right)";
+
+/// The picture a step goes to among `count`, from the one at `at`.
+/// Nothing at either end: the pictures do not go round.
+pub fn step(at: usize, count: usize, back: bool) -> Option<usize> {
+    if back {
+        at.checked_sub(1).filter(|to| *to < count)
+    } else {
+        Some(at + 1).filter(|to| *to < count)
+    }
+}
+
+/// Which picture of how many, for the pill: "3 of 12". Nothing for a
+/// picture that is the only one.
+pub fn place_text(at: usize, count: usize) -> Option<String> {
+    (count > 1 && at < count).then(|| format!("{} of {count}", at + 1))
+}
+
+/// The pictures around the one that was clicked, and where it is among
+/// them. A chat can hold thousands; the viewer is given the nearest
+/// `MOST`, with the clicked one as near the middle as the ends allow.
+pub fn nearby(count: usize, clicked: usize) -> (std::ops::Range<usize>, usize) {
+    if count == 0 {
+        return (0..0, 0);
+    }
+    let clicked = clicked.min(count - 1);
+    let start = clicked
+        .saturating_sub(MOST / 2)
+        .min(count.saturating_sub(MOST));
+    let end = (start + MOST).min(count);
+    (start..end, clicked - start)
+}
+
+/// The most pictures the viewer is given to step through.
+pub const MOST: usize = 400;
 
 pub fn key(key: &str) -> Option<ViewerKey> {
     match key {
@@ -140,6 +180,8 @@ pub fn key(key: &str) -> Option<ViewerKey> {
         "+" | "=" => Some(ViewerKey::In),
         "-" | "_" => Some(ViewerKey::Out),
         "0" => Some(ViewerKey::Fit),
+        "left" | "pageup" => Some(ViewerKey::Previous),
+        "right" | "pagedown" => Some(ViewerKey::Next),
         _ => None,
     }
 }
@@ -149,6 +191,34 @@ mod tests {
     use super::*;
 
     const STAGE: (f32, f32) = (1000.0, 600.0);
+
+    #[test]
+    fn the_arrows_step_through_the_pictures_and_stop_at_the_ends() {
+        assert_eq!(key("left"), Some(ViewerKey::Previous));
+        assert_eq!(key("right"), Some(ViewerKey::Next));
+        assert_eq!(step(1, 3, false), Some(2));
+        assert_eq!(step(2, 3, false), None);
+        assert_eq!(step(1, 3, true), Some(0));
+        assert_eq!(step(0, 3, true), None);
+        assert_eq!(step(0, 1, false), None);
+        assert_eq!(step(0, 0, false), None);
+        assert_eq!(step(5, 3, true), None);
+        assert_eq!(place_text(2, 12), Some("3 of 12".to_owned()));
+        assert_eq!(place_text(0, 1), None);
+        assert_eq!(place_text(0, 0), None);
+    }
+
+    #[test]
+    fn the_viewer_is_given_the_pictures_nearest_the_clicked_one() {
+        assert_eq!(nearby(0, 0), (0..0, 0));
+        assert_eq!(nearby(3, 1), (0..3, 1));
+        assert_eq!(nearby(MOST, MOST - 1), (0..MOST, MOST - 1));
+        // More than it takes: a window around the clicked one.
+        assert_eq!(nearby(1000, 500), (300..700, 200));
+        // Held inside at both ends.
+        assert_eq!(nearby(1000, 10), (0..400, 10));
+        assert_eq!(nearby(1000, 999), (600..1000, 399));
+    }
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01

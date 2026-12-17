@@ -369,6 +369,53 @@ impl ThreadView {
         self.picture_menu.as_ref()
     }
 
+    /// The pictures of the open chat that the viewer can show and whose
+    /// files are known, oldest first, and where the one with this source
+    /// is among them. The nearest ones when there are very many. Nothing
+    /// when that picture is not among them.
+    pub fn gallery(
+        &self,
+        source: &str,
+        cx: &gpui::App,
+    ) -> Option<(Vec<crate::ui::viewer::Picture>, usize)> {
+        let avatars = self.avatars.read(cx);
+        let gifs = self.gifs.read(cx);
+        let mut clicked = None;
+        let mut pictures = Vec::new();
+        for item in self.store.read(cx).items() {
+            let ThreadItem::Message(row) = item else {
+                continue;
+            };
+            for attachment in &row.attachments {
+                if attachment.kind != MediaKind::Image {
+                    continue;
+                }
+                let Some(path) = avatars.known(&attachment.source) else {
+                    continue;
+                };
+                let mine = attachment.source == source;
+                // The clicked one was vetted by the click. The others
+                // are taken by their names: no file is read for them.
+                let showable = mine
+                    || ((crate::model::thread::shown_in_viewer(path) || gifs.whole_gif(path))
+                        && gifs.safe_for_viewer(path));
+                if !showable {
+                    continue;
+                }
+                if mine {
+                    clicked = Some(pictures.len());
+                }
+                pictures.push(crate::ui::viewer::Picture {
+                    path: path.to_owned(),
+                    name: attachment.name.clone(),
+                    pixels: attachment.pixels,
+                });
+            }
+        }
+        let (range, at) = crate::model::viewer::nearby(pictures.len(), clicked?);
+        Some((pictures[range].to_vec(), at))
+    }
+
     /// A right click on a picture: its own menu, in place of the message's.
     pub fn open_picture_menu(&mut self, menu: PictureMenu, cx: &mut Context<Self>) {
         self.popup = None;
@@ -1553,13 +1600,20 @@ impl ThreadView {
                                 return;
                             }
                             let display = window.display(cx);
-                            crate::ui::viewer::open_vetted(
-                                path.clone(),
-                                name.clone(),
-                                pixels,
-                                display,
-                                cx,
-                            );
+                            // With the chat's other pictures, to step
+                            // through with the arrows.
+                            match this.gallery(&source, cx) {
+                                Some((pictures, at)) => {
+                                    crate::ui::viewer::open_gallery(pictures, at, display, cx)
+                                }
+                                None => crate::ui::viewer::open_vetted(
+                                    path.clone(),
+                                    name.clone(),
+                                    pixels,
+                                    display,
+                                    cx,
+                                ),
+                            }
                         })
                     };
                     let shown = path.clone();
@@ -5739,6 +5793,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let place = place.expect("the picture is drawn");
+        // The viewer would be given this picture, the only one here.
+        let source = thread.read_with(&vcx, |t, _| {
+            t.items()
+                .iter()
+                .find_map(|item| match item {
+                    ThreadItem::Message(row) if row.id == "pic" => {
+                        Some(row.attachments[0].source.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        });
+        let (pictures, at) = window
+            .read_with(&vcx, |view, cx| view.gallery(&source, cx))
+            .unwrap()
+            .expect("the picture is known");
+        assert_eq!(at, 0);
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(
+            (pictures[0].path.clone(), pictures[0].name.as_str()),
+            (file.clone(), "cat.png")
+        );
+        assert!(
+            window
+                .read_with(&vcx, |view, cx| view.gallery("{\"id\":\"none\"}", cx))
+                .unwrap()
+                .is_none()
+        );
         vcx.simulate_mouse_down(
             place.center(),
             gpui::MouseButton::Right,

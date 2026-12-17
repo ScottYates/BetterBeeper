@@ -15,7 +15,8 @@ use gpui::{
 };
 
 use crate::model::viewer::{
-    CLICK_SLOP, DOUBLE_CLICK_MS, ERROR_TEXT, HINT_TEXT, View, ViewerKey, key,
+    CLICK_SLOP, DOUBLE_CLICK_MS, ERROR_TEXT, HINT_TEXT, NEXT_TIP, PREVIOUS_TIP, View, ViewerKey,
+    key,
 };
 use crate::ui::theme::tokens;
 
@@ -55,7 +56,24 @@ pub fn picture_size(path: &std::path::Path) -> Option<(u32, u32)> {
 /// scroll a screen at a time reports a huge distance for one notch.
 const WHEEL_MOST: f32 = 300.0;
 
+/// One picture of the chat the viewer can step to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub path: PathBuf,
+    pub name: String,
+    /// The size the message gave, used until the file has been read.
+    pub pixels: Option<(u32, u32)>,
+}
+
 pub struct Viewer {
+    /// The pictures of the chat around the one shown, in the chat's
+    /// order, and which of them is shown. Empty for a picture opened by
+    /// itself.
+    gallery: Vec<Picture>,
+    at: usize,
+    /// Counts the pictures shown, so that the size of one that was left
+    /// behind is not taken for the next one's.
+    shown: u64,
     path: PathBuf,
     name: String,
     /// The picture's own size, once it is known.
@@ -85,24 +103,7 @@ impl Viewer {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // The file says how big the picture is. What the message said is
-        // used until the file has been read.
-        let read = cx.background_spawn({
-            let path = path.clone();
-            async move { picture_size(&path) }
-        });
-        cx.spawn(async move |this, cx| {
-            let size = read.await;
-            this.update(cx, |this, cx| {
-                match size {
-                    Some((w, h)) if w > 0 && h > 0 => this.natural = Some((w as f32, h as f32)),
-                    _ => this.failed = true,
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        Self::read_size(path.clone(), 0, cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(GRACE_MS))
@@ -112,6 +113,9 @@ impl Viewer {
         .detach();
         let size = window.viewport_size();
         Viewer {
+            gallery: Vec::new(),
+            at: 0,
+            shown: 0,
             path,
             name,
             natural: pixels
@@ -127,6 +131,72 @@ impl Viewer {
             focus,
             place: Default::default(),
         }
+    }
+
+    /// The file says how big the picture is. What the message said is
+    /// used until the file has been read. `shown` is the count of the
+    /// picture it is read for.
+    fn read_size(path: PathBuf, shown: u64, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async move { picture_size(&path) });
+        cx.spawn(async move |this, cx| {
+            let size = read.await;
+            this.update(cx, |this, cx| {
+                // Another picture is shown by now.
+                if this.shown != shown {
+                    return;
+                }
+                match size {
+                    Some((w, h)) if w > 0 && h > 0 => this.natural = Some((w as f32, h as f32)),
+                    _ => this.failed = true,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Gives the viewer the pictures of the chat to step through. `at`
+    /// is the one it is showing.
+    pub fn set_gallery(&mut self, pictures: Vec<Picture>, at: usize, cx: &mut Context<Self>) {
+        if at < pictures.len() {
+            self.gallery = pictures;
+            self.at = at;
+            cx.notify();
+        }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Which picture of how many: "3 of 12".
+    pub fn place(&self) -> Option<String> {
+        crate::model::viewer::place_text(self.at, self.gallery.len())
+    }
+
+    /// Goes to the picture before or after the one shown, fitted to the
+    /// window. Nothing at the ends.
+    pub fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = crate::model::viewer::step(self.at, self.gallery.len(), back) else {
+            return;
+        };
+        let picture = self.gallery[to].clone();
+        self.at = to;
+        self.shown += 1;
+        self.natural = picture
+            .pixels
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| (w as f32, h as f32));
+        self.failed = false;
+        self.view = View::default();
+        self.press = None;
+        self.closing = None;
+        window.set_window_title(&picture.name);
+        self.path = picture.path.clone();
+        self.name = picture.name;
+        Self::read_size(picture.path, self.shown, cx);
+        cx.notify();
     }
 
     /// Has the window's place kept: see `PlaceKeeper`.
@@ -236,6 +306,8 @@ impl Viewer {
             Some(ViewerKey::In) => self.zoom_in(cx),
             Some(ViewerKey::Out) => self.zoom_out(cx),
             Some(ViewerKey::Fit) => self.fit(cx),
+            Some(ViewerKey::Previous) => self.step(true, window, cx),
+            Some(ViewerKey::Next) => self.step(false, window, cx),
             None => return false,
         }
         true
@@ -397,6 +469,7 @@ impl Render for Viewer {
                     .flex()
                     .gap_2()
                     .child(pill().child(self.view.label()))
+                    .children(self.place().map(|place| pill().child(place)))
                     .children((!self.name.is_empty()).then(|| pill().child(self.name.clone()))),
             )
             .children((!self.hint_faded).then(|| {
@@ -410,6 +483,54 @@ impl Render for Viewer {
                     .child(pill().child(HINT_TEXT))
             }))
             .child(toolbar)
+            // The pictures before and after, at the sides. A press on
+            // one of these is not a press on the picture, which closes.
+            .children(
+                [
+                    (true, "\u{2039}", PREVIOUS_TIP),
+                    (false, "\u{203A}", NEXT_TIP),
+                ]
+                .into_iter()
+                .filter(|(back, _, _)| {
+                    crate::model::viewer::step(self.at, self.gallery.len(), *back).is_some()
+                })
+                .map(|(back, glyph, tip)| {
+                    let side = div()
+                        .id(if back {
+                            "viewer-previous"
+                        } else {
+                            "viewer-next"
+                        })
+                        .absolute()
+                        .top(gpui::relative(0.5))
+                        .mt(px(-24.))
+                        .w(px(t.scaled(40.)))
+                        .h(px(48.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .bg(gpui::black().opacity(0.5))
+                        .text_color(gpui::white())
+                        .text_size(px(t.scaled(24.)))
+                        .cursor_pointer()
+                        .occlude()
+                        .hover(|style| style.bg(gpui::black().opacity(0.75)))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                        })
+                        .child(glyph)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.step(back, window, cx);
+                        }));
+                    if back {
+                        side.left(px(14.))
+                    } else {
+                        side.right(px(14.))
+                    }
+                }),
+            )
     }
 }
 
@@ -487,6 +608,20 @@ pub fn opening_bounds(
     )
 }
 
+/// Opens the viewer on one picture of a chat, with the others to step
+/// through. The caller knows the viewer can draw them.
+pub fn open_gallery(
+    pictures: Vec<Picture>,
+    at: usize,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    cx: &mut App,
+) {
+    let Some(first) = pictures.get(at).cloned() else {
+        return;
+    };
+    open_with(first, Some((pictures, at)), display, cx);
+}
+
 /// Opens the viewer on a file the caller knows it can draw: a whole GIF
 /// the chat is playing, for one, which `open` does not take by its
 /// bytes.
@@ -497,6 +632,16 @@ pub fn open_vetted(
     display: Option<Rc<dyn PlatformDisplay>>,
     cx: &mut App,
 ) {
+    open_with(Picture { path, name, pixels }, None, display, cx);
+}
+
+fn open_with(
+    picture: Picture,
+    gallery: Option<(Vec<Picture>, usize)>,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    cx: &mut App,
+) {
+    let Picture { path, name, pixels } = picture;
     close(cx);
     let (kept, keep) = crate::ui::window::place_of(crate::model::viewer::PLACE_KEY, cx);
     let (bounds, display_id) = opening_bounds(kept.as_ref(), display, cx);
@@ -533,6 +678,9 @@ pub fn open_vetted(
             let mut viewer = Viewer::new(path, name, pixels, window, cx);
             if let Some(keep) = keep {
                 viewer.keep_place(keep, window, cx);
+            }
+            if let Some((pictures, at)) = gallery {
+                viewer.set_gallery(pictures, at, cx);
             }
             viewer
         })
@@ -627,6 +775,75 @@ mod tests {
         cx.run_until_parked();
         let last = *kept.borrow().last().unwrap();
         assert_eq!((last.width, last.height), (520, 330));
+    }
+
+    #[gpui::test]
+    fn the_arrows_go_to_the_pictures_before_and_after(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, w: u32, h: u32| {
+            let path = dir.path().join(name);
+            image::RgbImage::from_pixel(w, h, image::Rgb([10, 120, 200]))
+                .save(&path)
+                .unwrap();
+            Picture {
+                path,
+                name: name.to_owned(),
+                pixels: None,
+            }
+        };
+        let pictures = vec![
+            file("a.png", 40, 30),
+            file("b.png", 50, 20),
+            file("c.png", 60, 60),
+        ];
+        let paths: Vec<PathBuf> = pictures
+            .iter()
+            .map(|picture| picture.path.clone())
+            .collect();
+        let window = opened(cx, paths[1].clone(), None);
+        window
+            .update(cx, |viewer, _, cx| viewer.set_gallery(pictures, 1, cx))
+            .unwrap();
+        wait(cx, window, |viewer| viewer.natural() == Some((50.0, 20.0)));
+        let shown = |cx: &mut TestAppContext| {
+            window
+                .read_with(cx, |viewer, _| (viewer.path().to_owned(), viewer.place()))
+                .unwrap()
+        };
+        assert_eq!(shown(cx), (paths[1].clone(), Some("2 of 3".to_owned())));
+        // Right: the next one, read anew and fitted.
+        window
+            .update(cx, |viewer, window, cx| {
+                viewer.zoom_in(cx);
+                assert!(viewer.key("right", window, cx));
+            })
+            .unwrap();
+        wait(cx, window, |viewer| viewer.natural() == Some((60.0, 60.0)));
+        assert_eq!(shown(cx), (paths[2].clone(), Some("3 of 3".to_owned())));
+        assert_eq!(
+            window.read_with(cx, |viewer, _| viewer.view()).unwrap(),
+            View::default()
+        );
+        // At the end the key is taken and nothing changes.
+        window
+            .update(cx, |viewer, window, cx| {
+                assert!(viewer.key("right", window, cx))
+            })
+            .unwrap();
+        assert_eq!(shown(cx).0, paths[2]);
+        // Left twice: the first one.
+        window
+            .update(cx, |viewer, window, cx| {
+                viewer.key("left", window, cx);
+                viewer.key("left", window, cx);
+            })
+            .unwrap();
+        wait(cx, window, |viewer| viewer.natural() == Some((40.0, 30.0)));
+        assert_eq!(shown(cx), (paths[0].clone(), Some("1 of 3".to_owned())));
+        window
+            .update(cx, |viewer, window, cx| viewer.key("left", window, cx))
+            .unwrap();
+        assert_eq!(shown(cx).0, paths[0]);
     }
 
     fn picture(dir: &std::path::Path, w: u32, h: u32) -> PathBuf {

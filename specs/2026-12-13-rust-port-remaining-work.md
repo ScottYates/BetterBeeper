@@ -102,6 +102,7 @@ publish; their tags stay.
 | rc.59 | The heading that names the view is never cut short; the buttons go under it when both do not fit |
 | rc.60 | Mute a chat for 1 or 8 hours; start at sign-in; the search results window put right on another display |
 | rc.61 | Go to a chat by name (Ctrl+T), a Drafts view, go to a date in a chat (Ctrl+G) |
+| rc.62 | The picture viewer steps to the chat's other pictures with the arrows |
 
 ## Stage 3: composer
 
@@ -1691,3 +1692,17 @@ rc.61, round B.
   quote takes. That path reads at most 20 000 messages back, so a day
   further back than that is refused with the same words. A day after
   the last stored message is said to have nothing.
+
+rc.62, round C.
+- Asked for: paste a picture from the clipboard and drop a file on
+  the window. Both were there already (rc.17 on): Ctrl+V takes text,
+  pictures and files, and files dropped on the open chat are attached.
+  Offering them as new was a mistake in the list. Nothing was changed.
+- The picture viewer steps through the open chat's pictures. Left and
+  Right (or Page Up and Page Down, or the two marks at the sides) go to
+  the picture before and after, fitted to the window, and a pill says
+  which of how many. The pictures are those of the messages the chat
+  has loaded whose files are known and whose names end like a picture
+  the viewer draws, oldest first; at most 400 around the clicked one.
+  Older pictures that were not loaded, or not fetched, are not among
+  them. A picture opened from a row or from "Open image" stands alone.

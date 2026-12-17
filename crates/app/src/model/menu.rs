@@ -200,6 +200,10 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
         &[
             ("Ctrl+F", "Search this chat"),
             ("Ctrl+G", "Go to a date"),
+            (
+                "Left, Right",
+                "Previous or next picture, in the picture viewer",
+            ),
             ("Enter", "Send, unless that is turned off in Settings"),
             ("Ctrl+Enter", "Send"),
             ("Shift+Enter", "New line"),

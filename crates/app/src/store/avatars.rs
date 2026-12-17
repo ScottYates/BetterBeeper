@@ -191,6 +191,12 @@ impl Avatars {
 
     /// The file an attachment is in, if that is known. `source` is the
     /// attachment as Beeper sent it. Asked for and remembered as `get` does.
+    /// Where an attachment's file is, if that is known already. Nothing
+    /// is asked of Beeper.
+    pub fn known(&self, source: &str) -> Option<&std::path::Path> {
+        self.resolved.get(source).map(|(path, _)| path.as_path())
+    }
+
     pub fn attachment(&mut self, source: &str, cx: &mut Context<Self>) -> Option<PathBuf> {
         let attachment = serde_json::from_str(source).ok()?;
         self.lookup(source, attachment, false, cx)
