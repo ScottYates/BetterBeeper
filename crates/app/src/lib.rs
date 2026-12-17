@@ -122,6 +122,23 @@ pub fn run_with(
         ui::player::install(backend.service().dirs().data.clone(), cx);
         ui::viewer::install(cx);
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
+        // The player's window opens where it was last left.
+        cx.set_global(ui::player::Places {
+            kept: std::rc::Rc::new({
+                let session = session.clone();
+                move |cx| session.read(cx).settings().player_bounds.clone()
+            }),
+            keep: std::rc::Rc::new({
+                let session = session.clone();
+                move |rect, cx| {
+                    let mut patch = serde_json::Map::new();
+                    patch.insert(model::player::PLACE_KEY.to_owned(), rect.to_value());
+                    // Written at once: the player closes with the main
+                    // window, and the app ends right after.
+                    session.update(cx, |session, _| session.save_settings_now(patch));
+                }
+            }),
+        });
         let thread = cx.new(|cx| store::thread::ThreadStore::new(session.clone(), cx));
         store::live::pump(events, session.clone(), thread.clone(), cx);
         if let Some(chat_id) = open_chat {

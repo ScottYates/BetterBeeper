@@ -2417,6 +2417,22 @@ impl Session {
         }
     }
 
+    /// Writes settings before this returns, for what must not be lost
+    /// when the app ends right after: the place of a window that is
+    /// closing. A failed write leaves what was saved before.
+    pub fn save_settings_now(&mut self, patch: serde_json::Map<String, Value>) {
+        // A value for the same setting queued behind another save is
+        // older than this one.
+        if let Some(waiting) = &mut self.waiting_save {
+            for key in patch.keys() {
+                waiting.remove(key);
+            }
+        }
+        if let Ok(settings) = self.backend.service().settings_set(patch) {
+            self.apply_settings(settings);
+        }
+    }
+
     /// Opens a link in the system's browser or mail program. Only web and
     /// mail addresses are opened; anything else in a message is left alone.
     pub fn open_external(&mut self, url: &str, cx: &mut Context<Self>) {

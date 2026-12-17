@@ -21,6 +21,7 @@ use crate::model::player::{
 };
 use crate::platform::mpv::{Library, Options, Player, State};
 use crate::ui::theme::{color, tokens};
+use bb_core::window_bounds::Rect;
 
 /// The largest picture fetched from mpv. A larger video is scaled down
 /// to this by mpv, which keeps the work of fetching and drawing each
@@ -47,7 +48,16 @@ pub enum Without {
 /// Something else that opens a file.
 pub type Opener = dyn Fn(&Path, &mut App);
 
+/// Takes the place the player's window is at, to keep it for the next
+/// time a video is opened.
+pub type Keep = Rc<dyn Fn(Rect, &mut App)>;
+
 pub struct PlayerView {
+    /// Where the window was last seen as a plain window, and whether
+    /// that is still to be kept.
+    place: Option<(Rect, bool)>,
+    place_change: u64,
+    keep: Option<Keep>,
     name: String,
     path: PathBuf,
     silent: bool,
@@ -117,6 +127,9 @@ impl PlayerView {
         .detach();
         let size = window.viewport_size();
         PlayerView {
+            place: None,
+            place_change: 0,
+            keep: None,
             name,
             path: path.to_owned(),
             silent,
@@ -133,6 +146,48 @@ impl PlayerView {
             muted: false,
             stage: (f32::from(size.width), f32::from(size.height)),
             focus,
+        }
+    }
+
+    /// Has the window's place kept: once it has stayed still after a
+    /// move or a change of size, and when the window closes. A window
+    /// that fills the screen, or is maximized or minimized, is not kept.
+    pub fn keep_place(&mut self, keep: Keep, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep = Some(keep);
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let state = crate::ui::window::state_of(window);
+            if state.maximized || state.minimized || state.fullscreen {
+                return;
+            }
+            if this.place.map(|(rect, _)| rect) == Some(state.normal_bounds) {
+                return;
+            }
+            this.place = Some((state.normal_bounds, true));
+            this.place_change += 1;
+            let change = this.place_change;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(crate::model::player::KEEP_DELAY_MS))
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.place_change == change {
+                        this.keep_now(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        })
+        .detach();
+        // Closed straight after a move: kept as it goes.
+        cx.on_release(|this, cx| this.keep_now(cx)).detach();
+    }
+
+    /// Hands on the place, if it has not been since it changed.
+    fn keep_now(&mut self, cx: &mut App) {
+        if let (Some((rect, true)), Some(keep)) = (self.place, self.keep.clone()) {
+            self.place = Some((rect, false));
+            keep(rect, cx);
         }
     }
 
@@ -534,6 +589,53 @@ struct DataFolder(PathBuf);
 
 impl Global for DataFolder {}
 
+/// Reads the place that was kept for the player's window.
+pub type Kept = Rc<dyn Fn(&App) -> Option<serde_json::Value>>;
+
+/// How the player's place is kept from one video to the next: what
+/// reads the kept place, and what keeps a new one.
+pub struct Places {
+    pub kept: Kept,
+    pub keep: Keep,
+}
+
+impl Global for Places {}
+
+/// Where the player's window opens: where it was left, if that is still
+/// on a display, with that display. Otherwise at a size that suits a
+/// video, in the middle of the display given.
+pub fn opening_bounds(
+    kept: Option<&serde_json::Value>,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    cx: &App,
+) -> (Option<WindowBounds>, Option<gpui::DisplayId>) {
+    let minimum = bb_core::window_bounds::Minimum {
+        width: crate::model::player::MIN_SIZE.0,
+        height: crate::model::player::MIN_SIZE.1,
+    };
+    let (placement, _) =
+        crate::model::window::opening_with(kept, false, &crate::ui::window::displays(cx), minimum);
+    if let Some(placement) = placement {
+        return (
+            Some(WindowBounds::Windowed(crate::ui::window::bounds_of(
+                placement.rect,
+            ))),
+            cx.displays()
+                .get(placement.display)
+                .map(|display| display.id()),
+        );
+    }
+    let bounds = display.as_ref().map(|display| {
+        let area = display.visible_bounds();
+        let size = gpui::size(
+            px(960.).min(area.size.width * 0.9),
+            px(600.).min(area.size.height * 0.9),
+        );
+        WindowBounds::Windowed(gpui::Bounds::centered_at(area.center(), size))
+    });
+    (bounds, display.map(|display| display.id()))
+}
+
 /// Tells the player where the app's data folder is, and has videos that
 /// are opened from a chat played here. Until then none are.
 pub fn install(data: PathBuf, cx: &mut App) {
@@ -585,17 +687,14 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let bounds = display.as_ref().map(|display| {
-        // In the middle of the display, at a size that suits a video.
-        let area = display.visible_bounds();
-        let size = gpui::size(
-            px(960.).min(area.size.width * 0.9),
-            px(600.).min(area.size.height * 0.9),
-        );
-        WindowBounds::Windowed(gpui::Bounds::centered_at(area.center(), size))
-    });
+    let places = cx
+        .try_global::<Places>()
+        .map(|places| (places.kept.clone(), places.keep.clone()));
+    let kept = places.as_ref().and_then(|(kept, _)| kept(cx));
+    let (bounds, display_id) = opening_bounds(kept.as_ref(), display, cx);
+    let keep = places.map(|(_, keep)| keep);
     let options = WindowOptions {
-        display_id: display.as_ref().map(|display| display.id()),
+        display_id,
         window_bounds: bounds,
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(name.clone().into()),
@@ -604,12 +703,21 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
         focus: true,
         show: true,
         kind: WindowKind::Normal,
-        window_min_size: Some(gpui::size(px(320.), px(220.))),
+        window_min_size: Some(gpui::size(
+            px(crate::model::player::MIN_SIZE.0 as f32),
+            px(crate::model::player::MIN_SIZE.1 as f32),
+        )),
         ..Default::default()
     };
     let path = path.to_owned();
     let opening = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| PlayerView::new(load, &path, name, false, without, window, cx))
+        cx.new(|cx| {
+            let mut view = PlayerView::new(load, &path, name, false, without, window, cx);
+            if let Some(keep) = keep {
+                view.keep_place(keep, window, cx);
+            }
+            view
+        })
     });
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
@@ -681,6 +789,83 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    #[gpui::test]
+    fn the_player_opens_where_it_was_left(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let first = cx.displays()[0].clone();
+            let on = first.bounds();
+            let x = f32::from(on.origin.x).round() as i32 + 30;
+            let y = f32::from(on.origin.y).round() as i32 + 50;
+            let saved = serde_json::json!({"x": x, "y": y, "width": 500, "height": 320});
+            let (bounds, display) = opening_bounds(Some(&saved), Some(first.clone()), cx);
+            let Some(WindowBounds::Windowed(bounds)) = bounds else {
+                panic!("not a plain window");
+            };
+            assert_eq!(
+                crate::ui::window::rect_of(bounds),
+                Rect::from_value(&saved).unwrap()
+            );
+            assert_eq!(display, Some(first.id()));
+            // Nothing kept: the usual size, in the middle of the display
+            // the app is on.
+            let (bounds, display) = opening_bounds(None, Some(first.clone()), cx);
+            let Some(WindowBounds::Windowed(bounds)) = bounds else {
+                panic!("not a plain window");
+            };
+            assert_eq!(bounds.center(), first.visible_bounds().center());
+            assert_eq!(display, Some(first.id()));
+        });
+    }
+
+    #[gpui::test]
+    fn the_player_keeps_its_place_once_it_rests_and_when_it_closes(cx: &mut TestAppContext) {
+        let kept = Rc::new(std::cell::RefCell::new(Vec::<Rect>::new()));
+        let window = cx.add_window({
+            let kept = kept.clone();
+            move |window, cx| {
+                let mut view = PlayerView::new(
+                    Box::new(|| Err("no library".to_owned())),
+                    &clip(),
+                    "clip.mp4".to_owned(),
+                    true,
+                    Without::Say,
+                    window,
+                    cx,
+                );
+                view.keep_place(
+                    Rc::new(move |rect, _: &mut App| kept.borrow_mut().push(rect)),
+                    window,
+                    cx,
+                );
+                view
+            }
+        });
+        cx.run_until_parked();
+        assert!(kept.borrow().is_empty());
+        // Sized twice in a row: kept once, when it has rested.
+        cx.simulate_window_resize(window.into(), gpui::size(px(640.), px(400.)));
+        cx.run_until_parked();
+        cx.simulate_window_resize(window.into(), gpui::size(px(700.), px(450.)));
+        cx.run_until_parked();
+        assert!(kept.borrow().is_empty());
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(kept.borrow().len(), 1);
+        assert_eq!(
+            (kept.borrow()[0].width, kept.borrow()[0].height),
+            (700, 450)
+        );
+        // Sized and closed at once: kept as it closes.
+        cx.simulate_window_resize(window.into(), gpui::size(px(520.), px(330.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let last = *kept.borrow().last().unwrap();
+        assert_eq!((last.width, last.height), (520, 330));
     }
 
     #[gpui::test]

@@ -46,6 +46,8 @@ fn defaults() -> Map<String, Value> {
         "windowMaximized": false,
         // Where the search results window was last left.
         "searchResultsBounds": null,
+        // Where the video player's window was last left.
+        "playerBounds": null,
         // Scrolling a list by holding the right mouse button and dragging.
         // Reversed: the list goes against the pointer, as under a scroll
         // bar's thumb. The speed multiplies how far it goes.
@@ -94,6 +96,7 @@ pub struct Settings {
     pub window_bounds: Option<Value>,
     pub window_maximized: bool,
     pub search_results_bounds: Option<Value>,
+    pub player_bounds: Option<Value>,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -144,6 +147,7 @@ impl Settings {
             window_bounds: nullable(take("windowBounds")),
             window_maximized: pick(take("windowMaximized")),
             search_results_bounds: nullable(take("searchResultsBounds")),
+            player_bounds: nullable(take("playerBounds")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

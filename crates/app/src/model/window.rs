@@ -47,7 +47,17 @@ pub fn opening(
     maximized: bool,
     displays: &[Display],
 ) -> (Option<Placement>, bool) {
-    let Some(mut rect) = resolve_window_bounds(saved, displays, Minimum::default()) else {
+    opening_with(saved, maximized, displays, Minimum::default())
+}
+
+/// `opening`, for a window with a smallest size of its own.
+pub fn opening_with(
+    saved: Option<&Value>,
+    maximized: bool,
+    displays: &[Display],
+    minimum: Minimum,
+) -> (Option<Placement>, bool) {
+    let Some(mut rect) = resolve_window_bounds(saved, displays, minimum) else {
         return (None, maximized);
     };
     let covered = |display: &Display| {
@@ -103,6 +113,21 @@ pub fn place(
     Some((before, true))
 }
 
+/// The rectangle to keep for a window that is neither maximized nor
+/// minimized. `normal` is the one the window system says the window goes
+/// back to, and `now` is where the window is seen.
+///
+/// They are of one size unless the window is snapped to a side or a
+/// corner of the screen. Windows then still gives the rectangle from
+/// before the snap, and a window kept by that opens at another size than
+/// it was closed at. A snapped window is kept as it is seen.
+pub fn windowed_rect(normal: Rect, now: Rect) -> Rect {
+    let snapped = now.width > 0
+        && now.height > 0
+        && (now.width != normal.width || now.height != normal.height);
+    if snapped { now } else { normal }
+}
+
 /// Whether this place is what the settings hold already.
 pub fn is_saved(place: (Rect, bool), saved: Option<&Value>, saved_maximized: bool) -> bool {
     saved.and_then(Rect::from_value) == Some(place.0) && saved_maximized == place.1
@@ -127,6 +152,71 @@ pub fn looks_minimized(x: f32, y: f32, width: f32, height: f32) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_small_window_of_its_own_minimum_opens_where_it_was_left() {
+        // The video player may be smaller than the main window may be.
+        let displays = [display_at(0, true), display_at(1920, false)];
+        let saved = json!({"x": 2100, "y": 80, "width": 400, "height": 260});
+        let small = Minimum {
+            width: 320,
+            height: 220,
+        };
+        assert_eq!(
+            opening_with(Some(&saved), false, &displays, small).0,
+            Some(Placement {
+                rect: Rect {
+                    x: 2100,
+                    y: 80,
+                    width: 400,
+                    height: 260,
+                },
+                display: 1,
+            })
+        );
+        // The main window's own minimum makes the same place larger.
+        let (main, _) = opening(Some(&saved), false, &displays);
+        assert!(main.unwrap().rect.width > 400);
+        // Nothing saved: no place.
+        assert_eq!(opening_with(None, false, &displays, small).0, None);
+    }
+
+    #[test]
+    fn a_snapped_window_is_kept_where_it_is_and_not_where_it_goes_back_to() {
+        let normal = Rect {
+            x: 200,
+            y: 120,
+            width: 1360,
+            height: 900,
+        };
+        // Snapped to the left half of a 1920 by 1080 display. Windows
+        // still gives the rectangle from before as the one it goes back
+        // to. The window is kept as it is seen.
+        let snapped = Rect {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 1040,
+        };
+        assert_eq!(windowed_rect(normal, snapped), snapped);
+        // Not snapped: the two are of one size, and the rectangle Windows
+        // gives is kept. It is in the terms the window is opened in, which
+        // differ from the screen's by a taskbar at the top or the left.
+        let seen = Rect {
+            x: 200,
+            y: 168,
+            ..normal
+        };
+        assert_eq!(windowed_rect(normal, seen), normal);
+        // A window that reports no room (it is being made, or is out of
+        // sight) is kept by the rectangle Windows gives.
+        let none = Rect {
+            width: 0,
+            height: 0,
+            ..seen
+        };
+        assert_eq!(windowed_rect(normal, none), normal);
+    }
 
     fn display_at(x: i32, primary: bool) -> Display {
         let bounds = Rect {

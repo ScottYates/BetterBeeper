@@ -96,6 +96,7 @@ publish; their tags stay.
 | rc.53 | One copy of the app at a time: starting it again shows the window of the copy that runs |
 | rc.54 | A picture is known by its bytes: it opens in the viewer or the system's app whatever its file is called, and not in its folder |
 | rc.55 | A picture that is not drawn shows its file name, and the picture menu copies it |
+| rc.56 | A snapped main window reopens at the size it was closed at; the video player reopens where it was left |
 
 ## Stage 3: composer
 
@@ -1542,3 +1543,30 @@ rc.55, the file name of a picture.
 - A row for an attachment that has no file yet shows the message's name
   only and has no menu.
 - Not reviewed by a second reader: two small functions with tests.
+
+rc.56, window places.
+- Reported: the main window does not keep its place and size, and
+  reopens at another size. Not reproduced: no Windows desktop here.
+  Found by reading gpui's Windows code: the rectangle the app saved is
+  the one Windows gives as the window's "normal position". For a window
+  snapped to a side or a corner of the screen that is the rectangle
+  from before the snap. A snapped window was therefore saved at its old
+  size and reopened at it.
+- A window whose size on screen differs from that rectangle is now kept
+  as it is seen (`model::window::windowed_rect`). It reopens as a plain
+  window at the snapped place and size; Windows does not treat it as
+  snapped then. A window that is not snapped is kept as before.
+- If the reporter's window was not snapped, the cause is another one
+  and is still open.
+- Asked for with it: the media windows keep their place too.
+  - The video player's window is kept under `playerBounds`: once it
+    has stayed still for 0.4 s after a move or a change of size, and
+    when it closes. It opens there the next time, on that display, if
+    the place is still on a display. A player that fills the screen, or
+    is maximized, is not kept.
+  - The picture viewer has no place of its own to keep. It has no
+    frame, cannot be moved or sized, and covers the work area of the
+    display the app is on. Making it a window with a frame is a change
+    of design, asked of the reporter.
+- Not reviewed by a second reader. `save_settings_now` has no test of
+  its own; it follows `flush_window`, which has.

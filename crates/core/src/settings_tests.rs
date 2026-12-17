@@ -89,6 +89,7 @@ fn a_store_with_no_file_reads_as_the_defaults() {
     assert_eq!(fresh.window_bounds, None);
     assert!(!fresh.window_maximized);
     assert_eq!(fresh.search_results_bounds, None);
+    assert_eq!(fresh.player_bounds, None);
     assert!(!fresh.drag_scroll_reversed);
     assert!(!fresh.compact_density);
     assert!(!fresh.minimize_to_tray);
@@ -127,6 +128,7 @@ fn every_default_is_written_out_by_name() {
             "windowBounds",
             "windowMaximized",
             "searchResultsBounds",
+            "playerBounds",
             "dragScrollReversed",
             "dragScrollSpeed",
             "compactDensity",

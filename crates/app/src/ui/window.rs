@@ -85,8 +85,20 @@ pub fn state_of(window: &Window) -> WindowState {
         f32::from(room.width),
         f32::from(room.height),
     );
+    // A snapped window is kept as it is seen: see `windowed_rect`.
+    let kept = if maximized || fullscreen || minimized {
+        rect_of(bounds)
+    } else {
+        crate::model::window::windowed_rect(
+            rect_of(bounds),
+            rect_of(gpui::Bounds {
+                origin: now.origin,
+                size: room,
+            }),
+        )
+    };
     WindowState {
-        normal_bounds: rect_of(bounds),
+        normal_bounds: kept,
         maximized,
         minimized,
         fullscreen,
