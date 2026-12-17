@@ -699,12 +699,13 @@ impl ThreadStore {
         if key.is_empty() {
             return;
         }
-        let me = self
-            .session
-            .read(cx)
-            .state()
-            .self_user_id_for(message.account_id.as_deref().unwrap_or_default())
-            .map(str::to_owned);
+        let me = {
+            let state = self.session.read(cx).state();
+            state.chat(&chat_id).and_then(|chat| {
+                crate::model::thread::own_id(state, chat, message.account_id.as_deref())
+                    .map(str::to_owned)
+            })
+        };
         let reactions_of = |message: &Message| -> Vec<Value> {
             serde_json::to_value(&message.reactions)
                 .ok()
@@ -3337,7 +3338,12 @@ pub(crate) mod tests {
             .messages("c2")
             .iter()
             .find(|m| m.id == id)
-            .map(|m| m.reactions.iter().filter_map(|r| r.key_.clone()).collect())
+            .map(|m| {
+                m.reactions
+                    .iter()
+                    .filter_map(|r| r.key().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

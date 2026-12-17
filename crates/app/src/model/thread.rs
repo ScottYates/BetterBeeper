@@ -529,26 +529,67 @@ fn reply_of(message: &Message, by_id: &HashMap<&str, &Message>) -> Option<ReplyQ
     })
 }
 
+/// The reactions of a message, one for each emoji, in the order the
+/// emoji first come. Beeper sends one entry for each person; older
+/// lists had one for each emoji with a count. The same person giving
+/// the same emoji twice in the list is counted once.
 fn reactions_of(message: &Message, self_id: Option<&str>) -> Vec<ReactionChip> {
-    message
-        .reactions
-        .iter()
-        .map(|reaction| {
-            let mine = reaction
-                .is_self
-                .unwrap_or_else(|| match (&reaction.user_ids, self_id) {
-                    (Some(ids), Some(me)) if !me.is_empty() => ids.iter().any(|id| id == me),
-                    _ => false,
-                });
-            ReactionChip {
-                key: reaction.key().unwrap_or_default().to_owned(),
-                label: format!(
-                    "{} {}",
-                    reaction.key().unwrap_or("?"),
-                    reaction.count().unwrap_or(1)
-                ),
-                mine,
+    /// One emoji's reactions while they are counted.
+    struct Counted<'a> {
+        key: &'a str,
+        shown: Option<&'a str>,
+        count: u32,
+        mine: bool,
+        who: Vec<&'a str>,
+    }
+    let me = self_id.filter(|me| !me.is_empty());
+    let mut chips: Vec<Counted> = Vec::new();
+    for reaction in &message.reactions {
+        let key = reaction.key().unwrap_or_default();
+        let who = reaction
+            .participant_id
+            .as_deref()
+            .filter(|id| !id.is_empty());
+        let mine = reaction.is_self.unwrap_or_else(|| {
+            me.is_some_and(|me| {
+                who == Some(me)
+                    || reaction
+                        .user_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|id| id == me))
+            })
+        });
+        // An entry with no emoji is not one with another like it.
+        let found = (!key.is_empty())
+            .then(|| chips.iter().position(|chip| chip.key == key))
+            .flatten();
+        let ix = found.unwrap_or_else(|| {
+            chips.push(Counted {
+                key,
+                shown: reaction.key(),
+                count: 0,
+                mine: false,
+                who: Vec::new(),
+            });
+            chips.len() - 1
+        });
+        let chip = &mut chips[ix];
+        chip.mine |= mine;
+        match who {
+            Some(who) if chip.who.contains(&who) => {}
+            Some(who) => {
+                chip.who.push(who);
+                chip.count += reaction.count().unwrap_or(1);
             }
+            None => chip.count += reaction.count().unwrap_or(1),
+        }
+    }
+    chips
+        .into_iter()
+        .map(|chip| ReactionChip {
+            label: format!("{} {}", chip.shown.unwrap_or("?"), chip.count),
+            key: chip.key.to_owned(),
+            mine: chip.mine,
         })
         .collect()
 }
@@ -618,6 +659,19 @@ fn meta_of(message: &Message, chat: &Chat, zone: FixedOffset) -> Vec<MetaBit> {
 }
 
 /// The items of a thread, oldest first.
+/// The user's own id in a chat: the one on the message's account, or
+/// failing that the one the chat marks as the user among its people.
+pub fn own_id<'a>(state: &'a State, chat: &'a Chat, account_id: Option<&str>) -> Option<&'a str> {
+    account_id
+        .and_then(|id| state.self_user_id_for(id))
+        .or_else(|| {
+            chat.people()
+                .iter()
+                .find(|person| person.is_self && !person.id.is_empty())
+                .map(|person| person.id.as_str())
+        })
+}
+
 pub fn items(
     chat: &Chat,
     messages: &[Message],
@@ -646,10 +700,7 @@ pub fn items(
             previous = None;
         }
         let first_of_run = previous.is_none_or(|p| p.sender_id != message.sender_id);
-        let self_id = message
-            .account_id
-            .as_deref()
-            .and_then(|id| state.self_user_id_for(id));
+        let self_id = own_id(state, chat, message.account_id.as_deref());
         let sender = message.sender_name.as_deref().filter(|n| !n.is_empty());
         let sender_id = message.sender_id.as_deref().filter(|n| !n.is_empty());
         let author = (!message.is_sender && first_of_run && !is_single)
@@ -1143,6 +1194,53 @@ mod tests {
                 first_url: Some("https://a.example".into())
             }]
         );
+    }
+
+    #[test]
+    fn reactions_as_beeper_sends_them_are_counted_by_emoji() {
+        let mut state = State::new();
+        state.set_accounts(
+            serde_json::from_value(json!([{"accountID": "acc", "user": {"id": "@me:x"}}])).unwrap(),
+        );
+        // One entry for each person and emoji.
+        let row = only_row(
+            json!({"id": "1", "accountID": "acc", "text": "x", "reactions": [
+                {"id": "@them:x\u{1F44D}", "reactionKey": "\u{1F44D}", "participantID": "@them:x"},
+                {"id": "@me:x\u{2764}", "reactionKey": "\u{2764}", "participantID": "@me:x"},
+                {"id": "@me:x\u{1F44D}", "reactionKey": "\u{1F44D}", "participantID": "@me:x"},
+                {"id": "@her:x\u{1F44D}", "reactionKey": "\u{1F44D}", "participantID": "@her:x"},
+                // The same person and emoji twice is one reaction.
+                {"id": "dup", "reactionKey": "\u{2764}", "participantID": "@me:x", "isSelf": true},
+            ]}),
+            &state,
+        );
+        assert_eq!(
+            row.reactions,
+            vec![
+                ReactionChip {
+                    key: "\u{1F44D}".into(),
+                    label: "\u{1F44D} 3".into(),
+                    mine: true
+                },
+                ReactionChip {
+                    key: "\u{2764}".into(),
+                    label: "\u{2764} 1".into(),
+                    mine: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn our_reaction_is_known_by_the_chat_when_the_account_does_not_say_who_we_are() {
+        let state = State::new();
+        let chat: Chat = serde_json::from_value(json!({"id": "c", "participants": {"items": [
+            {"id": "@them:x"}, {"id": "@me:x", "isSelf": true}]}}))
+        .unwrap();
+        assert_eq!(own_id(&state, &chat, Some("acc")), Some("@me:x"));
+        assert_eq!(own_id(&state, &chat, None), Some("@me:x"));
+        let nobody: Chat = serde_json::from_value(json!({"id": "c"})).unwrap();
+        assert_eq!(own_id(&state, &nobody, Some("acc")), None);
     }
 
     #[test]

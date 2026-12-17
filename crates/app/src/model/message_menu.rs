@@ -329,60 +329,92 @@ fn key_of(reaction: &Value) -> Option<&str> {
         .or_else(|| reaction.get("reactionKey").and_then(Value::as_str))
 }
 
-/// Whether the reaction `key` on this message is ours.
-pub fn reaction_is_mine(reactions: &[Value], key: &str, self_id: Option<&str>) -> bool {
-    let Some(existing) = reactions.iter().find(|r| key_of(r) == Some(key)) else {
+/// Whether one entry of a message's reactions is ours. Beeper sends one
+/// entry for each person, with that person's id. Older lists had one
+/// entry for each emoji, with a count, the ids of all who gave it, and
+/// sometimes a word on whether we are among them.
+fn entry_is_mine(entry: &Value, self_id: Option<&str>) -> bool {
+    if let Some(mine) = entry.get("isSelf").and_then(Value::as_bool) {
+        return mine;
+    }
+    let Some(me) = self_id.filter(|me| !me.is_empty()) else {
         return false;
     };
-    match existing.get("isSelf").and_then(Value::as_bool) {
-        Some(mine) => mine,
-        None => existing
+    entry.get("participantID").and_then(Value::as_str) == Some(me)
+        || entry
             .get("userIDs")
             .and_then(Value::as_array)
-            .is_some_and(|ids| self_id.is_some() && ids.iter().any(|id| id.as_str() == self_id)),
-    }
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(me)))
+}
+
+/// Whether an entry counts several people: the older shape.
+fn counts_many(entry: &Value) -> bool {
+    entry.get("count").is_some() || entry.get("userIDs").is_some()
+}
+
+/// Whether the reaction `key` on this message is ours.
+pub fn reaction_is_mine(reactions: &[Value], key: &str, self_id: Option<&str>) -> bool {
+    reactions
+        .iter()
+        .any(|r| key_of(r) == Some(key) && entry_is_mine(r, self_id))
 }
 
 /// The reactions after ours with `key` was added or taken away.
 pub fn toggled_reactions(reactions: &[Value], key: &str, self_id: Option<&str>) -> Vec<Value> {
-    let mine = reaction_is_mine(reactions, key, self_id);
     let mut list = reactions.to_vec();
-    let found = list.iter().position(|r| key_of(r) == Some(key));
-    let count_of = |r: &Value| r.get("count").and_then(Value::as_i64).unwrap_or(1);
-    match (mine, found) {
-        (true, Some(ix)) => {
-            let count = (count_of(&list[ix]) - 1).max(0);
-            if count == 0 {
-                list.remove(ix);
-            } else {
-                list[ix]["count"] = json!(count);
-                let kept: Vec<Value> = list[ix]
-                    .get("userIDs")
-                    .and_then(Value::as_array)
-                    .map(|ids| {
-                        ids.iter()
-                            .filter(|id| id.as_str() != self_id)
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                list[ix]["userIDs"] = Value::Array(kept);
-                if list[ix].get("isSelf").is_some() {
-                    list[ix]["isSelf"] = json!(false);
-                }
+    if reaction_is_mine(reactions, key, self_id) {
+        // Ours goes: an entry of our own altogether, and from an entry
+        // that counts several people we are taken out.
+        list.retain_mut(|entry| {
+            if key_of(entry) != Some(key) || !entry_is_mine(entry, self_id) {
+                return true;
             }
-        }
-        (true, None) => {}
-        (false, Some(ix)) => {
-            list[ix]["count"] = json!(count_of(&list[ix]) + 1);
+            if !counts_many(entry) {
+                return false;
+            }
+            let count = entry.get("count").and_then(Value::as_i64).unwrap_or(1) - 1;
+            if count <= 0 {
+                return false;
+            }
+            entry["count"] = json!(count);
+            let kept: Vec<Value> = entry
+                .get("userIDs")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter(|id| id.as_str() != self_id)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            entry["userIDs"] = Value::Array(kept);
+            if entry.get("isSelf").is_some() {
+                entry["isSelf"] = json!(false);
+            }
+            true
+        });
+        return list;
+    }
+    // Ours is added. To an entry that counts several people it is
+    // counted in; otherwise it is an entry of its own, as Beeper sends
+    // one, and other people's entries are left as they are.
+    match list
+        .iter()
+        .position(|entry| key_of(entry) == Some(key) && counts_many(entry))
+    {
+        Some(ix) => {
+            let count = list[ix].get("count").and_then(Value::as_i64).unwrap_or(1);
+            list[ix]["count"] = json!(count + 1);
             list[ix]["isSelf"] = json!(true);
         }
-        (false, None) => list.push(json!({
-            "key": key,
-            "count": 1,
-            "userIDs": self_id.map(|id| vec![id]).unwrap_or_default(),
-            "isSelf": true,
-        })),
+        None => {
+            let mut entry = json!({"reactionKey": key, "isSelf": true});
+            if let Some(me) = self_id.filter(|me| !me.is_empty()) {
+                entry["id"] = json!(format!("{me}{key}"));
+                entry["participantID"] = json!(me);
+            }
+            list.push(entry);
+        }
     }
     list
 }
@@ -406,6 +438,37 @@ pub fn with_reaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reaction_beeper_already_lists_as_ours_is_not_added_again() {
+        let me = Some("@me:x");
+        let up = "\u{1F44D}";
+        // As Beeper sends them: one entry for each person.
+        let ours = vec![json!({"id": "@me:x+", "reactionKey": up, "participantID": "@me:x"})];
+        assert!(reaction_is_mine(&ours, up, me));
+        // The answer to our request comes after the live event that
+        // already brought the reaction: nothing changes.
+        assert_eq!(with_reaction(&ours, up, me, true), ours);
+        // Taking it away removes our entry.
+        assert!(with_reaction(&ours, up, me, false).is_empty());
+        // Someone else's is not ours. Ours is added beside it, as an
+        // entry of our own, and theirs stays as it was.
+        let theirs = vec![json!({"id": "@them:x+", "reactionKey": up, "participantID": "@them:x"})];
+        assert!(!reaction_is_mine(&theirs, up, me));
+        let both = with_reaction(&theirs, up, me, true);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], theirs[0]);
+        assert_eq!(both[1]["participantID"], "@me:x");
+        assert_eq!(both[1]["reactionKey"], up);
+        assert!(both[0].get("count").is_none());
+        assert!(reaction_is_mine(&both, up, me));
+        // Taking ours away again leaves theirs.
+        assert_eq!(with_reaction(&both, up, me, false), theirs);
+        // Ours listed after theirs is still found.
+        let mixed = vec![theirs[0].clone(), ours[0].clone()];
+        assert!(reaction_is_mine(&mixed, up, me));
+        assert_eq!(with_reaction(&mixed, up, me, false), theirs);
+    }
 
     #[test]
     fn copying_with_names_is_offered_while_text_is_selected() {
@@ -522,7 +585,9 @@ mod tests {
         let added = toggled_reactions(&[], "\u{1F44D}", me);
         assert_eq!(
             added,
-            [json!({"key": "\u{1F44D}", "count": 1, "userIDs": ["@me"], "isSelf": true})]
+            [
+                json!({"id": "@me\u{1F44D}", "reactionKey": "\u{1F44D}", "participantID": "@me", "isSelf": true})
+            ]
         );
         assert!(reaction_is_mine(&added, "\u{1F44D}", me));
         // Ours again: taken away, and the chip goes.
