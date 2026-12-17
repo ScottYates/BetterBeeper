@@ -99,6 +99,7 @@ publish; their tags stay.
 | rc.56 | A snapped main window reopens at the size it was closed at; the video player reopens where it was left |
 | rc.57 | A window on a display scaled differently from the primary one reopens at its size |
 | rc.58 | A window reopens at exactly its place and size on any display; the picture viewer has a frame, moves, and keeps its place |
+| rc.59 | The heading that names the view is never cut short; the buttons go under it when both do not fit |
 
 ## Stage 3: composer
 
@@ -1620,3 +1621,22 @@ rc.58, exact places, and a viewer with a frame.
   (`ui::window::PlaceKeeper`, `Places`, `opening_at`).
 - Not run on a Windows desktop. Not reviewed by a second reader.
 - The search results window is still not covered by the correction.
+
+rc.59, the heading of the chat list.
+- Reported: the dropdown that shows the current view does not show
+  properly. Seen in pictures taken on the Windows runner at the
+  reporter's text size (1.3): the heading read "Inb..." because the
+  buttons beside it kept their room and the heading gave way. With six
+  buttons (one more when something is unread) there is no room for both
+  in a list of the usual width.
+- The heading now keeps its width. When it and the buttons do not fit
+  side by side the buttons go to a line of their own under it, at the
+  right. The mark that says the heading opens a menu is larger and
+  sits in the middle of the line.
+- The menu itself was not changed. Whether the cut heading is what the
+  reporter meant is not confirmed.
+- The demo opens the view menu four seconds after it starts. Opened at
+  once, before the chats were listed, the picture showed an empty list;
+  that was the demo and not the app (tested: the list stays under the
+  open menu).
+- Not reviewed by a second reader.
