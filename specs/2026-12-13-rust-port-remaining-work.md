@@ -98,6 +98,7 @@ publish; their tags stay.
 | rc.55 | A picture that is not drawn shows its file name, and the picture menu copies it |
 | rc.56 | A snapped main window reopens at the size it was closed at; the video player reopens where it was left |
 | rc.57 | A window on a display scaled differently from the primary one reopens at its size |
+| rc.58 | A window reopens at exactly its place and size on any display; the picture viewer has a frame, moves, and keeps its place |
 
 ## Stage 3: composer
 
@@ -1591,3 +1592,31 @@ rc.57, the size of a window on another display.
 - The search results window is not covered.
 - Not confirmed on the reporter's machine yet. The primary display's
   scale was not given.
+
+rc.58, exact places, and a viewer with a frame.
+- rc.57 helped the reporter, and the window then came back a little
+  larger. Read from his settings: 972 by 746 at x 631 became 978 by 767
+  at x 628 after one close and open. gpui adds the frame as it measured
+  it when the window was made, on the primary display; on the other
+  display the frame is thinner. So the window came out 6 by 21 points
+  larger and 3 points to the left, each time.
+- On Windows the app now puts the window at its place itself
+  (`platform::window::move_to`, which measures the frame as it is) when
+  it is off by more than a point in place or size, at the opening and
+  for eight frames (`model::window::off_place`). On other systems only
+  the size is asked of gpui, less what the window added the time before
+  (`next_request`).
+- A plain window is now always kept as it is seen on screen, snapped or
+  not (`windowed_rect`). Windows gives its own rectangle in other terms
+  when the taskbar is at the top or the left; since the window is put
+  back in the screen's terms, those are the ones kept.
+- The picture viewer has the system's frame. It is moved by its title
+  bar, sized by its edges, and keeps its place under `viewerBounds` as
+  the player does. With no place kept it takes 85% of the room on the
+  display the app is on. This departs from the Electron app, where it
+  covers the display; the reporter asked for it. A click on the picture
+  still closes it.
+- The player and the viewer share the keeping of a place
+  (`ui::window::PlaceKeeper`, `Places`, `opening_at`).
+- Not run on a Windows desktop. Not reviewed by a second reader.
+- The search results window is still not covered by the correction.

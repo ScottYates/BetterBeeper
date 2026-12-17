@@ -1,6 +1,7 @@
-//! The picture viewer: its own window over the display the app is on,
-//! as in the Electron app, so the picture is limited by the display and
-//! not by the main window.
+//! The picture viewer: its own window, so the picture is limited by the
+//! display and not by the main window. It has the system's frame: it is
+//! moved by its title bar and sized by its edges, and it opens where it
+//! was last left. In the Electron app it covers the display instead.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -70,6 +71,8 @@ pub struct Viewer {
     /// Whether presses count yet. See `GRACE_MS`.
     ready: bool,
     focus: FocusHandle,
+    /// Keeps the window's place for the next picture.
+    place: crate::ui::window::PlaceKeeper,
 }
 
 impl Viewer {
@@ -122,7 +125,19 @@ impl Viewer {
             hint_faded: false,
             ready: false,
             focus,
+            place: Default::default(),
         }
+    }
+
+    /// Has the window's place kept: see `PlaceKeeper`.
+    pub fn keep_place(
+        &mut self,
+        keep: crate::ui::window::Keep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.place
+            .watch(|view: &mut Self| &mut view.place, keep, window, cx);
     }
 
     pub fn view(&self) -> View {
@@ -454,6 +469,24 @@ pub fn open(
     open_vetted(path, name, pixels, display, cx);
 }
 
+/// Where the viewer's window opens: where it was left, if that is still
+/// on a display, with that display. Otherwise over most of the room on
+/// the display given, in its middle.
+pub fn opening_bounds(
+    kept: Option<&serde_json::Value>,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    cx: &App,
+) -> (Option<WindowBounds>, Option<gpui::DisplayId>) {
+    use crate::model::viewer::USUAL_SHARE;
+    crate::ui::window::opening_at(
+        kept,
+        crate::model::viewer::MIN_SIZE,
+        |room| gpui::size(room.width * USUAL_SHARE, room.height * USUAL_SHARE),
+        display,
+        cx,
+    )
+}
+
 /// Opens the viewer on a file the caller knows it can draw: a whole GIF
 /// the chat is playing, for one, which `open` does not take by its
 /// bytes.
@@ -465,23 +498,44 @@ pub fn open_vetted(
     cx: &mut App,
 ) {
     close(cx);
+    let (kept, keep) = crate::ui::window::place_of(crate::model::viewer::PLACE_KEY, cx);
+    let (bounds, display_id) = opening_bounds(kept.as_ref(), display, cx);
     let options = WindowOptions {
         // Without the display's id the bounds are checked against the
         // primary display, and a viewer for an app on another monitor
         // opens small on the wrong one.
-        display_id: display.as_ref().map(|display| display.id()),
-        window_bounds: display.map(|display| WindowBounds::Windowed(display.visible_bounds())),
-        titlebar: None,
+        display_id,
+        window_bounds: bounds,
+        // The system's own frame: the title bar moves it and the edges
+        // size it.
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(name.clone().into()),
+            ..Default::default()
+        }),
         focus: true,
         show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
+        kind: WindowKind::Normal,
+        window_min_size: Some(gpui::size(
+            px(crate::model::viewer::MIN_SIZE.0 as f32),
+            px(crate::model::viewer::MIN_SIZE.1 as f32),
+        )),
         ..Default::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| Viewer::new(path, name, pixels, window, cx))
+        if let Some(WindowBounds::Windowed(asked)) = bounds {
+            crate::ui::window::hold_size(
+                window,
+                crate::ui::window::rect_of(asked),
+                crate::ui::window::HOLD_FRAMES,
+            );
+        }
+        cx.new(|cx| {
+            let mut viewer = Viewer::new(path, name, pixels, window, cx);
+            if let Some(keep) = keep {
+                viewer.keep_place(keep, window, cx);
+            }
+            viewer
+        })
     });
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
@@ -501,6 +555,79 @@ mod tests {
 
     use super::*;
     use crate::model::viewer::DOUBLE_CLICK_SCALE;
+
+    #[gpui::test]
+    fn the_viewer_opens_where_it_was_left(cx: &mut TestAppContext) {
+        use bb_core::window_bounds::Rect;
+        cx.update(|cx| {
+            let first = cx.displays()[0].clone();
+            let on = first.bounds();
+            let x = f32::from(on.origin.x).round() as i32 + 30;
+            let y = f32::from(on.origin.y).round() as i32 + 50;
+            let saved = serde_json::json!({"x": x, "y": y, "width": 640, "height": 480});
+            let (bounds, display) = opening_bounds(Some(&saved), Some(first.clone()), cx);
+            let Some(WindowBounds::Windowed(bounds)) = bounds else {
+                panic!("not a plain window");
+            };
+            assert_eq!(
+                crate::ui::window::rect_of(bounds),
+                Rect::from_value(&saved).unwrap()
+            );
+            assert_eq!(display, Some(first.id()));
+            // Nothing kept: most of the room on the display the app is
+            // on, in its middle, and not all of it.
+            let (bounds, display) = opening_bounds(None, Some(first.clone()), cx);
+            let Some(WindowBounds::Windowed(bounds)) = bounds else {
+                panic!("not a plain window");
+            };
+            let room = first.visible_bounds();
+            assert_eq!(bounds.center(), room.center());
+            assert!(bounds.size.width < room.size.width);
+            assert!(bounds.size.height < room.size.height);
+            assert_eq!(display, Some(first.id()));
+        });
+    }
+
+    #[gpui::test]
+    fn the_viewer_keeps_its_place_once_it_rests_and_when_it_closes(cx: &mut TestAppContext) {
+        use bb_core::window_bounds::Rect;
+        let dir = tempfile::tempdir().unwrap();
+        let path = picture(dir.path(), 40, 30);
+        let kept = Rc::new(std::cell::RefCell::new(Vec::<Rect>::new()));
+        let window = cx.add_window({
+            let kept = kept.clone();
+            move |window, cx| {
+                let mut viewer = Viewer::new(path, "p.png".into(), None, window, cx);
+                viewer.keep_place(
+                    Rc::new(move |rect, _: &mut App| kept.borrow_mut().push(rect)),
+                    window,
+                    cx,
+                );
+                viewer
+            }
+        });
+        cx.run_until_parked();
+        assert!(kept.borrow().is_empty());
+        cx.simulate_window_resize(window.into(), gpui::size(px(640.), px(400.)));
+        cx.run_until_parked();
+        assert!(kept.borrow().is_empty());
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(kept.borrow().len(), 1);
+        assert_eq!(
+            (kept.borrow()[0].width, kept.borrow()[0].height),
+            (640, 400)
+        );
+        // Sized and closed at once: kept as it closes.
+        cx.simulate_window_resize(window.into(), gpui::size(px(520.), px(330.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let last = *kept.borrow().last().unwrap();
+        assert_eq!((last.width, last.height), (520, 330));
+    }
 
     fn picture(dir: &std::path::Path, w: u32, h: u32) -> PathBuf {
         let path = dir.join("p.png");

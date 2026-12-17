@@ -105,8 +105,6 @@ pub const LOADING_TEXT: &str = "Opening\u{2026}";
 pub const PLACE_KEY: &str = "playerBounds";
 /// The smallest the player's window gets.
 pub const MIN_SIZE: (i32, i32) = (320, 220);
-/// How long the window has to stay still before its place is kept.
-pub const KEEP_DELAY_MS: u64 = 400;
 
 /// What stands where the picture would be when the file has none.
 pub const SOUND_ONLY_TEXT: &str = "This file has sound and no picture.";

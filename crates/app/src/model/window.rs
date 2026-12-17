@@ -121,28 +121,73 @@ pub fn place(
 /// corner of the screen. Windows then still gives the rectangle from
 /// before the snap, and a window kept by that opens at another size than
 /// it was closed at. A snapped window is kept as it is seen.
+///
+/// A window that is not snapped is kept as it is seen as well. The two
+/// rectangles are then the same but for the terms they are in: Windows
+/// gives its own without the room a taskbar at the top or the left
+/// takes. The window is put back in the screen's terms when it opens
+/// (`off_place`), so those are the ones to keep. Only a window that
+/// reports no room is kept by the rectangle the window system gives.
 pub fn windowed_rect(normal: Rect, now: Rect) -> Rect {
-    let snapped = now.width > 0
-        && now.height > 0
-        && (now.width != normal.width || now.height != normal.height);
-    if snapped { now } else { normal }
+    if now.width > 0 && now.height > 0 {
+        now
+    } else {
+        normal
+    }
 }
 
-/// Whether a window that was asked to open at one size is at another.
-///
-/// On Windows a window is made on the display the system picks and then
-/// moved to its place. When the two displays are scaled differently,
-/// Windows resizes the window by the ratio as it crosses, and it comes
-/// up at another size than the one asked for. A window with no room is
-/// minimized or not yet there, and is left alone.
-pub fn wrong_size(asked: Rect, now: Rect) -> bool {
-    /// What the rounding between the two scales may cost.
-    const SLACK: i32 = 2;
+/// Whether a window that was asked to open at a place is somewhere
+/// else, or of another size, by more than the rounding between two
+/// scales. On Windows a window that opens on a display scaled otherwise
+/// than the primary one comes up resized, and shifted by what the frame
+/// measures on the other display. A window with no room is minimized or
+/// not yet there.
+pub fn off_place(asked: Rect, now: Rect) -> bool {
+    const SLACK: i32 = 1;
+    let off = |a: i32, b: i32| (a - b).abs() > SLACK;
     asked.width > 0
         && asked.height > 0
         && now.width > 0
         && now.height > 0
-        && ((asked.width - now.width).abs() > SLACK || (asked.height - now.height).abs() > SLACK)
+        && (off(asked.x, now.x)
+            || off(asked.y, now.y)
+            || off(asked.width, now.width)
+            || off(asked.height, now.height))
+}
+
+/// What size to ask of a window so that it ends at the size wanted.
+/// `now` is the size it has. `last` is the size asked the time before
+/// and the size the window had then. Nothing when the window is as
+/// wanted, or has not yet taken the size last asked.
+///
+/// A window does not always take the size it is asked to. The window
+/// system adds what it holds the frame to measure, and on a display
+/// scaled otherwise than the one the window was made on that measure
+/// is off. So what the window added the last time is taken off the
+/// next asking.
+pub fn next_request(
+    wanted: (i32, i32),
+    last: Option<((i32, i32), (i32, i32))>,
+    now: (i32, i32),
+) -> Option<(i32, i32)> {
+    /// What the rounding between two scales may cost.
+    const SLACK: i32 = 1;
+    if wanted.0 <= 0 || wanted.1 <= 0 || now.0 <= 0 || now.1 <= 0 {
+        return None;
+    }
+    if (wanted.0 - now.0).abs() <= SLACK && (wanted.1 - now.1).abs() <= SLACK {
+        return None;
+    }
+    match last {
+        None => Some(wanted),
+        // Still as it was when it was asked: the asking has not been
+        // carried out yet.
+        Some((_, then)) if then == now => None,
+        Some((asked, _)) => Some((
+            (wanted.0 - (now.0 - asked.0)).max(1),
+            (wanted.1 - (now.1 - asked.1)).max(1),
+        )),
+    }
 }
 
 /// Whether this place is what the settings hold already.
@@ -198,30 +243,95 @@ mod tests {
         assert_eq!(opening_with(None, false, &displays, small).0, None);
     }
 
+    /// Plays a window that comes out larger than it is asked to be by a
+    /// fixed amount, as one whose frame the window system has measured
+    /// on another display.
     #[test]
-    fn a_window_that_opened_at_another_size_than_asked_is_put_right() {
+    fn the_size_asked_of_a_window_allows_for_what_the_window_adds() {
+        let asked = (972, 746);
+        let adds = (16, 9);
+        // It came up at two thirds the size.
+        let mut now = (648, 497);
+        let mut last = None;
+        let mut requests = Vec::new();
+        for _ in 0..6 {
+            let Some(request) = next_request(asked, last, now) else {
+                break;
+            };
+            requests.push(request);
+            last = Some((request, now));
+            now = (request.0 + adds.0, request.1 + adds.1);
+        }
+        // First the size itself, then that size less what was added.
+        assert_eq!(requests, vec![(972, 746), (956, 737)]);
+        assert_eq!(now, asked);
+        assert_eq!(next_request(asked, last, now), None);
+    }
+
+    #[test]
+    fn a_window_is_off_its_place_when_it_is_moved_or_sized_by_more_than_a_point() {
         let asked = Rect {
             x: 631,
             y: -749,
             width: 972,
             height: 746,
         };
-        let at = |width, height| Rect {
-            width,
-            height,
-            ..asked
-        };
-        // Opened on a display at 100% by a program that started on one
-        // at 150%: Windows made it two thirds the size.
-        assert!(wrong_size(asked, at(648, 497)));
-        assert!(wrong_size(asked, at(972, 700)));
-        // The size asked for, give or take the rounding: left alone.
-        assert!(!wrong_size(asked, at(972, 746)));
-        assert!(!wrong_size(asked, at(971, 748)));
-        // A window with no room is minimized or not there yet.
-        assert!(!wrong_size(asked, at(0, 0)));
-        // Nothing sensible was asked for.
-        assert!(!wrong_size(at(0, 746), at(648, 497)));
+        assert!(!off_place(asked, asked));
+        assert!(!off_place(
+            asked,
+            Rect {
+                x: 632,
+                height: 745,
+                ..asked
+            }
+        ));
+        // Three points to the left, as a frame measured on another
+        // display puts it.
+        assert!(off_place(asked, Rect { x: 628, ..asked }));
+        assert!(off_place(asked, Rect { y: -751, ..asked }));
+        assert!(off_place(
+            asked,
+            Rect {
+                width: 978,
+                ..asked
+            }
+        ));
+        assert!(off_place(
+            asked,
+            Rect {
+                height: 767,
+                ..asked
+            }
+        ));
+        // A window with no room is not there or minimized.
+        assert!(!off_place(
+            asked,
+            Rect {
+                width: 0,
+                height: 0,
+                ..asked
+            }
+        ));
+        assert!(!off_place(Rect { width: 0, ..asked }, asked));
+    }
+
+    #[test]
+    fn a_window_that_has_not_taken_its_new_size_yet_is_waited_for() {
+        let asked = (972, 746);
+        // Asked when it was 648 by 497, and it still is: nothing new is
+        // asked until it has moved.
+        let last = Some(((972, 746), (648, 497)));
+        assert_eq!(next_request(asked, last, (648, 497)), None);
+        // One point off is the rounding between scales: left alone.
+        assert_eq!(next_request(asked, None, (973, 745)), None);
+        // A window with no room is not there or minimized.
+        assert_eq!(next_request(asked, None, (0, 0)), None);
+        assert_eq!(next_request((0, 0), None, (648, 497)), None);
+        // What is asked never goes below one point.
+        assert_eq!(
+            next_request((10, 10), Some(((10, 10), (5, 5))), (400, 400)),
+            Some((1, 1))
+        );
     }
 
     #[test]
@@ -242,15 +352,16 @@ mod tests {
             height: 1040,
         };
         assert_eq!(windowed_rect(normal, snapped), snapped);
-        // Not snapped: the two are of one size, and the rectangle Windows
-        // gives is kept. It is in the terms the window is opened in, which
-        // differ from the screen's by a taskbar at the top or the left.
+        // Not snapped: kept as it is seen too. Windows gives its
+        // rectangle in other terms than the screen's when the taskbar is
+        // at the top or the left, and the window is put back in the
+        // screen's.
         let seen = Rect {
             x: 200,
             y: 168,
             ..normal
         };
-        assert_eq!(windowed_rect(normal, seen), normal);
+        assert_eq!(windowed_rect(normal, seen), seen);
         // A window that reports no room (it is being made, or is out of
         // sight) is kept by the rectangle Windows gives.
         let none = Rect {

@@ -122,19 +122,27 @@ pub fn run_with(
         ui::player::install(backend.service().dirs().data.clone(), cx);
         ui::viewer::install(cx);
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
-        // The player's window opens where it was last left.
-        cx.set_global(ui::player::Places {
+        // The player's and the viewer's windows open where they were
+        // last left.
+        cx.set_global(ui::window::Places {
             kept: std::rc::Rc::new({
                 let session = session.clone();
-                move |cx| session.read(cx).settings().player_bounds.clone()
+                move |key, cx| {
+                    let settings = session.read(cx).settings();
+                    match key {
+                        model::player::PLACE_KEY => settings.player_bounds.clone(),
+                        model::viewer::PLACE_KEY => settings.viewer_bounds.clone(),
+                        _ => None,
+                    }
+                }
             }),
             keep: std::rc::Rc::new({
                 let session = session.clone();
-                move |rect, cx| {
+                move |key, rect, cx| {
                     let mut patch = serde_json::Map::new();
-                    patch.insert(model::player::PLACE_KEY.to_owned(), rect.to_value());
-                    // Written at once: the player closes with the main
-                    // window, and the app ends right after.
+                    patch.insert(key.to_owned(), rect.to_value());
+                    // Written at once: these windows close with the
+                    // main one, and the app ends right after.
                     session.update(cx, |session, _| session.save_settings_now(patch));
                 }
             }),

@@ -16,6 +16,13 @@ pub const DOUBLE_CLICK_MS: u64 = 300;
 pub const HINT_TEXT: &str =
     "scroll to zoom \u{00B7} drag to pan \u{00B7} double-click to zoom \u{00B7} esc to close";
 pub const ERROR_TEXT: &str = "That image could not be loaded.";
+/// The setting the viewer's place is kept under.
+pub const PLACE_KEY: &str = "viewerBounds";
+/// The smallest the viewer's window gets.
+pub const MIN_SIZE: (i32, i32) = (320, 240);
+/// How much of the room on a display the viewer takes when it has no
+/// place of its own yet.
+pub const USUAL_SHARE: f32 = 0.85;
 
 /// The zoom and the pan. The pan is the picture's offset from the centre
 /// of the stage. It is not limited: Fit, the 0 key and a double click

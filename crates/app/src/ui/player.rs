@@ -21,7 +21,6 @@ use crate::model::player::{
 };
 use crate::platform::mpv::{Library, Options, Player, State};
 use crate::ui::theme::{color, tokens};
-use bb_core::window_bounds::Rect;
 
 /// The largest picture fetched from mpv. A larger video is scaled down
 /// to this by mpv, which keeps the work of fetching and drawing each
@@ -48,16 +47,9 @@ pub enum Without {
 /// Something else that opens a file.
 pub type Opener = dyn Fn(&Path, &mut App);
 
-/// Takes the place the player's window is at, to keep it for the next
-/// time a video is opened.
-pub type Keep = Rc<dyn Fn(Rect, &mut App)>;
-
 pub struct PlayerView {
-    /// Where the window was last seen as a plain window, and whether
-    /// that is still to be kept.
-    place: Option<(Rect, bool)>,
-    place_change: u64,
-    keep: Option<Keep>,
+    /// Keeps the window's place for the next video.
+    place: crate::ui::window::PlaceKeeper,
     name: String,
     path: PathBuf,
     silent: bool,
@@ -127,9 +119,7 @@ impl PlayerView {
         .detach();
         let size = window.viewport_size();
         PlayerView {
-            place: None,
-            place_change: 0,
-            keep: None,
+            place: Default::default(),
             name,
             path: path.to_owned(),
             silent,
@@ -149,46 +139,15 @@ impl PlayerView {
         }
     }
 
-    /// Has the window's place kept: once it has stayed still after a
-    /// move or a change of size, and when the window closes. A window
-    /// that fills the screen, or is maximized or minimized, is not kept.
-    pub fn keep_place(&mut self, keep: Keep, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep = Some(keep);
-        cx.observe_window_bounds(window, |this, window, cx| {
-            let state = crate::ui::window::state_of(window);
-            if state.maximized || state.minimized || state.fullscreen {
-                return;
-            }
-            if this.place.map(|(rect, _)| rect) == Some(state.normal_bounds) {
-                return;
-            }
-            this.place = Some((state.normal_bounds, true));
-            this.place_change += 1;
-            let change = this.place_change;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(crate::model::player::KEEP_DELAY_MS))
-                    .await;
-                this.update(cx, |this, cx| {
-                    if this.place_change == change {
-                        this.keep_now(cx);
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        })
-        .detach();
-        // Closed straight after a move: kept as it goes.
-        cx.on_release(|this, cx| this.keep_now(cx)).detach();
-    }
-
-    /// Hands on the place, if it has not been since it changed.
-    fn keep_now(&mut self, cx: &mut App) {
-        if let (Some((rect, true)), Some(keep)) = (self.place, self.keep.clone()) {
-            self.place = Some((rect, false));
-            keep(rect, cx);
-        }
+    /// Has the window's place kept: see `PlaceKeeper`.
+    pub fn keep_place(
+        &mut self,
+        keep: crate::ui::window::Keep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.place
+            .watch(|view: &mut Self| &mut view.place, keep, window, cx);
     }
 
     /// libmpv is there, or is not. With it the file is opened. Without
@@ -589,18 +548,6 @@ struct DataFolder(PathBuf);
 
 impl Global for DataFolder {}
 
-/// Reads the place that was kept for the player's window.
-pub type Kept = Rc<dyn Fn(&App) -> Option<serde_json::Value>>;
-
-/// How the player's place is kept from one video to the next: what
-/// reads the kept place, and what keeps a new one.
-pub struct Places {
-    pub kept: Kept,
-    pub keep: Keep,
-}
-
-impl Global for Places {}
-
 /// Where the player's window opens: where it was left, if that is still
 /// on a display, with that display. Otherwise at a size that suits a
 /// video, in the middle of the display given.
@@ -609,31 +556,18 @@ pub fn opening_bounds(
     display: Option<Rc<dyn PlatformDisplay>>,
     cx: &App,
 ) -> (Option<WindowBounds>, Option<gpui::DisplayId>) {
-    let minimum = bb_core::window_bounds::Minimum {
-        width: crate::model::player::MIN_SIZE.0,
-        height: crate::model::player::MIN_SIZE.1,
-    };
-    let (placement, _) =
-        crate::model::window::opening_with(kept, false, &crate::ui::window::displays(cx), minimum);
-    if let Some(placement) = placement {
-        return (
-            Some(WindowBounds::Windowed(crate::ui::window::bounds_of(
-                placement.rect,
-            ))),
-            cx.displays()
-                .get(placement.display)
-                .map(|display| display.id()),
-        );
-    }
-    let bounds = display.as_ref().map(|display| {
-        let area = display.visible_bounds();
-        let size = gpui::size(
-            px(960.).min(area.size.width * 0.9),
-            px(600.).min(area.size.height * 0.9),
-        );
-        WindowBounds::Windowed(gpui::Bounds::centered_at(area.center(), size))
-    });
-    (bounds, display.map(|display| display.id()))
+    crate::ui::window::opening_at(
+        kept,
+        crate::model::player::MIN_SIZE,
+        |room| {
+            gpui::size(
+                px(960.).min(room.width * 0.9),
+                px(600.).min(room.height * 0.9),
+            )
+        },
+        display,
+        cx,
+    )
 }
 
 /// Tells the player where the app's data folder is, and has videos that
@@ -687,12 +621,8 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let places = cx
-        .try_global::<Places>()
-        .map(|places| (places.kept.clone(), places.keep.clone()));
-    let kept = places.as_ref().and_then(|(kept, _)| kept(cx));
+    let (kept, keep) = crate::ui::window::place_of(crate::model::player::PLACE_KEY, cx);
     let (bounds, display_id) = opening_bounds(kept.as_ref(), display, cx);
-    let keep = places.map(|(_, keep)| keep);
     let options = WindowOptions {
         display_id,
         window_bounds: bounds,
@@ -742,6 +672,8 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+
+    use bb_core::window_bounds::Rect;
 
     use super::*;
     use crate::platform::mpv::test_library;
