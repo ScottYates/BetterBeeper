@@ -283,6 +283,7 @@ pub struct Session {
     update_url: String,
     /// Whether the daily check has been started.
     update_timer: bool,
+    mute_timer: bool,
     /// What Beeper said about itself when last asked.
     discovery: Option<Discovery>,
     /// Chats Beeper is being told have been read.
@@ -378,6 +379,7 @@ impl Session {
             update: UpdateState::Idle,
             update_url: backend.update_url().to_owned(),
             update_timer: false,
+            mute_timer: false,
             discovery: None,
             marks_in_flight: HashSet::new(),
             failed_marks: HashMap::new(),
@@ -2013,6 +2015,7 @@ impl Session {
         self.pill = pill_for(Some(&bootstrap.discovery));
         self.discovery = Some(bootstrap.discovery);
         self.start_update_checks(cx);
+        self.start_mute_checks(cx);
         // The status in the answer was read a moment ago on another thread
         // and may already be out of date. The service's own word is current,
         // and anything newer still arrives as an event.
@@ -2502,8 +2505,92 @@ impl Session {
         let Some(chat) = self.state.chat(chat_id).cloned() else {
             return;
         };
-        let muting = !chat.is_muted;
-        if !self.begin_action(chat_id, "mute") {
+        self.set_mute(chat_id, !chat.is_muted, None, true, cx);
+    }
+
+    /// Mutes a chat for so many hours. Beeper mutes without an end; the
+    /// app keeps the end and unmutes the chat then (`unmute_due`).
+    pub fn mute_for(&mut self, chat_id: &str, hours: u32, cx: &mut Context<Self>) {
+        let end = crate::model::mute::end(chrono::Utc::now().timestamp_millis(), hours);
+        self.set_mute(chat_id, true, Some(end), true, cx);
+    }
+
+    /// Unmutes the chats whose timed mute has ended by `now_ms`, and
+    /// forgets those ends. A chat that is no longer muted, or no longer
+    /// known, only has its end forgotten.
+    pub fn unmute_due(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main {
+            return;
+        }
+        let due = crate::model::mute::due(&self.settings.mute_until, now_ms);
+        if due.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        for chat_id in due {
+            if self.state.chat(&chat_id).is_some_and(|chat| chat.is_muted) {
+                // The end goes when Beeper has unmuted the chat.
+                self.set_mute(&chat_id, false, None, false, cx);
+            } else {
+                gone.push(chat_id);
+            }
+        }
+        if !gone.is_empty() {
+            let mut ends = self.settings.mute_until.clone();
+            for chat_id in &gone {
+                ends.remove(chat_id);
+            }
+            self.keep_mute_ends(ends, cx);
+        }
+    }
+
+    fn keep_mute_ends(&mut self, ends: serde_json::Map<String, Value>, cx: &mut Context<Self>) {
+        if ends == self.settings.mute_until {
+            return;
+        }
+        // Shown at once, so that a second look does not act twice.
+        self.settings.mute_until = ends.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert(crate::model::mute::KEY.to_owned(), Value::Object(ends));
+        self.save_settings(patch, cx);
+    }
+
+    /// Looks every half minute for timed mutes that have ended.
+    fn start_mute_checks(&mut self, cx: &mut Context<Self>) {
+        if self.mute_timer {
+            return;
+        }
+        self.mute_timer = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this.update(cx, |this, cx| {
+                    this.unmute_due(chrono::Utc::now().timestamp_millis(), cx)
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(
+                        crate::model::mute::CHECK_SECONDS,
+                    ))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    /// Mutes or unmutes a chat at Beeper. `end` is when a timed mute
+    /// ends; any other change forgets the chat's end. `say` shows the
+    /// outcome, which a mute that ended by itself does not.
+    fn set_mute(
+        &mut self,
+        chat_id: &str,
+        muting: bool,
+        end: Option<i64>,
+        say: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.chat(chat_id).is_none() || !self.begin_action(chat_id, "mute") {
             return;
         }
         let work = self.backend.run({
@@ -2524,12 +2611,22 @@ impl Session {
                         // Only what was asked for is changed. The rest of
                         // Beeper's answer can be older than what is shown.
                         this.set_chat_flag(&chat_id, "isMuted", muting, cx);
-                        this.say(UPDATED_NOTE, false, cx);
+                        let ends = crate::model::mute::with(
+                            &this.settings.mute_until,
+                            &chat_id,
+                            end.filter(|_| muting),
+                        );
+                        this.keep_mute_ends(ends, cx);
+                        if say {
+                            this.say(UPDATED_NOTE, false, cx);
+                        }
                     }
-                    Some(Err(error)) => {
+                    Some(Err(error)) if say => {
                         this.say(format!("Could not update the chat: {error}"), true, cx)
                     }
-                    None => {}
+                    // A mute that could not be ended is tried again at
+                    // the next look.
+                    Some(Err(_)) | None => {}
                 }
             })
             .ok();
@@ -3522,6 +3619,81 @@ mod tests {
         session.update(cx, |s, cx| s.toggle_mute("c1", cx));
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
         assert!(session.read_with(cx, |s, _| muted(s)));
+    }
+
+    #[gpui::test]
+    fn a_chat_muted_for_a_time_is_unmuted_when_the_time_is_up(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let muted = |s: &Session| s.state().chat("c1").is_some_and(|c| c.is_muted);
+        let before = chrono::Utc::now().timestamp_millis();
+        session.update(cx, |s, cx| s.mute_for("c1", 1, cx));
+        until(cx, &session, muted);
+        // The end is kept, an hour on.
+        until_true(cx, "the end was saved", || {
+            service.settings_get().mute_until.contains_key("c1")
+        });
+        let end = service.settings_get().mute_until["c1"].as_i64().unwrap();
+        assert!(
+            (before + 3_600_000..=before + 3_660_000).contains(&end),
+            "{end}"
+        );
+        // Not yet due: looked at, and left muted.
+        session.update(cx, |s, cx| s.unmute_due(end - 1, cx));
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(100));
+        assert!(session.read_with(cx, |s, _| muted(s)));
+        // Due: unmuted at Beeper, and the end forgotten.
+        session.update(cx, |s, cx| s.unmute_due(end, cx));
+        until(cx, &session, |s| !muted(s));
+        until_true(cx, "the end was cleared", || {
+            service.settings_get().mute_until.is_empty()
+        });
+        let patches: Vec<Value> = f
+            .fake
+            .requests_to("/v1/chats/c1")
+            .into_iter()
+            .filter(|r| r.method == "PATCH")
+            .map(|r| r.body)
+            .collect();
+        assert_eq!(
+            patches,
+            [json!({"isMuted": true}), json!({"isMuted": false})]
+        );
+    }
+
+    #[gpui::test]
+    fn unmuting_by_hand_forgets_the_end_of_a_timed_mute(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let muted = |s: &Session| s.state().chat("c1").is_some_and(|c| c.is_muted);
+        session.update(cx, |s, cx| s.mute_for("c1", 8, cx));
+        until(cx, &session, muted);
+        until_true(cx, "the end was saved", || {
+            service.settings_get().mute_until.contains_key("c1")
+        });
+        session.update(cx, |s, cx| s.toggle_mute("c1", cx));
+        until(cx, &session, |s| !muted(s));
+        until_true(cx, "the end was cleared", || {
+            service.settings_get().mute_until.is_empty()
+        });
+        // A chat that someone unmuted elsewhere is not unmuted again:
+        // its end only goes.
+        let mut patch = serde_json::Map::new();
+        patch.insert("muteUntil".to_owned(), json!({"c2": 5}));
+        session.update(cx, |s, cx| s.save_settings(patch, cx));
+        until_true(cx, "the end was saved", || {
+            service.settings_get().mute_until.contains_key("c2")
+        });
+        session.update(cx, |s, cx| s.unmute_due(10, cx));
+        until_true(cx, "the end was cleared", || {
+            service.settings_get().mute_until.is_empty()
+        });
+        assert!(
+            f.fake
+                .requests_to("/v1/chats/c2")
+                .into_iter()
+                .all(|r| r.method != "PATCH")
+        );
     }
 
     #[gpui::test]

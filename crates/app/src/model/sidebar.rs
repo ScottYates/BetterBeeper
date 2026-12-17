@@ -162,7 +162,10 @@ pub const NETWORKS_TIP: &str = "Show only the chats of this network";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowAction {
     Pin,
+    /// Mutes until it is unmuted, or unmutes.
     Mute,
+    /// Mutes for so many hours. Offered for a chat that is not muted.
+    MuteHours(u32),
     Archive,
     MarkUnread,
 }
@@ -171,15 +174,25 @@ pub enum RowAction {
 /// those of the buttons in the chat's header.
 pub fn row_menu(state: &State, chat: &Chat) -> Vec<(&'static str, RowAction)> {
     use crate::model::chat_actions::{UNREAD_TIP, archive_button, mute_button, pin_button};
-    vec![
+    let mut menu = vec![
         (pin_button(state.is_pinned(chat)).tip, RowAction::Pin),
         (mute_button(chat.is_muted).tip, RowAction::Mute),
+    ];
+    if !chat.is_muted {
+        menu.extend(
+            crate::model::mute::TIMED
+                .iter()
+                .map(|(hours, label)| (*label, RowAction::MuteHours(*hours))),
+        );
+    }
+    menu.extend([
         (
             archive_button(state.is_archived(chat)).tip,
             RowAction::Archive,
         ),
         (UNREAD_TIP, RowAction::MarkUnread),
-    ]
+    ]);
+    menu
 }
 
 /// How many rows the filter left, beside its box.
@@ -514,6 +527,8 @@ mod tests {
             [
                 "Pin to top",
                 "Mute notifications",
+                "Mute for 1 hour",
+                "Mute for 8 hours",
                 "Archive chat",
                 "Mark as unread"
             ]
@@ -536,6 +551,8 @@ mod tests {
             [
                 RowAction::Pin,
                 RowAction::Mute,
+                RowAction::MuteHours(1),
+                RowAction::MuteHours(8),
                 RowAction::Archive,
                 RowAction::MarkUnread
             ]

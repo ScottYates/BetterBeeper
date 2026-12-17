@@ -581,6 +581,19 @@ impl Render for SettingsDialog {
                 |draft| draft.tray = !draft.tray,
             ))
             .child(hint(TRAY_HINT, &t))
+            // Only Windows has this here.
+            .children(cfg!(windows).then(|| {
+                check(
+                    "start-with-windows",
+                    draft.autostart,
+                    crate::model::autostart::LABEL,
+                    false,
+                    &t,
+                    cx,
+                    |draft| draft.autostart = !draft.autostart,
+                )
+            }))
+            .children(cfg!(windows).then(|| hint(crate::model::autostart::HINT, &t)))
             .child(heading("Connection", &t))
             .child(hint(connection, &t))
             .child(

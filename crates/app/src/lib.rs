@@ -51,6 +51,12 @@ pub struct Launch {
     pub jobs: bool,
     /// Shows the row of filters and opens the menu of views.
     pub views: bool,
+    /// Opens the window minimized, as a start at sign-in does.
+    pub minimized: bool,
+    /// Keeps the value that starts the app at sign-in in step with the
+    /// setting. Only the app itself does: the demo leaves the user's
+    /// machine as it is.
+    pub autostart: bool,
 }
 
 pub fn run() {
@@ -80,7 +86,15 @@ pub fn run() {
     match store::backend::Backend::start(bb_core::paths::data_dirs()) {
         Ok((backend, events)) => {
             startup::mark("service started");
-            run_with(backend, events, Launch::default())
+            run_with(
+                backend,
+                events,
+                Launch {
+                    minimized: model::autostart::started_minimized(&args),
+                    autostart: true,
+                    ..Launch::default()
+                },
+            )
         }
         Err(error) => eprintln!("{PRODUCT}: could not start: {error}"),
     }
@@ -110,6 +124,8 @@ pub fn run_with(
         new_chat,
         jobs,
         views,
+        minimized,
+        autostart,
     } = launch;
     let application = gpui_platform::application();
     startup::mark("application made");
@@ -122,6 +138,23 @@ pub fn run_with(
         ui::player::install(backend.service().dirs().data.clone(), cx);
         ui::viewer::install(cx);
         let session = cx.new(|cx| store::session::Session::new(backend, cx));
+        // The value that starts the app at sign-in follows the setting:
+        // written when it is on (with where the program is now), taken
+        // out when it is off. Not before the settings have been read.
+        cx.observe(&session, {
+            let applied = std::cell::Cell::new(None);
+            move |session, cx| {
+                let session = session.read(cx);
+                if !autostart || session.phase() == store::session::Phase::Starting {
+                    return;
+                }
+                let on = session.settings().start_with_windows;
+                if applied.replace(Some(on)) != Some(on) {
+                    platform::set_autostart(on);
+                }
+            }
+        })
+        .detach();
         // The player's and the viewer's windows open where they were
         // last left.
         cx.set_global(ui::window::Places {
@@ -222,6 +255,12 @@ pub fn run_with(
             let session = session.clone();
             move |window, cx| {
                 startup::mark("window made");
+                // Started at sign-in: out of the way until it is asked
+                // for. With the icon in the notification area on, a
+                // minimized window goes there.
+                if minimized {
+                    window.minimize_window();
+                }
                 // On a display scaled differently from the one Windows
                 // made the window on, it comes up at another size.
                 if let Some(asked) = asked_size {

@@ -70,6 +70,7 @@ pub struct Draft {
     pub drag_speed: f32,
     pub compact: bool,
     pub tray: bool,
+    pub autostart: bool,
 }
 
 impl Draft {
@@ -100,6 +101,7 @@ impl Draft {
             drag_speed: drag_speed_from_setting(settings.drag_scroll_speed),
             compact: settings.compact_density,
             tray: settings.minimize_to_tray,
+            autostart: settings.start_with_windows,
         }
     }
 
@@ -135,6 +137,10 @@ impl Draft {
         patch.insert("dragScrollSpeed".into(), Value::from(speed));
         patch.insert("compactDensity".into(), Value::from(self.compact));
         patch.insert("minimizeToTray".into(), Value::from(self.tray));
+        patch.insert(
+            crate::model::autostart::KEY.into(),
+            Value::from(self.autostart),
+        );
         patch
     }
 }
@@ -278,6 +284,17 @@ mod tests {
         draft.tray = false;
         assert_eq!(draft.patch_since(&opened)["minimizeToTray"], false);
         assert!(!Draft::from_settings(&Settings::default()).tray);
+        // And for starting at sign-in.
+        let settings = Settings {
+            start_with_windows: true,
+            ..Settings::default()
+        };
+        let mut draft = Draft::from_settings(&settings);
+        assert!(draft.autostart);
+        let opened = draft.clone();
+        draft.autostart = false;
+        assert_eq!(draft.patch_since(&opened)["startWithWindows"], false);
+        assert!(!Draft::from_settings(&Settings::default()).autostart);
     }
 
     #[test]
@@ -336,6 +353,7 @@ mod tests {
                 "notifySound",
                 "notifyWhenFocused",
                 "sendOnEnter",
+                "startWithWindows",
                 "textScale",
                 "theme",
             ]

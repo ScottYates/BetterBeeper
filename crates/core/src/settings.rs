@@ -50,6 +50,11 @@ fn defaults() -> Map<String, Value> {
         "playerBounds": null,
         // Where the picture viewer's window was last left.
         "viewerBounds": null,
+        // When a chat that was muted for a time is unmuted again: chat
+        // id to the moment, in milliseconds since 1970.
+        "muteUntil": {},
+        // Start the app when the user signs in to Windows.
+        "startWithWindows": false,
         // Scrolling a list by holding the right mouse button and dragging.
         // Reversed: the list goes against the pointer, as under a scroll
         // bar's thumb. The speed multiplies how far it goes.
@@ -100,6 +105,8 @@ pub struct Settings {
     pub search_results_bounds: Option<Value>,
     pub player_bounds: Option<Value>,
     pub viewer_bounds: Option<Value>,
+    pub mute_until: Map<String, Value>,
+    pub start_with_windows: bool,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -152,6 +159,8 @@ impl Settings {
             search_results_bounds: nullable(take("searchResultsBounds")),
             player_bounds: nullable(take("playerBounds")),
             viewer_bounds: nullable(take("viewerBounds")),
+            mute_until: pick(take("muteUntil")),
+            start_with_windows: pick(take("startWithWindows")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

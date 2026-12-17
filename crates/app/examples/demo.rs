@@ -283,6 +283,7 @@ fn main() {
             jobs: std::env::var("BB_DEMO_JOBS").is_ok(),
             views: std::env::var("BB_DEMO_VIEWS").is_ok(),
             share: std::env::var("BB_DEMO_SHARE").ok(),
+            ..Default::default()
         },
     );
     let _ = std::fs::remove_dir_all(&root);

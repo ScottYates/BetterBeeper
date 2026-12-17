@@ -612,6 +612,7 @@ impl Sidebar {
         self.session.update(cx, |session, cx| match action {
             RowAction::Pin => session.toggle_pin(&id, cx),
             RowAction::Mute => session.toggle_mute(&id, cx),
+            RowAction::MuteHours(hours) => session.mute_for(&id, hours, cx),
             RowAction::Archive => session.archive_from_list(&id, cx),
             RowAction::MarkUnread => session.mark_unread(&id, cx),
         });

@@ -100,6 +100,7 @@ publish; their tags stay.
 | rc.57 | A window on a display scaled differently from the primary one reopens at its size |
 | rc.58 | A window reopens at exactly its place and size on any display; the picture viewer has a frame, moves, and keeps its place |
 | rc.59 | The heading that names the view is never cut short; the buttons go under it when both do not fit |
+| rc.60 | Mute a chat for 1 or 8 hours; start at sign-in; the search results window put right on another display |
 
 ## Stage 3: composer
 
@@ -1648,3 +1649,27 @@ rc.59, the heading of the chat list.
   empty list, and the tools window showed no tools without saying why.
   The failure is now the answer (`Mcp::connect`), and the window says
   it.
+
+Twelve additions asked for on 2026-12-17, in five rounds (rc.60 on).
+Each round is published when its build is green. One reader goes over
+all of them after the last round.
+
+rc.60, round A.
+- Mute for a time. The menu of a chat's row offers "Mute for 1 hour"
+  and "Mute for 8 hours" beside "Mute notifications". Beeper mutes
+  without an end, so the app keeps the end under `muteUntil` and
+  unmutes the chat when it has come. It looks every 30 seconds while
+  the app runs, and at the start. A chat unmuted by hand, here or in
+  Beeper, only has its end forgotten. With the app closed nothing
+  unmutes; the chat is unmuted at the next start.
+- Start at sign-in (`startWithWindows`, off by default, Windows only).
+  The app writes one value under the user's own Run key,
+  `"<program>" --start-minimized`, and takes it out when the setting
+  goes off. The value is written again at each start, so a portable
+  copy that was moved is found. Started that way the window opens
+  minimized; with the icon in the notification area on it goes there.
+  The demo does not touch the key. The registry calls are checked for
+  types and not run here.
+- The search results window is looked at 0.3 s after it is made and
+  put at its place again when it is off (a display scaled otherwise
+  than the primary one).

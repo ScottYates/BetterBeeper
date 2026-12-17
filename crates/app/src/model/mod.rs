@@ -1,6 +1,7 @@
 //! Plain Rust that turns the core crate's state into what the views draw.
 //! Nothing here depends on GPUI, so every rule is tested without a window.
 
+pub mod autostart;
 pub mod chat_actions;
 pub mod composer;
 pub mod download;
@@ -12,6 +13,7 @@ pub mod mcp_tools;
 pub mod menu;
 pub mod message_menu;
 pub mod message_selection;
+pub mod mute;
 pub mod network_icons;
 pub mod new_chat;
 pub mod notify;

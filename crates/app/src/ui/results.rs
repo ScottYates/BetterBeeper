@@ -303,6 +303,9 @@ pub fn moved(now: Rect, cx: &mut App) {
     .detach();
 }
 
+/// How long after it is made the window is looked at again.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// A move by the app is on its way: the next report is its answer.
 fn expect(cx: &mut App) {
     let until = cx.background_executor().now() + ANSWER;
@@ -467,7 +470,31 @@ pub fn open(search: Entity<ThreadSearch>, main: Main, cx: &mut App) {
                         .update(cx, |_, window, _| {
                             crate::platform::window::adopt(window, main.native, place.rect)
                         })
-                        .ok();
+                        .ok(); // On a display scaled otherwise than the one the
+                    // window was made on it comes up at another size.
+                    // Looked at once it has settled, and put right.
+                    let asked = place.rect;
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(SETTLE).await;
+                        cx.update(|cx| {
+                            let state = cx.default_global::<Open>();
+                            if state.generation != generation || state.put != Some(asked) {
+                                return;
+                            }
+                            let Some(handle) = state.handle else {
+                                return;
+                            };
+                            let now = handle
+                                .update(cx, |_, window, _| {
+                                    crate::ui::window::rect_of(window.bounds())
+                                })
+                                .ok();
+                            if now.is_some_and(|now| crate::model::window::off_place(asked, now)) {
+                                put_at(asked, cx);
+                            }
+                        });
+                    })
+                    .detach();
                 }
                 Err(error) => {
                     if current {
