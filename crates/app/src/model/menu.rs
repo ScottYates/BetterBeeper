@@ -209,6 +209,10 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Ctrl+Enter", "Send"),
             ("Shift+Enter", "New line"),
             ("Up", "Edit your last message, in an empty box"),
+            (
+                "Alt+1 to Alt+9",
+                "Give a favourite reaction to the newest message, or take it away",
+            ),
             ("Ctrl+V", "Paste text, pictures or files"),
             ("Ctrl+C", "Copy the selected text"),
         ],

@@ -59,6 +59,9 @@ fn defaults() -> Map<String, Value> {
         // An exported page holds the chat's pictures itself, not in a
         // folder beside it.
         "exportPicturesInline": false,
+        // The reactions given with Alt+1 to Alt+9, in the order of
+        // their keys.
+        "favoriteReactions": ["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F389}", "\u{1F440}", "\u{1F64F}"],
         // Start the app when the user signs in to Windows.
         "startWithWindows": false,
         // Scrolling a list by holding the right mouse button and dragging.
@@ -115,6 +118,7 @@ pub struct Settings {
     pub start_with_windows: bool,
     pub chat_notify: Map<String, Value>,
     pub export_pictures_inline: bool,
+    pub favorite_reactions: Vec<String>,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -171,6 +175,7 @@ impl Settings {
             start_with_windows: pick(take("startWithWindows")),
             chat_notify: pick(take("chatNotify")),
             export_pictures_inline: pick(take("exportPicturesInline")),
+            favorite_reactions: pick(take("favoriteReactions")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

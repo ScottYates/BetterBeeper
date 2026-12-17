@@ -355,6 +355,20 @@ impl Shell {
             }
             return false;
         }
+        // Alt with a digit gives a favourite reaction to the newest
+        // message of the open chat, when nothing is open over it.
+        if let Some(slot) = crate::model::quick_reactions::slot_for_keystroke(key, mods) {
+            let session = self.session.read(cx);
+            if session.phase() == crate::store::session::Phase::Main
+                && !session.covered()
+                && self.thread.read(cx).chat_id().is_some()
+            {
+                self.thread
+                    .update(cx, |thread, cx| thread.react_quick(slot, cx));
+                return true;
+            }
+            return false;
+        }
         // Alt with an arrow goes through the chats, when they are what is
         // on screen and nothing is open over them.
         if let Some((back, unread_only)) = chat_step_for_keystroke(key, mods) {
@@ -1862,6 +1876,72 @@ mod tests {
             Some("c2".to_owned())
         );
         assert!(!sidebar.read_with(&vcx, |sidebar, _| sidebar.filter_box_open()));
+    }
+
+    #[gpui::test]
+    fn alt_with_a_digit_reacts_to_the_newest_message_of_the_open_chat(cx: &mut TestAppContext) {
+        let mut f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        // The chat's messages arrive through the live stream's pump.
+        let events = f.events.take().unwrap();
+        cx.update(|cx| crate::store::live::pump(events, session.clone(), thread.clone(), cx));
+        cx.update(gpui_component::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        cx.add_window({
+            let (session, thread, slot) = (session.clone(), thread.clone(), slot.clone());
+            move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(session, thread, window, cx));
+                *slot.borrow_mut() = Some(shell.clone());
+                gpui_component::Root::new(shell, window, cx)
+            }
+        });
+        let shell: Entity<Shell> = slot.borrow().clone().unwrap();
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let reactions = |f: &Fixture| {
+            f.fake
+                .requests()
+                .into_iter()
+                .filter(|r| r.method == "POST" && r.path.ends_with("/reactions"))
+                .collect::<Vec<_>>()
+        };
+        // With no chat open the key is not taken and nothing is asked.
+        let taken = shell.update(cx, |shell, cx| shell.key("2", alt, cx));
+        assert!(!taken);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == crate::store::thread::ThreadStatus::Ready && !t.items().is_empty()
+        });
+        let newest = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c1")
+                .last()
+                .map(|m| m.id.clone())
+                .unwrap()
+        });
+        // The second favourite goes to the newest message.
+        let taken = shell.update(cx, |shell, cx| shell.key("2", alt, cx));
+        assert!(taken);
+        until_true(cx, "the reaction was asked for", || {
+            reactions(&f).len() == 1
+        });
+        let asked = reactions(&f);
+        assert_eq!(asked[0].body["reactionKey"], "\u{2764}\u{FE0F}");
+        assert!(
+            asked[0]
+                .path
+                .contains(&format!("/v1/chats/c1/messages/{newest}/")),
+            "{}",
+            asked[0].path
+        );
+        // A digit alone, or with Ctrl as well, is not this.
+        assert!(!shell.update(cx, |shell, cx| shell.key("2", Mods::default(), cx)));
+        assert_eq!(reactions(&f).len(), 1);
     }
 
     #[gpui::test]

@@ -2549,6 +2549,27 @@ impl Session {
         self.set_mute(chat_id, true, Some(end), true, cx);
     }
 
+    /// The favourite reactions, in the order of their keys.
+    pub fn favorite_reactions(&self) -> Vec<String> {
+        crate::model::quick_reactions::cleaned(&self.settings.favorite_reactions)
+    }
+
+    /// Makes an emoji a favourite reaction, or takes it off the list,
+    /// says which, and keeps the list.
+    pub fn toggle_favorite_reaction(&mut self, emoji: &str, cx: &mut Context<Self>) {
+        use crate::model::quick_reactions as quick;
+        let Some(list) = quick::toggled(&self.settings.favorite_reactions, emoji) else {
+            self.say(quick::FULL, true, cx);
+            return;
+        };
+        self.settings.favorite_reactions = list.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert(quick::KEY.to_owned(), Value::from(list.clone()));
+        self.save_settings(patch, cx);
+        self.say(quick::changed_text(&list, emoji), false, cx);
+        cx.notify();
+    }
+
     /// What this chat notifies of.
     pub fn chat_notify(&self, chat_id: &str) -> crate::model::notify::ChatMode {
         crate::model::notify::mode_of(&self.settings.chat_notify, chat_id)
@@ -3914,6 +3935,46 @@ mod tests {
         session.update(cx, |s, cx| s.toggle_mute("c1", cx));
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
         assert!(session.read_with(cx, |s, _| muted(s)));
+    }
+
+    #[gpui::test]
+    fn a_favourite_reaction_is_put_on_the_list_or_taken_off_and_kept(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        assert_eq!(
+            session.read_with(cx, |s, _| s.favorite_reactions().len()),
+            6
+        );
+        // A new one goes to the end and gets the next key.
+        session.update(cx, |s, cx| s.toggle_favorite_reaction("\u{1F525}", cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.favorite_reactions()[6].clone()),
+            "\u{1F525}"
+        );
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, "\u{1F525} is a favourite now: Alt+7");
+        until_true(cx, "the list was saved", || {
+            service.settings_get().favorite_reactions.len() == 7
+        });
+        // Again: taken off.
+        session.update(cx, |s, cx| s.toggle_favorite_reaction("\u{1F525}", cx));
+        until_true(cx, "the list was saved", || {
+            service.settings_get().favorite_reactions.len() == 6
+        });
+        // A tenth is refused and said.
+        for n in 0..3 {
+            session.update(cx, |s, cx| s.toggle_favorite_reaction(&format!("e{n}"), cx));
+        }
+        session.update(cx, |s, cx| s.toggle_favorite_reaction("tenth", cx));
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(
+            (toast.text.as_str(), toast.error),
+            (crate::model::quick_reactions::FULL, true)
+        );
+        assert_eq!(
+            session.read_with(cx, |s, _| s.favorite_reactions().len()),
+            9
+        );
     }
 
     #[gpui::test]

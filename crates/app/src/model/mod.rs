@@ -24,6 +24,7 @@ pub mod one_copy;
 pub mod participants;
 pub mod picture_menu;
 pub mod player;
+pub mod quick_reactions;
 pub mod results_window;
 pub mod search;
 pub mod settings;

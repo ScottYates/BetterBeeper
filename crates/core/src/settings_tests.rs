@@ -95,6 +95,8 @@ fn a_store_with_no_file_reads_as_the_defaults() {
     assert!(!fresh.start_with_windows);
     assert!(fresh.chat_notify.is_empty());
     assert!(!fresh.export_pictures_inline);
+    assert_eq!(fresh.favorite_reactions.len(), 6);
+    assert_eq!(fresh.favorite_reactions[0], "\u{1F44D}");
     assert!(!fresh.drag_scroll_reversed);
     assert!(!fresh.compact_density);
     assert!(!fresh.minimize_to_tray);
@@ -138,6 +140,7 @@ fn every_default_is_written_out_by_name() {
             "muteUntil",
             "chatNotify",
             "exportPicturesInline",
+            "favoriteReactions",
             "startWithWindows",
             "dragScrollReversed",
             "dragScrollSpeed",

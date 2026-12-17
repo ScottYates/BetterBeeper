@@ -2592,6 +2592,7 @@ impl Render for ThreadView {
                 .keep_text_selection("message-menu-panel")
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_popup(cx)));
             let panel = if popup.picker {
+                let favourites = self.session.read(cx).favorite_reactions();
                 panel
                     .w(px(t.scaled(196.)))
                     .child(
@@ -2599,8 +2600,13 @@ impl Render for ThreadView {
                             .flex()
                             .flex_wrap()
                             .children(EMOJI.iter().enumerate().map(|(n, emoji)| {
+                                // A favourite shows the number of its key.
+                                let number =
+                                    crate::model::quick_reactions::number_of(&favourites, emoji);
                                 div()
                                     .id(("emoji", n))
+                                    .debug_selector(move || format!("reaction-emoji-{n}"))
+                                    .relative()
                                     .size(px(t.scaled(46.)))
                                     .flex()
                                     .items_center()
@@ -2610,10 +2616,38 @@ impl Render for ThreadView {
                                     .text_size(px(t.scaled(20.)))
                                     .hover(|style| style.bg(color(t.bg_hover)))
                                     .child(*emoji)
+                                    .children(number.map(|number| {
+                                        div()
+                                            .absolute()
+                                            .right(px(3.))
+                                            .bottom(px(1.))
+                                            .text_size(px(t.scaled(10.)))
+                                            .text_color(color(t.accent))
+                                            .child(number.to_string())
+                                    }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pick_reaction(emoji, cx)
                                     }))
+                                    // The right button makes it a
+                                    // favourite, or takes it off.
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.toggle_favorite_reaction(emoji, cx)
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                             })),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.))
+                            .pb(px(4.))
+                            .text_size(px(t.scaled(11.)))
+                            .text_color(color(t.text_dim))
+                            .child(crate::model::quick_reactions::HINT),
                     )
             } else {
                 let now = chrono::Utc::now().timestamp_millis();

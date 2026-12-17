@@ -690,6 +690,29 @@ impl ThreadStore {
         step
     }
 
+    /// Gives the favourite reaction of this number, from nought, to the
+    /// newest message of the open chat, or takes it away again.
+    pub fn react_quick(&mut self, slot: usize, cx: &mut Context<Self>) {
+        use crate::model::quick_reactions as quick;
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        let (emoji, target) = {
+            let session = self.session.read(cx);
+            let state = session.state();
+            (
+                session.favorite_reactions().get(slot).cloned(),
+                quick::target(state.messages(&chat_id), |id| state.is_message_deleted(id))
+                    .map(str::to_owned),
+            )
+        };
+        match (emoji, target) {
+            (None, _) => self.say(quick::NONE_THERE, true, cx),
+            (_, None) => self.say(quick::NO_MESSAGE, true, cx),
+            (Some(emoji), Some(target)) => self.toggle_reaction(&target, &emoji, cx),
+        }
+    }
+
     /// Adds our reaction to a message, or takes it away.
     pub fn toggle_reaction(&mut self, message_id: &str, key: &str, cx: &mut Context<Self>) {
         let (Some(chat_id), Some(message)) = (self.chat_id.clone(), self.message(message_id, cx))
@@ -3376,6 +3399,41 @@ pub(crate) mod tests {
         thread.update(cx, |t, cx| t.toggle_reaction("t0001", "\u{2705}", cx));
         until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
         assert!(session.read_with(cx, |s, _| reaction_keys(s, "t0001").is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_favourite_reaction_goes_to_the_newest_message_by_its_number(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        let newest = session.read_with(cx, |s, _| {
+            crate::model::quick_reactions::target(s.state().messages("c2"), |_| false)
+                .map(str::to_owned)
+                .unwrap()
+        });
+        // The first favourite, as the settings start with it.
+        thread.update(cx, |t, cx| t.react_quick(0, cx));
+        until(cx, &session, |s| reaction_keys(s, &newest) == ["\u{1F44D}"]);
+        let posted = f
+            .fake
+            .requests_to(&format!("/v1/chats/c2/messages/{newest}/reactions"));
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].body["reactionKey"], "\u{1F44D}");
+        // The same key again takes it away.
+        thread.update(cx, |t, cx| t.react_quick(0, cx));
+        until(cx, &session, |s| reaction_keys(s, &newest).is_empty());
+        // A number with no favourite says so and asks Beeper nothing.
+        f.fake.clear_requests();
+        thread.update(cx, |t, cx| t.react_quick(8, cx));
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().map(|n| n.text.clone())),
+            Some(crate::model::quick_reactions::NONE_THERE.to_owned())
+        );
+        settle(cx, Duration::from_millis(100));
+        assert!(
+            f.fake
+                .requests()
+                .iter()
+                .all(|r| !r.path.contains("/reactions"))
+        );
     }
 
     #[gpui::test]

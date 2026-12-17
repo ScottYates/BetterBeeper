@@ -107,6 +107,7 @@ publish; their tags stay.
 | rc.64 | A notification choice for each chat; a chat exported to text or HTML |
 | rc.65 | Pictures in a chat export |
 | rc.66 | A setting to put pictures inside an exported page |
+| rc.67 | Reaction counts put right; favourite reactions by key; no HTML tags in the chat list |
 
 ## Stage 3: composer
 
@@ -1869,3 +1870,40 @@ rc.66. Pictures inside an exported page, asked for on 2026-12-17.
   test for it failed 2 times in 40 here. No picture is kept now until
   the turn is known; a file that never tells is taken as not turned
   after half a second. 120 runs here passed.
+
+rc.67. Three things reported on 2026-12-17.
+
+- A reaction of one's own sometimes showed as 2. Beeper lists one
+  entry for each person who reacted, with that person's id. The app
+  read the list as one entry for each emoji with a count (the Electron
+  app does the same). When the live event for our own reaction came
+  before the answer to our request, our entry was not known as ours
+  and was counted a second time. Also, two people giving the same
+  emoji showed as two chips.
+  - Our entry is known by its participant id. The id is the one on the
+    message's account, or else the one the chat marks as the user.
+    That these match what Beeper puts on a reaction was read from
+    Beeper's API reference, not seen against a running Beeper.
+  - Ours is added as an entry of its own. The chips count the people
+    for each emoji; the same person and emoji twice counts once.
+  - The older shape with a count is still read.
+- Favourite reactions. Alt+1 to Alt+9 give the favourite of that
+  number to the newest message of the open chat; the same key again
+  takes it away. The list is kept in the settings under
+  `favoriteReactions`, six to begin with, nine at most.
+  - In the reaction picker a favourite shows its number. A right click
+    on an emoji makes it a favourite or takes it off.
+  - Only the sixteen emoji of the picker can be made favourites from
+    the app. Others can be written into the settings file.
+  - The newest message is the newest one Beeper has that is shown
+    here: not one deleted, and not one still on its way.
+  - AltGr with a digit is left alone: it types a character on many
+    keyboards.
+- The chat list showed HTML tags such as `<br>` in the line under a
+  chat's name. A text written as HTML is now shown as its words there,
+  in a reply's quote, in a notification, in a copied text, in an
+  exported chat and where mentions are read.
+  - What counts as HTML is the test the thread already used: a `<`
+    followed by a letter, `/` or `!`, with a `>` later. A text such as
+    `<last>` is read as a tag and shows nothing, in the thread as
+    before and now in these places too.
