@@ -101,6 +101,7 @@ publish; their tags stay.
 | rc.58 | A window reopens at exactly its place and size on any display; the picture viewer has a frame, moves, and keeps its place |
 | rc.59 | The heading that names the view is never cut short; the buttons go under it when both do not fit |
 | rc.60 | Mute a chat for 1 or 8 hours; start at sign-in; the search results window put right on another display |
+| rc.61 | Go to a chat by name (Ctrl+T), a Drafts view, go to a date in a chat (Ctrl+G) |
 
 ## Stage 3: composer
 
@@ -1673,3 +1674,20 @@ rc.60, round A.
 - The search results window is looked at 0.3 s after it is made and
   put at its place again when it is off (a display scaled otherwise
   than the primary one).
+
+rc.61, round B.
+- Go to a chat (Ctrl+T, Chat menu). It opens the box that narrows the
+  chat list by name, with or without a chat open. Enter opens the
+  first chat left and takes the filter off. This is the list's own
+  filter with a key and with Enter; there is no separate palette and
+  no stepping through the matches with the arrows.
+- Drafts view: a fifth filter chip and an entry in the heading's menu.
+  It lists the chats that have text in their message box, archived
+  ones too. A draft of blanks does not count.
+- Go to a date (Ctrl+G, Chat menu), with a chat open. A dialog takes
+  2026-11-03, 11/3/2026, 11/3/26, 11/3 (the latest such day not after
+  today), today or yesterday. It goes to the first stored message of
+  that day, or the first after it, by the path a click on a reply
+  quote takes. That path reads at most 20 000 messages back, so a day
+  further back than that is refused with the same words. A day after
+  the last stored message is said to have nothing.

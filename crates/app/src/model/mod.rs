@@ -7,6 +7,7 @@ pub mod composer;
 pub mod download;
 pub mod format;
 pub mod gif;
+pub mod go_to_date;
 pub mod jobs;
 pub mod layout;
 pub mod mcp_tools;

@@ -21,6 +21,10 @@ pub enum Command {
     Find,
     /// Search chats and messages.
     Search,
+    /// Narrow the chat list by name and open the first match.
+    GoToChat,
+    /// Go to a day in the open chat.
+    GoToDate,
     FullScreen,
     Undo,
     Redo,
@@ -47,7 +51,15 @@ impl Command {
     /// Whether the command needs the window: it is done by the views and
     /// not by the session.
     pub fn needs_window(self) -> bool {
-        self.is_edit() || matches!(self, Command::Find | Command::Search | Command::FullScreen)
+        self.is_edit()
+            || matches!(
+                self,
+                Command::Find
+                    | Command::Search
+                    | Command::FullScreen
+                    | Command::GoToChat
+                    | Command::GoToDate
+            )
     }
 }
 
@@ -83,6 +95,8 @@ pub const MENUS: [Menu; 4] = [
             item("New Chat", "Ctrl+N", Command::NewChat),
             item("Search", "Ctrl+F", Command::Find),
             item("Search Chats and Messages", "Ctrl+K", Command::Search),
+            item("Go to Chat", "Ctrl+T", Command::GoToChat),
+            item("Go to Date", "Ctrl+G", Command::GoToDate),
             Entry::Separator,
             item("Check for new chats", "F5", Command::RefreshChats),
             item("Settings", "Ctrl+,", Command::Settings),
@@ -136,6 +150,8 @@ pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
         (false, "f5") => Some(Command::RefreshChats),
         (false, "f11") => Some(Command::FullScreen),
         (true, "n") => Some(Command::NewChat),
+        (true, "t") => Some(Command::GoToChat),
+        (true, "g") => Some(Command::GoToDate),
         (true, ",") => Some(Command::Settings),
         (true, "q") => Some(Command::Quit),
         (true, "0") => Some(Command::TextDefault),
@@ -174,6 +190,7 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Alt+Shift+Up", "Previous unread chat"),
             ("Ctrl+N", "New chat"),
             ("Ctrl+K", "Search chats and messages"),
+            ("Ctrl+T", "Go to a chat: type its name, then Enter"),
             ("F5", "Check for new chats"),
             ("Esc", "Close what is open, then the chat"),
         ],
@@ -182,6 +199,7 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
         "In a chat",
         &[
             ("Ctrl+F", "Search this chat"),
+            ("Ctrl+G", "Go to a date"),
             ("Enter", "Send, unless that is turned off in Settings"),
             ("Ctrl+Enter", "Send"),
             ("Shift+Enter", "New line"),
@@ -260,6 +278,8 @@ mod tests {
                 "New Chat",
                 "Search",
                 "Search Chats and Messages",
+                "Go to Chat",
+                "Go to Date",
                 "-",
                 "Check for new chats",
                 "Settings",
@@ -336,6 +356,10 @@ mod tests {
         assert!(Command::Cut.needs_window() && Command::Find.needs_window());
         assert!(Command::FullScreen.needs_window() && !Command::FullScreen.is_edit());
         assert!(!Command::NewChat.needs_window());
+        assert_eq!(command_for_key("t", true), Some(Command::GoToChat));
+        assert_eq!(command_for_key("g", true), Some(Command::GoToDate));
+        assert_eq!(command_for_key("t", false), None);
+        assert!(Command::GoToChat.needs_window() && Command::GoToDate.needs_window());
         assert_eq!(command_for_key("f5", true), None);
         assert_eq!(command_for_key("+", true), Some(Command::TextLarger));
     }

@@ -255,6 +255,8 @@ pub struct Session {
     members: Option<Members>,
     member_openings: u64,
     new_chat_open: bool,
+    /// The dialog that asks for a day to go to in the open chat.
+    date_open: bool,
     tools: Option<ToolsList>,
     /// Counts the openings of the tools list. An answer for an earlier
     /// one is not shown.
@@ -359,6 +361,7 @@ impl Session {
             members: None,
             member_openings: 0,
             new_chat_open: false,
+            date_open: false,
             tools: None,
             tools_asked: 0,
             creating_chat: false,
@@ -704,6 +707,7 @@ impl Session {
             || self.share.is_some()
             || self.members().is_some()
             || self.new_chat_open
+            || self.date_open
             || self.tools.is_some()
     }
 
@@ -1174,6 +1178,25 @@ impl Session {
     }
 
     /// Opens the list of keys, unless another dialog is open.
+    pub fn date_open(&self) -> bool {
+        self.date_open
+    }
+
+    /// Opens the dialog that asks for a day, when a chat is open and no
+    /// other dialog is.
+    pub fn open_go_to_date(&mut self, cx: &mut Context<Self>) {
+        if self.phase == Phase::Main && self.active_chat.is_some() && !self.dialog_open() {
+            self.date_open = true;
+            cx.notify();
+        }
+    }
+
+    pub fn close_go_to_date(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.date_open) {
+            cx.notify();
+        }
+    }
+
     pub fn open_shortcuts(&mut self, cx: &mut Context<Self>) {
         if !self.dialog_open() {
             self.shortcuts_open = true;

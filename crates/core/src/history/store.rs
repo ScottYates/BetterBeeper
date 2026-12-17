@@ -619,6 +619,20 @@ impl Store {
         Ok(Some(newer.max(0) as u64))
     }
 
+    /// The oldest stored message of the chat that is at this moment or
+    /// after it. Nothing when every stored one is older.
+    pub fn first_at_or_after(&self, chat_id: &str, ts: i64) -> Result<Option<String>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT id FROM messages WHERE chatID = ?1 AND gone = 0 AND ts >= ?2
+                  ORDER BY ts ASC, id ASC LIMIT 1",
+                rusqlite::params![chat_id, ts],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The id and time of the oldest stored message.
     pub fn oldest_message(&self, chat_id: &str) -> Result<Option<(String, i64)>> {
         Ok(self

@@ -757,6 +757,31 @@ fn a_database_written_by_the_electron_app_reads_and_searches() {
 }
 
 #[test]
+fn the_first_message_at_or_after_a_moment_is_found() {
+    let (_dir, store) = open();
+    let rows: Vec<Value> = (0..10)
+        .map(|n| msg(&format!("m{n:02}"), 1000 + n * 10, "x"))
+        .collect();
+    store.upsert_messages("c", &rows, None).unwrap();
+    // On the moment, between two, and before the first.
+    assert_eq!(
+        store.first_at_or_after("c", 1030).unwrap(),
+        Some("m03".to_owned())
+    );
+    assert_eq!(
+        store.first_at_or_after("c", 1031).unwrap(),
+        Some("m04".to_owned())
+    );
+    assert_eq!(
+        store.first_at_or_after("c", 0).unwrap(),
+        Some("m00".to_owned())
+    );
+    // After the last, and in another chat: nothing.
+    assert_eq!(store.first_at_or_after("c", 1091).unwrap(), None);
+    assert_eq!(store.first_at_or_after("other", 0).unwrap(), None);
+}
+
+#[test]
 fn a_stored_message_knows_how_many_are_newer() {
     let (_dir, store) = open();
     let rows: Vec<Value> = (0..30)

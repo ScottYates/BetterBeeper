@@ -24,6 +24,8 @@ pub enum View {
     Unread,
     /// Not archived and not low priority. The filter chip says "Inbox".
     Primary,
+    /// Chats with text in their message box that was not sent.
+    Drafts,
     Archive,
 }
 
@@ -33,10 +35,16 @@ pub const FILTERS_GLYPH: &str = "\u{2261}";
 
 impl View {
     /// The filter chips, in their order.
-    pub const ALL: [View; 4] = [View::Inbox, View::Unread, View::Primary, View::Archive];
+    pub const ALL: [View; 5] = [
+        View::Inbox,
+        View::Unread,
+        View::Primary,
+        View::Drafts,
+        View::Archive,
+    ];
 
     /// The entries of the menu on the heading.
-    pub const MENU: [View; 3] = [View::Inbox, View::Unread, View::Archive];
+    pub const MENU: [View; 4] = [View::Inbox, View::Unread, View::Drafts, View::Archive];
 
     /// What the filter chip says.
     pub fn label(self) -> &'static str {
@@ -44,6 +52,7 @@ impl View {
             View::Inbox => "All",
             View::Unread => "Unread",
             View::Primary => "Inbox",
+            View::Drafts => "Drafts",
             View::Archive => "Archive",
         }
     }
@@ -52,6 +61,7 @@ impl View {
     pub fn heading(self) -> &'static str {
         match self {
             View::Unread => "Unread",
+            View::Drafts => "Drafts",
             View::Archive => "Archive",
             View::Inbox | View::Primary => "Inbox",
         }
@@ -250,6 +260,7 @@ pub fn rows(
                 !state.is_archived(chat)
                     && chat.extra.get("isLowPriority").and_then(Value::as_bool) != Some(true)
             }
+            View::Drafts => draft_text(chat).is_some_and(|text| !text.trim().is_empty()),
             View::Archive => state.is_archived(chat),
         })
         .collect();
@@ -716,15 +727,15 @@ mod tests {
     #[test]
     fn the_filters_and_what_the_heading_says_for_each() {
         let labels: Vec<&str> = View::ALL.iter().map(|view| view.label()).collect();
-        assert_eq!(labels, ["All", "Unread", "Inbox", "Archive"]);
+        assert_eq!(labels, ["All", "Unread", "Inbox", "Drafts", "Archive"]);
         let headings: Vec<&str> = View::ALL.iter().map(|view| view.heading()).collect();
-        assert_eq!(headings, ["Inbox", "Unread", "Inbox", "Archive"]);
+        assert_eq!(headings, ["Inbox", "Unread", "Inbox", "Drafts", "Archive"]);
         let menu: Vec<&str> = View::MENU.iter().map(|view| view.heading()).collect();
-        assert_eq!(menu, ["Inbox", "Unread", "Archive"]);
+        assert_eq!(menu, ["Inbox", "Unread", "Drafts", "Archive"]);
         // The filter button goes round them.
         let mut view = View::Inbox;
         let mut round = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             view = view.next();
             round.push(view);
         }
@@ -733,11 +744,32 @@ mod tests {
             [
                 View::Unread,
                 View::Primary,
+                View::Drafts,
                 View::Archive,
                 View::Inbox,
                 View::Unread
             ]
         );
+    }
+
+    #[test]
+    fn the_drafts_view_lists_the_chats_with_text_waiting_to_be_sent() {
+        let mut state = State::new();
+        state.upsert_chat(&json!({"id": "a", "title": "A", "draft": {"text": "half a thought"}}));
+        state.upsert_chat(&json!({"id": "b", "title": "B"}));
+        state.upsert_chat(&json!({"id": "c", "title": "C", "draft": {"text": "   "}}));
+        // An archived chat with a draft is listed too: the text is
+        // waiting wherever the chat is.
+        state.upsert_chat(
+            &json!({"id": "d", "title": "D", "isArchived": true, "draft": {"text": "later"}}),
+        );
+        let now = DateTime::parse_from_rfc3339("2026-12-11T12:00:00Z").unwrap();
+        let mut ids: Vec<String> = rows(&state, View::Drafts, None, now)
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "d"]);
     }
 
     #[test]

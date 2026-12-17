@@ -543,6 +543,16 @@ impl Sidebar {
         self.refresh(cx);
     }
 
+    /// Opens the first chat the filter left and takes the filter off,
+    /// as Enter in the filter box does. Nothing with no chat left.
+    pub fn open_first(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.rows.first().map(|row| row.id.clone()) else {
+            return;
+        };
+        self.clear_filter(cx);
+        self.select(&first, cx);
+    }
+
     pub fn select(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
             session.set_active_chat(Some(chat_id.to_owned()), cx)
@@ -1144,6 +1154,11 @@ impl Render for Sidebar {
                     .gap_2()
                     .px(px(12.))
                     .pb(px(8.))
+                    // Enter opens the first chat that is left.
+                    .capture_action(cx.listener(|this, _: &Enter, _, cx| {
+                        this.open_first(cx);
+                        cx.stop_propagation();
+                    }))
                     .child(div().flex_1().min_w_0().child(Input::new(input)))
                     .child(
                         div()

@@ -47,6 +47,7 @@ pub struct Shell {
     share: Option<Entity<ShareDialog>>,
     /// The New chat dialog, while it is open.
     new_chat: Option<Entity<crate::ui::new_chat::NewChatDialog>>,
+    go_to_date: Option<Entity<crate::ui::go_to_date::GoToDateDialog>>,
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
     thread_view: Entity<ThreadView>,
@@ -97,6 +98,21 @@ impl Shell {
                 (false, true) => {
                     this.new_chat = None;
                     window.focus(&this.focus, cx);
+                }
+                _ => {}
+            }
+            // So does the dialog that asks for a day.
+            match (session.read(cx).date_open(), this.go_to_date.is_some()) {
+                (true, false) => {
+                    let (session, thread) = (session.clone(), this.thread.clone());
+                    this.go_to_date = Some(cx.new(|cx| {
+                        crate::ui::go_to_date::GoToDateDialog::new(session, thread, window, cx)
+                    }));
+                }
+                (false, true) => {
+                    this.go_to_date = None;
+                    this.thread_view
+                        .update(cx, |view, cx| view.focus_box(window, cx));
                 }
                 _ => {}
             }
@@ -229,6 +245,7 @@ impl Shell {
             settings: None,
             share: None,
             new_chat: None,
+            go_to_date: None,
             tools_scroll: crate::ui::scroll::Scrolled::default(),
             members_scroll: crate::ui::scroll::Scrolled::default(),
             shortcuts_scroll: crate::ui::scroll::Scrolled::default(),
@@ -245,6 +262,10 @@ impl Shell {
 
     pub fn menu(&self) -> &Entity<MenuBar> {
         &self.menu
+    }
+
+    pub fn go_to_date_dialog(&self) -> Option<&Entity<crate::ui::go_to_date::GoToDateDialog>> {
+        self.go_to_date.as_ref()
     }
 
     pub fn new_chat_dialog(&self) -> Option<&Entity<crate::ui::new_chat::NewChatDialog>> {
@@ -285,6 +306,11 @@ impl Shell {
             if self.session.read(cx).new_chat_open() {
                 self.session
                     .update(cx, |session, cx| session.close_new_chat(cx));
+                return true;
+            }
+            if self.session.read(cx).date_open() {
+                self.session
+                    .update(cx, |session, cx| session.close_go_to_date(cx));
                 return true;
             }
             if self.session.read(cx).members().is_some() {
@@ -395,6 +421,10 @@ impl Shell {
         match command {
             Command::FullScreen => window.toggle_fullscreen(),
             Command::Find | Command::Search => self.find(command == Command::Find, window, cx),
+            Command::GoToChat => self.go_to_chat(window, cx),
+            Command::GoToDate => self
+                .session
+                .update(cx, |session, cx| session.open_go_to_date(cx)),
             // To the box the keyboard is in. With the keyboard anywhere
             // else these do nothing, as in any other app.
             Command::Undo => window.dispatch_action(Box::new(text::Undo), cx),
@@ -422,6 +452,20 @@ impl Shell {
         }
         let sidebar = self.main.read(cx).sidebar().clone();
         sidebar.update(cx, |sidebar, cx| sidebar.open_search(window, cx));
+    }
+
+    /// Opens the box that narrows the chat list by name, with the
+    /// keyboard in it. Enter there opens the first chat left.
+    fn go_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.showing(cx) != Showing::Main || self.session.read(cx).covered() {
+            return;
+        }
+        let sidebar = self.main.read(cx).sidebar().clone();
+        sidebar.update(cx, |sidebar, cx| {
+            // The search owns the pane while it is open.
+            sidebar.cancel_search(cx);
+            sidebar.start_filter("", window, cx);
+        });
     }
 
     /// A character typed with no chat open and the keyboard in no text
@@ -682,6 +726,34 @@ impl Render for Shell {
                         cx.listener(|this, _, _, cx| {
                             this.session
                                 .update(cx, |session, cx| session.close_new_chat(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(dialog),
+                    ),
+            )
+            .with_priority(1)
+        }));
+        let root = root.children(self.go_to_date.clone().map(|dialog| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    // A click beside the dialog closes it.
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_go_to_date(cx));
                         }),
                     )
                     .child(
@@ -1732,6 +1804,143 @@ mod tests {
             vcx.run_until_parked();
             assert_eq!(inside(&mut vcx), (true, false), "after {key}");
         }
+    }
+
+    #[gpui::test]
+    fn ctrl_t_narrows_the_list_by_name_and_enter_opens_the_first_chat_left(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window = cx.add_window({
+            let (session, thread) = (session.clone(), thread.clone());
+            move |window, cx| Shell::new(session, thread, window, cx)
+        });
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let ctrl = Mods {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        // With a chat open too: the box opens with nothing in it.
+        session.update(&mut vcx, |s, cx| s.set_active_chat(Some("c1".into()), cx));
+        draw(&mut vcx);
+        assert!(
+            window
+                .update(&mut vcx, |shell, _, cx| shell.key("t", ctrl, cx))
+                .unwrap()
+        );
+        draw(&mut vcx);
+        let sidebar = window
+            .read_with(&vcx, |shell, cx| shell.sidebar(cx))
+            .unwrap();
+        assert!(sidebar.read_with(&vcx, |sidebar, _| sidebar.filter_box_open()));
+        // Typing goes to it and narrows the list to the other chat.
+        vcx.simulate_input("team");
+        draw(&mut vcx);
+        assert_eq!(
+            sidebar.read_with(&vcx, |sidebar, _| sidebar.filter().to_owned()),
+            "team"
+        );
+        // Enter opens that chat and the box goes.
+        vcx.simulate_keystrokes("enter");
+        draw(&mut vcx);
+        assert_eq!(
+            session.read_with(&vcx, |s, _| s.active_chat().map(str::to_owned)),
+            Some("c2".to_owned())
+        );
+        assert!(!sidebar.read_with(&vcx, |sidebar, _| sidebar.filter_box_open()));
+    }
+
+    #[gpui::test]
+    fn ctrl_g_asks_for_a_day_and_goes_to_it(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window = cx.add_window({
+            let (session, thread) = (session.clone(), thread.clone());
+            move |window, cx| Shell::new(session, thread, window, cx)
+        });
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.activate_window());
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let ctrl = Mods {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        // With no chat open there is nothing to go through.
+        draw(&mut vcx);
+        window
+            .update(&mut vcx, |shell, _, cx| shell.key("g", ctrl, cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.date_open()));
+        session.update(&mut vcx, |s, cx| s.set_active_chat(Some("c1".into()), cx));
+        until(&mut vcx, &thread, |t| t.chat_id() == Some("c1"));
+        draw(&mut vcx);
+        window
+            .update(&mut vcx, |shell, _, cx| shell.key("g", ctrl, cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.date_open()));
+        assert!(vcx.debug_bounds("go-to-date").is_some());
+        let dialog = window
+            .read_with(&vcx, |shell, _| shell.go_to_date_dialog().cloned())
+            .unwrap()
+            .expect("the dialog");
+        // What is no day is refused, and the dialog stays.
+        vcx.simulate_input("soon");
+        vcx.simulate_keystrokes("enter");
+        draw(&mut vcx);
+        assert!(dialog.read_with(&vcx, |dialog, _| dialog.refused()));
+        assert!(session.read_with(&vcx, |s, _| s.date_open()));
+        // A day far ahead: the dialog closes and it is said that there
+        // is nothing that late.
+        dialog.update_in(&mut vcx, |dialog, window, cx| {
+            dialog.set_text("2099-01-01", window, cx);
+            dialog.go(cx);
+        });
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.date_open()));
+        assert!(vcx.debug_bounds("go-to-date").is_none());
+        assert_eq!(
+            session.read_with(&vcx, |s, _| s.toast().map(|toast| toast.text.clone())),
+            Some("No stored messages on or after 2099-01-01.".to_owned())
+        );
+        // Escape closes it too.
+        window
+            .update(&mut vcx, |shell, _, cx| shell.key("g", ctrl, cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.date_open()));
+        window
+            .update(&mut vcx, |shell, _, cx| {
+                shell.key("escape", Mods::default(), cx)
+            })
+            .unwrap();
+        draw(&mut vcx);
+        assert!(!session.read_with(&vcx, |s, _| s.date_open()));
     }
 
     #[gpui::test]

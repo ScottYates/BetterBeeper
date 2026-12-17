@@ -1043,6 +1043,12 @@ impl Service {
         self.inner.history.newer_than(chat_id, message_id)
     }
 
+    /// The oldest stored message of the chat at this moment or after
+    /// it.
+    pub fn history_first_at_or_after(&self, chat_id: &str, ts: i64) -> Result<Option<String>> {
+        self.inner.history.first_at_or_after(chat_id, ts)
+    }
+
     pub fn history_around(
         &self,
         chat_id: &str,

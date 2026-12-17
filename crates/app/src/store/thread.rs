@@ -476,6 +476,26 @@ impl ThreadStore {
         self.unread_from.as_deref()
     }
 
+    /// Goes to the first stored message of a day, or the first one after
+    /// it. `start_ms` is the day's first moment. Says so when the chat
+    /// has nothing that late.
+    pub fn go_to_date(&mut self, day: chrono::NaiveDate, start_ms: i64, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        let found = self
+            .session
+            .read(cx)
+            .backend()
+            .service()
+            .history_first_at_or_after(&chat_id, start_ms);
+        match found {
+            Ok(Some(message_id)) => self.go_to(&message_id, cx),
+            Ok(None) => self.toast(crate::model::go_to_date::none_text(day), false, cx),
+            Err(error) => self.toast(error.to_string(), true, cx),
+        }
+    }
+
     /// Goes to a message of this chat, as a click on a reply quote does.
     /// One that is not loaded is looked up in the stored history first:
     /// older messages are read up to it when it is there and not too far
