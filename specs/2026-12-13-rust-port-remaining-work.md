@@ -1863,3 +1863,9 @@ rc.66. Pictures inside an exported page, asked for on 2026-12-17.
 - The page grows by about a third more than the pictures' own size,
   and the whole page is built in memory before it is written. Not
   measured on a chat with many large pictures.
+- Found by the build of this round: a video marked as turned could
+  show its first picture lying down. The turn is told a moment after
+  the size, and a picture fetched in between was kept as it lay. The
+  test for it failed 2 times in 40 here. No picture is kept now until
+  the turn is known; a file that never tells is taken as not turned
+  after half a second. 120 runs here passed.

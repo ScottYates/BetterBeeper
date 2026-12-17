@@ -61,6 +61,12 @@ const WATCH_WIDTH: u64 = 1;
 const WATCH_HEIGHT: u64 = 2;
 const WATCH_TURN: u64 = 3;
 const WATCH_ENDED: u64 = 4;
+/// The turn of a video mpv has not told of yet. No picture is kept
+/// until it is known: one fetched before would be shown lying down.
+const TURN_UNKNOWN: u32 = u32::MAX;
+/// How long the turn is waited for once the size is known. A file that
+/// never tells is taken as not turned.
+const TURN_WAIT: Duration = Duration::from_millis(500);
 
 /// An event, as `mpv_wait_event` hands it over.
 #[repr(C)]
@@ -396,7 +402,7 @@ impl Player {
                 again: AtomicBool::new(false),
                 frame: Mutex::new(None),
                 size: AtomicU64::new(0),
-                turn: AtomicU32::new(0),
+                turn: AtomicU32::new(TURN_UNKNOWN),
                 fetched: AtomicU64::new(0),
                 state: Mutex::new(State::Opening),
             });
@@ -677,7 +683,11 @@ fn render_loop(
             // A picture that was announced is always fetched, or mpv
             // waits for it. Before the size is known it is fetched small
             // and not kept.
-            let wanted = fetched_size(video, room);
+            let wanted = if turn == TURN_UNKNOWN {
+                None
+            } else {
+                fetched_size(video, room)
+            };
             let (width, height) = wanted.unwrap_or((16, 16));
             let mut size = [width as c_int, height as c_int];
             let mut stride: usize = width as usize * 4;
@@ -731,12 +741,41 @@ fn render_loop(
 /// Hears what mpv reports about the file, until the player is dropped:
 /// the video's size and how it is turned, for the render thread, and
 /// whether the file could be played.
+/// Takes a video whose turn mpv has not told of as not turned, and
+/// has its picture asked for again.
+fn assume_unturned(shared: &Shared) {
+    if shared
+        .turn
+        .compare_exchange(TURN_UNKNOWN, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        shared.again.store(true, Ordering::SeqCst);
+        if let Ok(mut wake) = shared.wake.lock() {
+            *wake = true;
+            shared.woken.notify_one();
+        }
+    }
+}
+
 fn event_loop(library: &Library, raw: Raw, shared: &Shared, fresh: &dyn Fn()) {
     let mut loaded = false;
+    // When the size became known while the turn was not.
+    let mut sized_at: Option<Instant> = None;
     loop {
-        let event = unsafe { (library.wait_event)(raw.handle, 1.0) };
+        // Woken sooner while the turn is waited for.
+        let wait = if sized_at.is_some() { 0.1 } else { 1.0 };
+        let event = unsafe { (library.wait_event)(raw.handle, wait) };
         if shared.stop.load(Ordering::SeqCst) || event.is_null() {
             return;
+        }
+        let size = shared.size.load(Ordering::SeqCst);
+        let sized = size >> 32 != 0 && size & 0xffff_ffff != 0;
+        if sized && shared.turn.load(Ordering::SeqCst) == TURN_UNKNOWN {
+            if sized_at.get_or_insert_with(Instant::now).elapsed() >= TURN_WAIT {
+                assume_unturned(shared);
+            }
+        } else {
+            sized_at = None;
         }
         let event = unsafe { &*event };
         let before = shared.state();
@@ -759,9 +798,12 @@ fn event_loop(library: &Library, raw: Raw, shared: &Shared, fresh: &dyn Fn()) {
                         (size & !0xffff_ffff) | number.unwrap_or(0),
                         Ordering::SeqCst,
                     ),
-                    WATCH_TURN => shared
-                        .turn
-                        .store(number.unwrap_or(0) as u32 % 360, Ordering::SeqCst),
+                    // Without a value it is not known, which is not the
+                    // same as not turned.
+                    WATCH_TURN => shared.turn.store(
+                        number.map_or(TURN_UNKNOWN, |turn| turn as u32 % 360),
+                        Ordering::SeqCst,
+                    ),
                     // At its end without one picture fetched: a file with
                     // a video in it that cannot be shown.
                     WATCH_ENDED
@@ -774,6 +816,8 @@ fn event_loop(library: &Library, raw: Raw, shared: &Shared, fresh: &dyn Fn()) {
                         // and the picture is fetched on another thread
                         // a moment later. It is waited for before the
                         // file is given up.
+                        // At its end mpv has told all it will.
+                        assume_unturned(shared);
                         let fetched = || shared.fetched.load(Ordering::SeqCst) > 0;
                         let stopping = || shared.stop.load(Ordering::SeqCst);
                         for _ in 0..ENDED_WAIT_STEPS {
