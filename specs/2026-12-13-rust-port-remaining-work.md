@@ -97,6 +97,7 @@ publish; their tags stay.
 | rc.54 | A picture is known by its bytes: it opens in the viewer or the system's app whatever its file is called, and not in its folder |
 | rc.55 | A picture that is not drawn shows its file name, and the picture menu copies it |
 | rc.56 | A snapped main window reopens at the size it was closed at; the video player reopens where it was left |
+| rc.57 | A window on a display scaled differently from the primary one reopens at its size |
 
 ## Stage 3: composer
 
@@ -1570,3 +1571,23 @@ rc.56, window places.
     of design, asked of the reporter.
 - Not reviewed by a second reader. `save_settings_now` has no test of
   its own; it follows `flush_window`, which has.
+
+rc.57, the size of a window on another display.
+- rc.56 did not help the reporter. Looked at on his machine: the place
+  is written when the window closes (`windowBounds` held x 631, y -749,
+  972 by 746, not maximized). He has a display above the primary one,
+  at 100%, with the window in its lower left corner. The window reopens
+  in about the right place at another size.
+- Cause, from gpui's Windows code, not run here: a window is made
+  where Windows puts it (the primary display) and then placed. When the
+  two displays are scaled differently Windows sends a change of scale
+  with a rectangle of its own, sized by the ratio of the two scales,
+  and gpui takes that rectangle. The size asked for is lost.
+- After the main window or the video player is made at a kept place,
+  the app compares its size with the one asked for, then and for three
+  frames, and sets it when it differs by more than two points
+  (`model::window::wrong_size`, `ui::window::hold_size`). A maximized
+  window is left alone.
+- The search results window is not covered.
+- Not confirmed on the reporter's machine yet. The primary display's
+  scale was not given.

@@ -67,6 +67,23 @@ pub fn opening_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Option<Di
     (bounds, display)
 }
 
+/// Sees to it that a window that was opened at a place has the size
+/// that was asked for: see `wrong_size`. It looks now and at the next
+/// few frames, since the window system sizes the window after it is
+/// made. After that the size is the user's.
+pub fn hold_size(window: &mut Window, asked: Rect, frames: u8) {
+    let now = rect_of(window.bounds());
+    if crate::model::window::wrong_size(asked, now) {
+        window.resize(size(px(asked.width as f32), px(asked.height as f32)));
+    }
+    if frames > 0 {
+        window.on_next_frame(move |window, _| hold_size(window, asked, frames - 1));
+    }
+}
+
+/// How many frames `hold_size` looks at after the window is made.
+pub const HOLD_FRAMES: u8 = 3;
+
 /// What the window says about itself. A maximized or full-screen window
 /// gives the rectangle it goes back to, where the window system knows it.
 pub fn state_of(window: &Window) -> WindowState {

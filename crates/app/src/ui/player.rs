@@ -712,6 +712,13 @@ pub fn open(path: &Path, display: Option<Rc<dyn PlatformDisplay>>, cx: &mut App)
     let path = path.to_owned();
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
+            if let Some(WindowBounds::Windowed(asked)) = bounds {
+                crate::ui::window::hold_size(
+                    window,
+                    crate::ui::window::rect_of(asked),
+                    crate::ui::window::HOLD_FRAMES,
+                );
+            }
             let mut view = PlayerView::new(load, &path, name, false, without, window, cx);
             if let Some(keep) = keep {
                 view.keep_place(keep, window, cx);

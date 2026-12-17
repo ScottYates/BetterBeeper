@@ -182,6 +182,11 @@ pub fn run_with(
             }
         });
         let (window_bounds, display_id) = ui::window::opening_bounds(&settings, cx);
+        // A maximized window takes its size from the display.
+        let asked_size = match window_bounds {
+            gpui::WindowBounds::Windowed(bounds) => Some(ui::window::rect_of(bounds)),
+            _ => None,
+        };
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             display_id,
@@ -209,6 +214,11 @@ pub fn run_with(
             let session = session.clone();
             move |window, cx| {
                 startup::mark("window made");
+                // On a display scaled differently from the one Windows
+                // made the window on, it comes up at another size.
+                if let Some(asked) = asked_size {
+                    ui::window::hold_size(window, asked, ui::window::HOLD_FRAMES);
+                }
                 window.on_next_frame(|_, _| startup::mark("first frame"));
                 // The viewer and the results window do not outlive the main
                 // window.

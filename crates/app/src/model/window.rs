@@ -128,6 +128,23 @@ pub fn windowed_rect(normal: Rect, now: Rect) -> Rect {
     if snapped { now } else { normal }
 }
 
+/// Whether a window that was asked to open at one size is at another.
+///
+/// On Windows a window is made on the display the system picks and then
+/// moved to its place. When the two displays are scaled differently,
+/// Windows resizes the window by the ratio as it crosses, and it comes
+/// up at another size than the one asked for. A window with no room is
+/// minimized or not yet there, and is left alone.
+pub fn wrong_size(asked: Rect, now: Rect) -> bool {
+    /// What the rounding between the two scales may cost.
+    const SLACK: i32 = 2;
+    asked.width > 0
+        && asked.height > 0
+        && now.width > 0
+        && now.height > 0
+        && ((asked.width - now.width).abs() > SLACK || (asked.height - now.height).abs() > SLACK)
+}
+
 /// Whether this place is what the settings hold already.
 pub fn is_saved(place: (Rect, bool), saved: Option<&Value>, saved_maximized: bool) -> bool {
     saved.and_then(Rect::from_value) == Some(place.0) && saved_maximized == place.1
@@ -179,6 +196,32 @@ mod tests {
         assert!(main.unwrap().rect.width > 400);
         // Nothing saved: no place.
         assert_eq!(opening_with(None, false, &displays, small).0, None);
+    }
+
+    #[test]
+    fn a_window_that_opened_at_another_size_than_asked_is_put_right() {
+        let asked = Rect {
+            x: 631,
+            y: -749,
+            width: 972,
+            height: 746,
+        };
+        let at = |width, height| Rect {
+            width,
+            height,
+            ..asked
+        };
+        // Opened on a display at 100% by a program that started on one
+        // at 150%: Windows made it two thirds the size.
+        assert!(wrong_size(asked, at(648, 497)));
+        assert!(wrong_size(asked, at(972, 700)));
+        // The size asked for, give or take the rounding: left alone.
+        assert!(!wrong_size(asked, at(972, 746)));
+        assert!(!wrong_size(asked, at(971, 748)));
+        // A window with no room is minimized or not there yet.
+        assert!(!wrong_size(asked, at(0, 0)));
+        // Nothing sensible was asked for.
+        assert!(!wrong_size(at(0, 746), at(648, 497)));
     }
 
     #[test]
