@@ -93,6 +93,9 @@ pub struct ThreadView {
     emoji_button_hovered: bool,
     picture_menu: Option<PictureMenu>,
     gifs: Entity<crate::ui::gif::GifPlayers>,
+    /// Pictures of kinds the app has no decoder for, read through
+    /// libmpv.
+    stills: Entity<crate::ui::stills::Stills>,
     /// The message whose deletion is being asked about.
     asking_delete: Option<String>,
     /// Whether the question's Delete button counts yet, and which asking
@@ -215,6 +218,9 @@ impl ThreadView {
         cx.observe(&avatars, |_, _, cx| cx.notify()).detach();
         let gifs = cx.new(|_| crate::ui::gif::GifPlayers::new());
         cx.observe(&gifs, |_, _, cx| cx.notify()).detach();
+        let stills =
+            cx.new(|cx| crate::ui::stills::Stills::new(crate::ui::player::library_loader(cx)));
+        cx.observe(&stills, |_, _, cx| cx.notify()).detach();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -316,6 +322,7 @@ impl ThreadView {
             emoji_button_hovered: false,
             picture_menu: None,
             gifs,
+            stills,
             asking_delete: None,
             delete_armed: false,
             removal_rest: false,
@@ -1663,12 +1670,28 @@ impl ThreadView {
                                 }
                                 State::Loading => div().into_any_element(),
                                 State::Refused => named(),
-                                State::NotGif => gpui::img(path)
-                                    .w(px(w))
-                                    .h(px(h))
-                                    .object_fit(gpui::ObjectFit::Cover)
-                                    .with_fallback(named)
-                                    .into_any_element(),
+                                // A kind the app has no decoder for
+                                // (HEIC, AVIF) is read through libmpv.
+                                // Any other is drawn by the window.
+                                State::NotGif => {
+                                    use crate::ui::stills::Still;
+                                    let still = self.stills.update(cx, |stills, cx| {
+                                        stills.get(&path, attachment.pixels, cx)
+                                    });
+                                    match still {
+                                        Still::Ready(image, _) => {
+                                            crate::ui::gif::still(image, 11.).into_any_element()
+                                        }
+                                        Still::Loading => div().into_any_element(),
+                                        Still::Failed => named(),
+                                        Still::NotOurs => gpui::img(path)
+                                            .w(px(w))
+                                            .h(px(h))
+                                            .object_fit(gpui::ObjectFit::Cover)
+                                            .with_fallback(named)
+                                            .into_any_element(),
+                                    }
+                                }
                             }
                         });
                     let menu = PictureMenu {

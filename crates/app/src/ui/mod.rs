@@ -21,6 +21,7 @@ pub mod share;
 pub mod shell;
 pub mod shortcuts;
 pub mod sidebar;
+pub mod stills;
 pub mod theme;
 pub mod thread;
 pub mod viewer;

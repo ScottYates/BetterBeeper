@@ -30,6 +30,7 @@ use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// One parameter of a call into mpv's render interface.
 #[repr(C)]
@@ -197,6 +198,10 @@ struct Shared {
     turn: AtomicU32,
     /// How many pictures have been fetched.
     fetched: AtomicU64,
+    /// The picture mpv has is to be fetched once more, though it is not
+    /// new. Its size became known after it was announced, and a paused
+    /// or one-picture file announces no other.
+    again: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -332,6 +337,12 @@ impl Player {
             // for web addresses) are not used and are not started. A
             // build of mpv without them does not know these options, and
             // that is no failure.
+            // Decoding on the graphics card where it can be done and
+            // the pictures copied back, since they are fetched from
+            // memory. mpv decodes in software where it cannot.
+            let _ = set("hwdec", "auto-copy");
+            // A sped-up voice keeps its pitch.
+            let _ = set("audio-pitch-correction", "yes");
             for name in [
                 "load-scripts",
                 "load-osd-console",
@@ -374,6 +385,7 @@ impl Player {
                 wake: Mutex::new(false),
                 woken: Condvar::new(),
                 stop: AtomicBool::new(false),
+                again: AtomicBool::new(false),
                 frame: Mutex::new(None),
                 size: AtomicU64::new(0),
                 turn: AtomicU32::new(0),
@@ -520,6 +532,15 @@ impl Player {
         }
     }
 
+    /// How fast it plays. 1 is the usual speed.
+    pub fn speed(&self) -> f64 {
+        self.number(c"speed").unwrap_or(1.0)
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        self.set(c"speed", &format!("{:.2}", speed.clamp(0.25, 4.0)));
+    }
+
     /// The loudness, from 0 to 100.
     pub fn volume(&self) -> f64 {
         self.number(c"volume").unwrap_or(100.0)
@@ -630,7 +651,9 @@ fn render_loop(
             return;
         }
         unsafe {
-            if (library.render_update)(raw.render) & UPDATE_FRAME == 0 {
+            let new = (library.render_update)(raw.render) & UPDATE_FRAME != 0;
+            let again = shared.again.swap(false, Ordering::SeqCst);
+            if !new && !again {
                 continue;
             }
             // The size the event thread was told of. Turned by a quarter,
@@ -739,11 +762,39 @@ fn event_loop(library: &Library, raw: Raw, shared: &Shared, fresh: &dyn Fn()) {
                             && shared.fetched.load(Ordering::SeqCst) == 0
                             && shared.state() == State::Opening =>
                     {
-                        shared.settle(State::Failed(
-                            "it has no pictures that can be shown".to_owned(),
-                        ));
+                        // A file of one picture is at its end at once,
+                        // and the picture is fetched on another thread
+                        // a moment later. It is waited for before the
+                        // file is given up.
+                        let fetched = || shared.fetched.load(Ordering::SeqCst) > 0;
+                        let stopping = || shared.stop.load(Ordering::SeqCst);
+                        for _ in 0..ENDED_WAIT_STEPS {
+                            if fetched() || stopping() {
+                                break;
+                            }
+                            std::thread::sleep(ENDED_WAIT_STEP);
+                        }
+                        if !fetched() && !stopping() {
+                            shared.settle(State::Failed(
+                                "it has no pictures that can be shown".to_owned(),
+                            ));
+                        }
                     }
                     _ => {}
+                }
+                // The size or the turn is known now. A picture that was
+                // announced before was fetched small and not kept; mpv
+                // is asked for it once more.
+                if matches!(
+                    event.reply_userdata,
+                    WATCH_WIDTH | WATCH_HEIGHT | WATCH_TURN
+                ) && shared.fetched.load(Ordering::SeqCst) == 0
+                {
+                    shared.again.store(true, Ordering::SeqCst);
+                    if let Ok(mut wake) = shared.wake.lock() {
+                        *wake = true;
+                        shared.woken.notify_one();
+                    }
                 }
             }
             EVENT_FILE_LOADED => {
@@ -791,6 +842,54 @@ pub fn system_library() -> &'static Path {
     })
 }
 
+/// How long a file that is at its end is given to have its first
+/// picture fetched: so many waits of this length. Three seconds.
+const ENDED_WAIT_STEPS: u32 = 60;
+const ENDED_WAIT_STEP: Duration = Duration::from_millis(50);
+
+/// Reads the first picture of a file: a still picture of a kind the app
+/// has no decoder for, or the start of a video. It is made to fit
+/// inside `largest` and waited for no longer than `wait`. The file is
+/// opened as the player opens one, as media and nothing else. This
+/// blocks, and is not for the app's own thread.
+pub fn still(
+    library: Arc<Library>,
+    file: &Path,
+    largest: (u32, u32),
+    wait: Duration,
+) -> Result<Frame, String> {
+    let (told, fresh) = std::sync::mpsc::channel::<()>();
+    let player = Player::open(
+        library,
+        file,
+        Options {
+            largest,
+            silent: true,
+            paused: true,
+        },
+        move || {
+            let _ = told.send(());
+        },
+    )?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(frame) = player.take_frame() {
+            return Ok(frame);
+        }
+        match player.state() {
+            State::Failed(why) => return Err(why),
+            State::NoPicture => return Err("it has no picture".to_owned()),
+            State::Opening | State::Playing => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("it took too long to read".to_owned());
+        }
+        // Woken by mpv, and at least ten times a second.
+        let _ = fresh.recv_timeout(left.min(Duration::from_millis(100)));
+    }
+}
+
 #[cfg(test)]
 /// The library the playing tests use: the one named by
 /// `BB_MPV_TEST_LIB`, which must then load, or else the system's.
@@ -811,7 +910,6 @@ pub fn test_library() -> Option<Arc<Library>> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -950,6 +1048,56 @@ mod tests {
             assert!(player.take_frame().is_none());
             assert!(listener.accept().is_err(), "mpv connected");
         }
+    }
+
+    /// A still picture of a kind the app has no decoder for is read
+    /// through libmpv: here an AVIF of 64 by 48.
+    #[test]
+    fn the_first_picture_of_a_file_is_read_as_a_still() {
+        let Some(library) = test_library() else {
+            return;
+        };
+        let frame = still(
+            library.clone(),
+            &clip("still.avif"),
+            (640, 640),
+            Duration::from_secs(10),
+        )
+        .expect("the picture is read");
+        assert_eq!((frame.width, frame.height), (64, 48));
+        assert_eq!(frame.bgra.len(), 64 * 48 * 4);
+        // Made smaller to fit, never larger.
+        let small = still(
+            library.clone(),
+            &clip("still.avif"),
+            (32, 32),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!((small.width, small.height), (32, 24));
+        // A video gives its first picture too.
+        let first = still(
+            library.clone(),
+            &clip("clip.mp4"),
+            (640, 640),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!((first.width, first.height), (160, 120));
+        // What is no picture, and a file with sound alone, give none.
+        let folder = tempfile::tempdir().unwrap();
+        let words = folder.path().join("words.heic");
+        std::fs::write(&words, "these are words").unwrap();
+        assert!(still(library.clone(), &words, (640, 640), Duration::from_secs(10)).is_err());
+        assert!(
+            still(
+                library,
+                &clip("sound.mp4"),
+                (640, 640),
+                Duration::from_secs(10)
+            )
+            .is_err()
+        );
     }
 
     /// Plays the test clip through the real library, when this machine

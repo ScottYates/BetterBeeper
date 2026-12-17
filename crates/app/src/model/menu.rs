@@ -204,6 +204,7 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
                 "Left, Right",
                 "Previous or next picture, in the picture viewer",
             ),
+            ("[ and ]", "Slower or faster, in the video player"),
             ("Enter", "Send, unless that is turned off in Settings"),
             ("Ctrl+Enter", "Send"),
             ("Shift+Enter", "New line"),

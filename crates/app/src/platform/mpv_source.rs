@@ -274,6 +274,59 @@ pub fn self_test(clip: &Path, folder: &Path) -> bool {
     played.is_ok()
 }
 
+/// The flag that has the program read a still picture through the
+/// library it carries and say how it went, with no window:
+/// `--still-selftest <picture> <folder>`.
+pub const STILL_TEST_FLAG: &str = "--still-selftest";
+
+/// The picture and the folder of a still self test, when the program
+/// was started for one.
+pub fn still_test_from_args(args: &[std::ffi::OsString]) -> Option<(PathBuf, PathBuf)> {
+    match args {
+        [flag, picture, folder] if flag == STILL_TEST_FLAG => {
+            Some((PathBuf::from(picture), PathBuf::from(folder)))
+        }
+        _ => None,
+    }
+}
+
+/// Loads libmpv as the app would, reads the picture as the chat does,
+/// and writes what happened to `still-selftest.txt` in the folder. True
+/// when it was read.
+pub fn still_test(picture: &Path, folder: &Path) -> bool {
+    let read = find(folder)
+        .map_err(|failure| failure.why)
+        .and_then(|library| {
+            crate::platform::mpv::still(
+                library,
+                picture,
+                (640, 640),
+                std::time::Duration::from_secs(30),
+            )
+        });
+    let report = format!(
+        "carried: {}
+{}
+",
+        if carried() { "yes" } else { "no" },
+        match &read {
+            Ok(frame) => format!(
+                "read: yes
+size: {} by {}",
+                frame.width, frame.height
+            ),
+            Err(why) => format!(
+                "read: no
+why: {why}"
+            ),
+        }
+    );
+    let _ = std::fs::create_dir_all(folder);
+    let _ = std::fs::write(folder.join("still-selftest.txt"), &report);
+    eprint!("{report}");
+    read.is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;

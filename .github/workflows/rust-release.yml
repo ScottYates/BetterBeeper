@@ -176,6 +176,21 @@ jobs:
           }
           play clip "160 by 120"
           play turned "120 by 160"
+          # Still pictures of kinds the app reads through libmpv.
+          still() {
+            out="$RUNNER_TEMP/stilltest-$1"
+            mkdir -p "$out"
+            code=0
+            "$exe" --still-selftest "$(cygpath -w "$PWD/crates/app/src/platform/testdata/still.$1")" "$(cygpath -w "$out")" || code=$?
+            cat "$out/still-selftest.txt" || true
+            if [ "$code" != "0" ]; then
+              echo "::error::The program could not read still.$1 through the libmpv it carries (exit $code)."
+              exit 1
+            fi
+            grep -q "^size: 64 by 48" "$out/still-selftest.txt"
+          }
+          still avif
+          still heic
 
       - name: Package
         id: package

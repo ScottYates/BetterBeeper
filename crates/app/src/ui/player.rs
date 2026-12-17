@@ -69,6 +69,8 @@ pub struct PlayerView {
     paused: bool,
     ended: bool,
     muted: bool,
+    /// How fast it plays. 1 is the usual speed.
+    speed: f64,
     /// The window's inside, as of the last draw.
     stage: (f32, f32),
     focus: FocusHandle,
@@ -134,6 +136,7 @@ impl PlayerView {
             paused: false,
             ended: false,
             muted: false,
+            speed: 1.0,
             stage: (f32::from(size.width), f32::from(size.height)),
             focus,
         }
@@ -317,6 +320,19 @@ impl PlayerView {
         self.read_state(cx);
     }
 
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Plays at this speed from now on.
+    pub fn set_speed(&mut self, speed: f64, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.set_speed(speed);
+            self.speed = player.speed();
+            cx.notify();
+        }
+    }
+
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = &self.player {
             player.set_muted(!player.muted());
@@ -343,6 +359,9 @@ impl PlayerView {
             Some(Key::Seek(seconds)) => self.seek_by(seconds, cx),
             Some(Key::Volume(by)) => self.change_volume(by, cx),
             Some(Key::Mute) => self.toggle_mute(cx),
+            Some(Key::Speed(faster)) => {
+                self.set_speed(crate::model::player::speed_step(self.speed, faster), cx)
+            }
             Some(Key::FullScreen) => window.toggle_fullscreen(),
             None => return false,
         }
@@ -490,6 +509,14 @@ impl Render for PlayerView {
                             .child(self.name.clone()),
                     )
                     .child(
+                        button("player-speed", "")
+                            .text_size(px(t.scaled(12.5)))
+                            .child(crate::model::player::speed_label(self.speed))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_speed(crate::model::player::speed_next(this.speed), cx)
+                            })),
+                    )
+                    .child(
                         button(
                             "player-mute",
                             if self.muted { MUTED_GLYPH } else { SOUND_GLYPH },
@@ -547,6 +574,15 @@ impl Global for Open {}
 struct DataFolder(PathBuf);
 
 impl Global for DataFolder {}
+
+/// What gives libmpv to another part of the app that reads files
+/// through it. Nothing where the app has no data folder (in tests).
+pub fn library_loader(cx: &App) -> Option<crate::ui::stills::Load> {
+    let data = cx.try_global::<DataFolder>()?.0.clone();
+    Some(Arc::new(move || {
+        crate::platform::mpv_source::library(&data)
+    }))
+}
 
 /// Where the player's window opens: where it was left, if that is still
 /// on a display, with that display. Otherwise at a size that suits a
@@ -805,6 +841,31 @@ mod tests {
         cx.run_until_parked();
         let last = *kept.borrow().last().unwrap();
         assert_eq!((last.width, last.height), (520, 330));
+    }
+
+    #[gpui::test]
+    fn the_speed_is_set_by_the_keys_and_goes_round_by_the_button(cx: &mut TestAppContext) {
+        let Some(library) = test_library() else {
+            return;
+        };
+        let window = playing(library, &clip(), cx);
+        wait(cx, window, "a picture", |view| view.has_picture());
+        assert_eq!(window.read_with(cx, |view, _| view.speed()).unwrap(), 1.0);
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.key("]", window, cx));
+                assert_eq!(view.speed(), 1.25);
+                view.key("]", window, cx);
+                view.key("]", window, cx);
+                view.key("]", window, cx);
+                assert_eq!(view.speed(), 2.0);
+                view.key("[", window, cx);
+                assert_eq!(view.speed(), 1.5);
+                // As the button does: on from the fastest to the usual.
+                view.set_speed(crate::model::player::speed_next(2.0), cx);
+                assert_eq!(view.speed(), 1.0);
+            })
+            .unwrap();
     }
 
     #[gpui::test]

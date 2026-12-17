@@ -28,6 +28,48 @@ pub enum Key {
     Volume(f64),
     Mute,
     FullScreen,
+    /// Faster, or slower.
+    Speed(bool),
+}
+
+/// The speeds the player offers. 1 is the usual one.
+pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+pub const SPEED_TIP: &str = "Playback speed ([ and ])";
+
+/// The next speed up or down the ladder from `now`. It stays at the
+/// ends.
+pub fn speed_step(now: f64, faster: bool) -> f64 {
+    let found = if faster {
+        SPEEDS.iter().copied().find(|speed| *speed > now + 0.001)
+    } else {
+        SPEEDS
+            .iter()
+            .rev()
+            .copied()
+            .find(|speed| *speed < now - 0.001)
+    };
+    found.unwrap_or(if faster {
+        SPEEDS[SPEEDS.len() - 1]
+    } else {
+        SPEEDS[0]
+    })
+}
+
+/// The speed a press of the button goes to: the next faster one, and
+/// from the fastest back to the usual one.
+pub fn speed_next(now: f64) -> f64 {
+    if now + 0.001 >= SPEEDS[SPEEDS.len() - 1] {
+        1.0
+    } else {
+        speed_step(now, true)
+    }
+}
+
+/// What the button says: the speed and a times sign.
+pub fn speed_label(speed: f64) -> String {
+    let text = format!("{speed:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text}\u{00D7}")
 }
 
 pub const SEEK_STEP: f64 = 5.0;
@@ -42,6 +84,8 @@ pub fn key(name: &str) -> Option<Key> {
         "up" => Key::Volume(VOLUME_STEP),
         "down" => Key::Volume(-VOLUME_STEP),
         "m" => Key::Mute,
+        "]" => Key::Speed(true),
+        "[" => Key::Speed(false),
         "f" | "f11" => Key::FullScreen,
         _ => return None,
     })
@@ -147,6 +191,27 @@ mod tests {
         assert_eq!(key("f"), Some(Key::FullScreen));
         assert_eq!(key("escape"), Some(Key::Close));
         assert_eq!(key("x"), None);
+        assert_eq!(key("]"), Some(Key::Speed(true)));
+        assert_eq!(key("["), Some(Key::Speed(false)));
+    }
+
+    #[test]
+    fn the_speeds_go_up_and_down_a_fixed_ladder() {
+        assert_eq!(speed_step(1.0, true), 1.25);
+        assert_eq!(speed_step(1.25, true), 1.5);
+        assert_eq!(speed_step(2.0, true), 2.0);
+        assert_eq!(speed_step(1.0, false), 0.75);
+        assert_eq!(speed_step(0.5, false), 0.5);
+        // A speed that is on no rung goes to the nearest one that way.
+        assert_eq!(speed_step(1.1, true), 1.25);
+        assert_eq!(speed_step(1.1, false), 1.0);
+        // The button goes round: after the fastest comes the usual one.
+        assert_eq!(speed_next(1.0), 1.25);
+        assert_eq!(speed_next(2.0), 1.0);
+        assert_eq!(speed_next(0.5), 0.75);
+        assert_eq!(speed_label(1.0), "1\u{00D7}");
+        assert_eq!(speed_label(1.25), "1.25\u{00D7}");
+        assert_eq!(speed_label(0.5), "0.5\u{00D7}");
     }
 
     #[test]

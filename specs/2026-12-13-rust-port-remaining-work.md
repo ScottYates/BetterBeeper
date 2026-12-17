@@ -103,6 +103,7 @@ publish; their tags stay.
 | rc.60 | Mute a chat for 1 or 8 hours; start at sign-in; the search results window put right on another display |
 | rc.61 | Go to a chat by name (Ctrl+T), a Drafts view, go to a date in a chat (Ctrl+G) |
 | rc.62 | The picture viewer steps to the chat's other pictures with the arrows |
+| rc.63 | Playback speed and hardware decoding in the player; HEIC and AVIF pictures drawn in the chat |
 
 ## Stage 3: composer
 
@@ -1706,3 +1707,35 @@ rc.62, round C.
   the viewer draws, oldest first; at most 400 around the clicked one.
   Older pictures that were not loaded, or not fetched, are not among
   them. A picture opened from a row or from "Open image" stands alone.
+
+rc.63, round D.
+- The player has a speed: 0.5, 0.75, 1, 1.25, 1.5 and 2 times. `[` and
+  `]` go down and up; the button beside the sound goes up and round. A
+  sped-up voice keeps its pitch.
+- Hardware decoding: mpv is asked for `hwdec=auto-copy`, decoding on
+  the graphics card with the pictures copied back, since the app
+  fetches them from memory. mpv falls back to software by itself. Not
+  measured: the runners have no such card.
+- HEIC and AVIF pictures are drawn in the chat. The app has no decoder
+  for them, so the first picture of the file is read through the
+  libmpv the program carries (`platform::mpv::still`), at 640 dots at
+  most, off the app's thread, and kept as a drawable picture (48 at
+  most). The file is opened as the player opens one: as media only.
+  - A file is taken for one of these by its first bytes.
+  - A picture that comes out shaped unlike the size the message gave
+    is not shown, and the box with the name stays. An iPhone photo is
+    stored as a grid of tiles; whether the carried library puts those
+    together is not known. If it gave one tile, this keeps it off the
+    screen. With no size in the message there is no such check.
+  - AVIF is read in the tests here. HEIC is not: the libmpv here is too
+    old for it. The release workflow reads one HEIC and one AVIF of 64
+    by 48 through the carried library on Windows and stops if either
+    fails. That HEIC is one picture, not a grid.
+  - The viewer does not show them: a click still opens the system's
+    app.
+- Found while doing this, and fixed: a file opened paused, or one of a
+  single picture, could show nothing. Its only picture was announced
+  before its size was known, fetched small and thrown away, and no
+  other came. The picture is now asked for again when the size is
+  known, and a file at its end is given three seconds for its picture
+  before it is called unshowable.

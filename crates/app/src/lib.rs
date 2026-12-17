@@ -76,6 +76,14 @@ pub fn run() {
             1
         });
     }
+    // The same for a still picture read through that library.
+    if let Some((picture, folder)) = platform::mpv_source::still_test_from_args(&args) {
+        std::process::exit(if platform::mpv_source::still_test(&picture, &folder) {
+            0
+        } else {
+            1
+        });
+    }
     // One copy at a time. Started while another copy runs, this one has
     // asked that one to show its window, and ends here.
     #[cfg(windows)]
