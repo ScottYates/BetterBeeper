@@ -295,8 +295,10 @@ impl Mcp {
             return Err(Error::other("Not connected to Beeper."));
         }
         if self.session().connected {
+            // A listing that fails is the answer. An empty list would
+            // say that Beeper has no tools.
             if self.tools().is_empty() {
-                let _ = self.refresh_tools().await;
+                self.refresh_tools().await?;
             }
             return Ok(self.tools());
         }

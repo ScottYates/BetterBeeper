@@ -1640,3 +1640,11 @@ rc.59, the heading of the chat list.
   that was the demo and not the app (tested: the list stays under the
   open menu).
 - Not reviewed by a second reader.
+- With it, a test that failed now and then was traced
+  (`tools_that_cannot_be_read_leave_an_empty_list_and_a_late_answer_is_dropped`,
+  about 1 run in 12, and every run on one core). It was a fault of the
+  app. When the list of Beeper's tools was asked for on a session that
+  was open and held no tools, a listing that failed was taken for an
+  empty list, and the tools window showed no tools without saying why.
+  The failure is now the answer (`Mcp::connect`), and the window says
+  it.

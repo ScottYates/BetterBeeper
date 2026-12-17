@@ -105,6 +105,22 @@ fn the_message_for_a_request_is_found_among_other_events() {
     assert_eq!(message_for("not json", false, 1), None);
 }
 
+/// A session that is open with no tools listed asks for them again. If
+/// that fails, the failure is the answer: an empty list would say that
+/// Beeper has no tools.
+#[tokio::test]
+async fn a_failed_listing_on_an_open_session_is_an_error_and_not_an_empty_list() {
+    let fake = FakeBeeper::start().await;
+    let mcp = mcp_for(&fake, Some("test-token"));
+    assert!(mcp.connect().await.unwrap().is_empty());
+    fake.mcp_rejects_the_token(true);
+    let err = mcp.connect().await.unwrap_err();
+    assert_eq!(err.code(), "http_401");
+    // A server that has no tools is still no error.
+    fake.mcp_rejects_the_token(false);
+    assert!(mcp.connect().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_rejected_token_is_an_error_status_and_not_a_panic() {
     let fake = fake().await;
