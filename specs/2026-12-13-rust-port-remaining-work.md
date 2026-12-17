@@ -104,6 +104,7 @@ publish; their tags stay.
 | rc.61 | Go to a chat by name (Ctrl+T), a Drafts view, go to a date in a chat (Ctrl+G) |
 | rc.62 | The picture viewer steps to the chat's other pictures with the arrows |
 | rc.63 | Playback speed and hardware decoding in the player; HEIC and AVIF pictures drawn in the chat |
+| rc.64 | A notification choice for each chat; a chat exported to text or HTML |
 
 ## Stage 3: composer
 
@@ -1739,3 +1740,34 @@ rc.63, round D.
   other came. The picture is now asked for again when the size is
   known, and a file at its end is given three seconds for its picture
   before it is called unshowable.
+
+rc.64, round E.
+
+- Each chat has a notification mode of the app's own, beside Beeper's
+  mute: every message, only when the user is named, without sound, or
+  never. The chat's menu in the list shows the mode and a click goes to
+  the next one. The modes are kept in the settings under `chatNotify`;
+  the usual mode is not kept.
+  - Beeper does not say who a message mentions. The text is read for
+    the user's names: the full name, its first word and the user name
+    of each account, as whole words, in any case, with or without an @.
+    Names shorter than three letters are not looked for. A mention made
+    with a name the app does not know (a nickname, a phone number) is
+    missed.
+  - The general settings still decide first: notifications turned off,
+    a muted chat, or the window in front stop a notification as before.
+  - A sound of its own for each chat was not built. The system plays
+    the sound of a notification; the app only says silent or not.
+- A chat's menu has "Export chat". It writes what is stored of the chat
+  on this device, oldest first and by day, to a file the user names: a
+  name ending in .txt gives plain text, any other name one HTML page.
+  - Only stored messages are written. A chat whose history is not all
+    fetched yet gives a shorter file; the file's first lines say how
+    many messages it holds.
+  - Messages deleted at Beeper or on this device are left out. Files
+    and pictures are named, not carried. Reactions and replies are not
+    written.
+  - The page has no script and fetches nothing. What people wrote is
+    escaped.
+  - The whole chat is read into memory before it is written. Not
+    measured on a very long chat.

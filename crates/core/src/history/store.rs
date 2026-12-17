@@ -390,6 +390,20 @@ impl Store {
             .collect())
     }
 
+    /// Every stored message of the chat, oldest first.
+    pub fn all(&self, chat_id: &str) -> Result<Vec<Message>> {
+        let db = self.db();
+        let rows = db
+            .prepare_cached(
+                "SELECT payload FROM messages
+                  WHERE chatID = ? AND gone = 0
+                  ORDER BY ts ASC, id ASC",
+            )?
+            .query_map(params![chat_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows.iter().map(|payload| parse_payload(payload)).collect())
+    }
+
     /// `page`, with whether anything older is stored behind it. The thread
     /// offers scroll-back from this, not from whether the sync has finished.
     pub fn page_with_more(

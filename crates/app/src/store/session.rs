@@ -1799,12 +1799,14 @@ impl Session {
                 if this.epoch != epoch {
                     return;
                 }
-                let toast = notify::toast(
+                let me = notify::my_names(this.state.accounts());
+                let toast = notify::toast_for(
                     &chat_id,
                     Some(&chat),
                     &entry,
                     &this.settings,
                     this.window_active,
+                    &me,
                 );
                 if let (Some(toast), Some(toaster)) = (toast, this.toaster.clone()) {
                     toaster.show(&toast, cx);
@@ -2536,6 +2538,121 @@ impl Session {
     pub fn mute_for(&mut self, chat_id: &str, hours: u32, cx: &mut Context<Self>) {
         let end = crate::model::mute::end(chrono::Utc::now().timestamp_millis(), hours);
         self.set_mute(chat_id, true, Some(end), true, cx);
+    }
+
+    /// What this chat notifies of.
+    pub fn chat_notify(&self, chat_id: &str) -> crate::model::notify::ChatMode {
+        crate::model::notify::mode_of(&self.settings.chat_notify, chat_id)
+    }
+
+    /// Puts the chat in the next notification mode, says which, and keeps
+    /// it.
+    pub fn next_chat_notify(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main || chat_id.is_empty() {
+            return;
+        }
+        let mode = self.chat_notify(chat_id).next();
+        let modes = crate::model::notify::with_mode(&self.settings.chat_notify, chat_id, mode);
+        self.settings.chat_notify = modes.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert(
+            crate::model::notify::MODES_KEY.to_owned(),
+            Value::Object(modes),
+        );
+        self.save_settings(patch, cx);
+        self.say(mode.label(), false, cx);
+        cx.notify();
+    }
+
+    /// Writes the chat's stored messages to a file the user names: text
+    /// for a name ending in .txt, one HTML page otherwise. A dialog that
+    /// is cancelled writes nothing and says nothing.
+    pub fn export_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        use crate::model::export;
+        if self.phase != Phase::Main || chat_id.is_empty() {
+            return;
+        }
+        let title = self
+            .state
+            .chat(chat_id)
+            .and_then(|chat| chat.title.clone())
+            .unwrap_or_default();
+        let gone = self.state.deleted_list().to_vec();
+        let chooser = self.save_chooser.clone();
+        let (epoch, asked) = (self.epoch, chat_id.to_owned());
+        let read = self
+            .backend
+            .run(move |service| async move { service.history_all(&asked) });
+        cx.spawn(async move |this, cx| {
+            let messages = match read.await {
+                Some(Ok(messages)) => messages,
+                _ => {
+                    this.update(cx, |this, cx| this.say(export::FAILED, true, cx))
+                        .ok();
+                    return;
+                }
+            };
+            if export::count(&messages, &gone, &chrono::Local) == 0 {
+                this.update(cx, |this, cx| this.say(export::NOTHING, false, cx))
+                    .ok();
+                return;
+            }
+            let name = export::suggested_name(&title);
+            let folder = download::downloads_folder();
+            let chosen = match &chooser {
+                Some(chooser) => Ok(cx.update(|cx| chooser(&folder, &name, cx)).await),
+                None => match cx
+                    .update(|cx| cx.prompt_for_new_path(&folder, Some(&name)))
+                    .await
+                {
+                    Ok(Ok(chosen)) => Ok(chosen),
+                    Ok(Err(error)) => Err(format!("{error:#}")),
+                    Err(_) => Err(String::new()),
+                },
+            };
+            let written = match chosen {
+                Ok(None) => return,
+                Err(error) => Err(error),
+                Ok(Some(destination)) => {
+                    let to = destination.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let now = chrono::Utc::now().timestamp_millis();
+                            let zone = chrono::Local;
+                            let count = export::count(&messages, &gone, &zone);
+                            let body = match export::kind_of(&to) {
+                                export::Kind::Text => {
+                                    export::text(&title, &messages, &gone, &zone, now)
+                                }
+                                export::Kind::Html => {
+                                    export::html(&title, &messages, &gone, &zone, now)
+                                }
+                            };
+                            std::fs::write(&to, body)
+                                .map(|()| count)
+                                .map_err(|error| format!("{}: {error}", export::FAILED))
+                        })
+                        .await
+                        .map(|count| (count, destination))
+                }
+            };
+            this.update(cx, |this, cx| {
+                // The account was left meanwhile: nothing is said.
+                if this.epoch != epoch {
+                    return;
+                }
+                match written {
+                    Ok((count, destination)) => {
+                        let name = destination.file_name().and_then(|name| name.to_str());
+                        this.say(export::done_text(count, name), false, cx);
+                    }
+                    Err(error) if !error.is_empty() => this.say(error, true, cx),
+                    Err(_) => this.say(export::FAILED, true, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Unmutes the chats whose timed mute has ended by `now_ms`, and
@@ -3642,6 +3759,118 @@ mod tests {
         session.update(cx, |s, cx| s.toggle_mute("c1", cx));
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
         assert!(session.read_with(cx, |s, _| muted(s)));
+    }
+
+    #[gpui::test]
+    fn a_chats_notifications_go_through_the_modes_and_are_kept(cx: &mut TestAppContext) {
+        use crate::model::notify::ChatMode;
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        assert_eq!(
+            session.read_with(cx, |s, _| s.chat_notify("c1")),
+            ChatMode::All
+        );
+        session.update(cx, |s, cx| s.next_chat_notify("c1", cx));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.chat_notify("c1")),
+            ChatMode::Mentions
+        );
+        // The new mode is said and saved.
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, "Notify: when I am named");
+        until_true(cx, "the mode was saved", || {
+            service.settings_get().chat_notify.get("c1") == Some(&json!("mentions"))
+        });
+        // Round to the usual one, which is not kept.
+        for _ in 0..3 {
+            session.update(cx, |s, cx| s.next_chat_notify("c1", cx));
+        }
+        assert_eq!(
+            session.read_with(cx, |s, _| s.chat_notify("c1")),
+            ChatMode::All
+        );
+        until_true(cx, "the mode was taken out", || {
+            service.settings_get().chat_notify.is_empty()
+        });
+    }
+
+    #[gpui::test]
+    fn a_chat_is_exported_to_the_file_the_user_names(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let out = f.root.path().join("exported");
+        std::fs::create_dir_all(&out).unwrap();
+        for (id, text) in [
+            ("x1", "first words"),
+            ("x2", "taken out here"),
+            ("x3", "<last>"),
+        ] {
+            service
+                .history_upsert(
+                    "c1",
+                    &json!({"id": id, "chatID": "c1", "timestamp": 1_796_116_500_000i64,
+                            "senderName": "Sam", "text": text}),
+                )
+                .unwrap();
+        }
+        session.update(cx, |s, cx| s.delete_message_here("x2", cx));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let choose = |session: &gpui::Entity<Session>,
+                      cx: &mut TestAppContext,
+                      to: Option<std::path::PathBuf>| {
+            let asked = asked.clone();
+            session.update(cx, |s, cx| {
+                s.dismiss_toast(cx);
+                s.set_save_chooser(move |_, name, _| {
+                    asked.borrow_mut().push(name.to_owned());
+                    gpui::Task::ready(to.clone())
+                });
+                s.export_chat("c1", cx);
+            });
+        };
+        // As text.
+        choose(&session, cx, Some(out.join("mine.txt")));
+        until(cx, &session, |s| s.toast().is_some());
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(
+            (toast.text.as_str(), toast.error),
+            ("Exported 2 messages to mine.txt", false)
+        );
+        let text = std::fs::read_to_string(out.join("mine.txt")).unwrap();
+        assert!(text.contains("Sam: first words"), "{text}");
+        assert!(text.contains("Sam: <last>"));
+        assert!(!text.contains("taken out here"));
+        assert!(asked.borrow()[0].ends_with(".html"), "{:?}", asked.borrow());
+        // As a page.
+        choose(&session, cx, Some(out.join("mine.html")));
+        until(cx, &session, |s| s.toast().is_some());
+        let page = std::fs::read_to_string(out.join("mine.html")).unwrap();
+        assert!(page.starts_with("<!DOCTYPE html>"));
+        assert!(page.contains("&lt;last&gt;"));
+        // A dialog that is cancelled writes nothing and says nothing.
+        choose(&session, cx, None);
+        until(cx, &session, |_| asked.borrow().len() == 3);
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.toast().is_none()));
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        // A place that cannot be written is said, as an error.
+        choose(
+            &session,
+            cx,
+            Some(out.join("no").join("such").join("x.txt")),
+        );
+        until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
+        // A chat with nothing stored is not asked about.
+        session.update(cx, |s, cx| {
+            s.dismiss_toast(cx);
+            s.export_chat("c2", cx);
+        });
+        until(cx, &session, |s| s.toast().is_some());
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, crate::model::export::NOTHING);
+        assert_eq!(asked.borrow().len(), 4);
     }
 
     #[gpui::test]

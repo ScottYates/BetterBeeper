@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod chat_actions;
 pub mod composer;
 pub mod download;
+pub mod export;
 pub mod format;
 pub mod gif;
 pub mod go_to_date;

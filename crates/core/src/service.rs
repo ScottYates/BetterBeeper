@@ -1043,6 +1043,14 @@ impl Service {
         self.inner.history.newer_than(chat_id, message_id)
     }
 
+    /// Every stored message of the chat, oldest first.
+    pub fn history_all(&self, chat_id: &str) -> Result<Vec<Message>> {
+        if chat_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.inner.history.all(chat_id)
+    }
+
     /// The oldest stored message of the chat at this moment or after
     /// it.
     pub fn history_first_at_or_after(&self, chat_id: &str, ts: i64) -> Result<Option<String>> {

@@ -93,6 +93,7 @@ fn a_store_with_no_file_reads_as_the_defaults() {
     assert_eq!(fresh.viewer_bounds, None);
     assert!(fresh.mute_until.is_empty());
     assert!(!fresh.start_with_windows);
+    assert!(fresh.chat_notify.is_empty());
     assert!(!fresh.drag_scroll_reversed);
     assert!(!fresh.compact_density);
     assert!(!fresh.minimize_to_tray);
@@ -134,6 +135,7 @@ fn every_default_is_written_out_by_name() {
             "playerBounds",
             "viewerBounds",
             "muteUntil",
+            "chatNotify",
             "startWithWindows",
             "dragScrollReversed",
             "dragScrollSpeed",

@@ -166,6 +166,8 @@ pub fn of_network(rows: Vec<ChatRow>, network: Option<&str>) -> Vec<ChatRow> {
     }
 }
 
+use crate::model::notify::ChatMode;
+
 pub const NETWORKS_TIP: &str = "Show only the chats of this network";
 
 /// What the menu of a chat's row does.
@@ -176,13 +178,17 @@ pub enum RowAction {
     Mute,
     /// Mutes for so many hours. Offered for a chat that is not muted.
     MuteHours(u32),
+    /// Goes to the next of the chat's notification modes.
+    Notify,
     Archive,
     MarkUnread,
+    /// Writes the chat's stored messages to a file.
+    Export,
 }
 
 /// The menu of a chat's row, opened with the right button. The words are
 /// those of the buttons in the chat's header.
-pub fn row_menu(state: &State, chat: &Chat) -> Vec<(&'static str, RowAction)> {
+pub fn row_menu(state: &State, chat: &Chat, notify: ChatMode) -> Vec<(&'static str, RowAction)> {
     use crate::model::chat_actions::{UNREAD_TIP, archive_button, mute_button, pin_button};
     let mut menu = vec![
         (pin_button(state.is_pinned(chat)).tip, RowAction::Pin),
@@ -196,11 +202,13 @@ pub fn row_menu(state: &State, chat: &Chat) -> Vec<(&'static str, RowAction)> {
         );
     }
     menu.extend([
+        (notify.label(), RowAction::Notify),
         (
             archive_button(state.is_archived(chat)).tip,
             RowAction::Archive,
         ),
         (UNREAD_TIP, RowAction::MarkUnread),
+        (crate::model::export::LABEL, RowAction::Export),
     ]);
     menu
 }
@@ -528,7 +536,7 @@ mod tests {
             {"id": "b", "title": "B", "isMuted": true, "isArchived": true},
         ]));
         let labels = |state: &State, id: &str| -> Vec<&'static str> {
-            row_menu(state, state.chat(id).unwrap())
+            row_menu(state, state.chat(id).unwrap(), ChatMode::All)
                 .into_iter()
                 .map(|(label, _)| label)
                 .collect()
@@ -540,8 +548,10 @@ mod tests {
                 "Mute notifications",
                 "Mute for 1 hour",
                 "Mute for 8 hours",
+                "Notify: every message",
                 "Archive chat",
-                "Mark as unread"
+                "Mark as unread",
+                "Export chat\u{2026}"
             ]
         );
         state.set_pinned("b", true);
@@ -550,12 +560,14 @@ mod tests {
             [
                 "Unpin from top",
                 "Unmute notifications",
+                "Notify: every message",
                 "Move back to inbox",
-                "Mark as unread"
+                "Mark as unread",
+                "Export chat\u{2026}"
             ]
         );
         assert_eq!(
-            row_menu(&state, state.chat("a").unwrap())
+            row_menu(&state, state.chat("a").unwrap(), ChatMode::All)
                 .into_iter()
                 .map(|(_, action)| action)
                 .collect::<Vec<_>>(),
@@ -564,10 +576,22 @@ mod tests {
                 RowAction::Mute,
                 RowAction::MuteHours(1),
                 RowAction::MuteHours(8),
+                RowAction::Notify,
                 RowAction::Archive,
-                RowAction::MarkUnread
+                RowAction::MarkUnread,
+                RowAction::Export
             ]
         );
+        // The entry for notifications says the mode the chat is in.
+        let said = |mode| {
+            row_menu(&state, state.chat("a").unwrap(), mode)
+                .into_iter()
+                .find(|(_, action)| *action == RowAction::Notify)
+                .unwrap()
+                .0
+        };
+        assert_eq!(said(ChatMode::All), "Notify: every message");
+        assert_eq!(said(ChatMode::Mentions), "Notify: when I am named");
     }
 
     #[test]

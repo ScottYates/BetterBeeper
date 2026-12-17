@@ -625,6 +625,8 @@ impl Sidebar {
             RowAction::MuteHours(hours) => session.mute_for(&id, hours, cx),
             RowAction::Archive => session.archive_from_list(&id, cx),
             RowAction::MarkUnread => session.mark_unread(&id, cx),
+            RowAction::Notify => session.next_chat_notify(&id, cx),
+            RowAction::Export => session.export_chat(&id, cx),
         });
     }
 
@@ -1416,22 +1418,25 @@ impl Render for Sidebar {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.close_row_menu(cx);
                 }))
-                .children(row_menu(session.state(), chat).into_iter().enumerate().map(
-                    |(n, (label, action))| {
-                        div()
-                            .id(("row-menu", n))
-                            .debug_selector(move || format!("row-menu-{n}"))
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(t.bg_hover)))
-                            .child(label)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.choose_row(action, cx)),
-                            )
-                    },
-                ));
+                .children(
+                    row_menu(session.state(), chat, session.chat_notify(&chat.id))
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, (label, action))| {
+                            div()
+                                .id(("row-menu", n))
+                                .debug_selector(move || format!("row-menu-{n}"))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color(t.bg_hover)))
+                                .child(label)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.choose_row(action, cx)),
+                                )
+                        }),
+                );
             Some(
                 gpui::deferred(
                     gpui::anchored()

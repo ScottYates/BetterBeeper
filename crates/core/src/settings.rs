@@ -53,6 +53,9 @@ fn defaults() -> Map<String, Value> {
         // When a chat that was muted for a time is unmuted again: chat
         // id to the moment, in milliseconds since 1970.
         "muteUntil": {},
+        // What a chat notifies of, where that is not everything: chat id
+        // to "mentions", "quiet" or "off".
+        "chatNotify": {},
         // Start the app when the user signs in to Windows.
         "startWithWindows": false,
         // Scrolling a list by holding the right mouse button and dragging.
@@ -107,6 +110,7 @@ pub struct Settings {
     pub viewer_bounds: Option<Value>,
     pub mute_until: Map<String, Value>,
     pub start_with_windows: bool,
+    pub chat_notify: Map<String, Value>,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -161,6 +165,7 @@ impl Settings {
             viewer_bounds: nullable(take("viewerBounds")),
             mute_until: pick(take("muteUntil")),
             start_with_windows: pick(take("startWithWindows")),
+            chat_notify: pick(take("chatNotify")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

@@ -782,6 +782,25 @@ fn the_first_message_at_or_after_a_moment_is_found() {
 }
 
 #[test]
+fn every_stored_message_of_a_chat_can_be_read_oldest_first() {
+    let (_dir, store) = open();
+    let rows: Vec<Value> = (0..120)
+        .rev()
+        .map(|n| msg(&format!("m{n:03}"), 1000 + n, "x"))
+        .collect();
+    store.upsert_messages("c", &rows, None).unwrap();
+    store
+        .upsert_messages("other", &[msg("o1", 5, "y")], None)
+        .unwrap();
+    let all = store.all("c").unwrap();
+    assert_eq!(all.len(), 120);
+    assert_eq!(all[0].id, "m000");
+    assert_eq!(all[119].id, "m119");
+    assert!(all.windows(2).all(|pair| pair[0].ts() <= pair[1].ts()));
+    assert!(store.all("nobody").unwrap().is_empty());
+}
+
+#[test]
 fn a_stored_message_knows_how_many_are_newer() {
     let (_dir, store) = open();
     let rows: Vec<Value> = (0..30)
