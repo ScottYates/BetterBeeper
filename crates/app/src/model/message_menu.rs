@@ -5,7 +5,7 @@
 //! `composer-edit.js`.
 
 use bb_core::composer_edit_rules::{ChatRefusal, Refusal, is_editable_message};
-use bb_core::entities::{clip_text, decode_entities};
+use bb_core::entities::clip_text;
 use bb_core::model::{Chat, Message};
 use bb_core::share::can_share;
 
@@ -121,13 +121,13 @@ pub const CANCEL_EDIT_TIP: &str = "Cancel edit";
 
 /// The text of a message as a person reads it.
 pub fn plain_text(message: &Message) -> String {
-    decode_entities(message.text.as_deref().unwrap_or_default())
+    bb_core::rich_text::readable(message.text.as_deref().unwrap_or_default())
 }
 
 /// The line over the box while replying.
 pub fn reply_preview(message: &Message) -> String {
     let text = match message.text.as_deref() {
-        Some(text) if !text.is_empty() => decode_entities(text),
+        Some(text) if !text.is_empty() => bb_core::rich_text::readable_line(text),
         _ => message.type_.clone().unwrap_or_default(),
     };
     format!("Replying to: {}", clip_text(&text, 120))

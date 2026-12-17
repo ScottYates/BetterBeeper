@@ -771,6 +771,29 @@ pub fn plain_text(rich: &RichText) -> String {
     lines.join("\n")
 }
 
+/// A message body as a person reads it, without its styling: a body
+/// written as HTML gives its words, a block to a line, and any other
+/// body has its character references resolved.
+pub fn readable(text: &str) -> String {
+    if looks_like_html(text) {
+        plain_text(&from_html(text))
+    } else {
+        decode_entities(text)
+    }
+}
+
+/// `readable`, on one line: for the chat list, a quote, a notification.
+pub fn readable_line(text: &str) -> String {
+    if looks_like_html(text) {
+        readable(text)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        decode_entities(text)
+    }
+}
+
 #[cfg(test)]
 #[path = "rich_text_tests.rs"]
 mod tests;

@@ -100,7 +100,7 @@ fn preview_line_for(message: &Message) -> String {
         return "Message deleted".to_owned();
     }
     if let Some(text) = message.text.as_deref().filter(|t| !t.is_empty()) {
-        return decode_entities(text);
+        return crate::rich_text::readable_line(text);
     }
     if let Some(first) = message.attachments.first() {
         let name = first

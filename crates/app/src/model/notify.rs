@@ -354,7 +354,8 @@ pub fn toast_for(
     match mode {
         ChatMode::Mentions => {
             let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
-            names_me(text, me).then_some(toast)
+            // The words alone: a name inside a tag is no mention.
+            names_me(&bb_core::rich_text::readable_line(text), me).then_some(toast)
         }
         ChatMode::Quiet => {
             toast.silent = true;

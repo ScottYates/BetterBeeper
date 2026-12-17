@@ -219,7 +219,8 @@ where
 {
     written(messages, gone)
         .filter_map(|m| {
-            let text = m.text.clone().unwrap_or_default();
+            // As a person reads it: a body written as HTML is its words.
+            let text = bb_core::rich_text::readable(m.text.as_deref().unwrap_or_default());
             let files: Vec<FileLine> = m
                 .attachments
                 .iter()
@@ -573,9 +574,14 @@ mod tests {
         ]));
         let page = html("t", &bad, &[], &Utc, T, &Pictures::new());
         assert!(page.contains("&lt;b&gt;Eve&lt;/b&gt;"));
-        assert!(
-            page.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;q&quot;")
-        );
+        // A text written as HTML is read as such: its script is not
+        // among its words. What is left is escaped.
+        assert!(page.contains("&amp; &quot;q&quot;"));
+        let plain = messages(json!([
+            {"id": "1", "timestamp": T, "senderName": "Eve", "text": "1 < 2 & it's \"so\""},
+        ]));
+        let page2 = html("t", &plain, &[], &Utc, T, &Pictures::new());
+        assert!(page2.contains("1 &lt; 2 &amp; it&#39;s &quot;so&quot;"));
         assert!(page.contains("File: &lt;img src=x&gt;.png"));
         assert!(!page.contains("<script"));
         assert!(!page.contains("<img"));
@@ -801,6 +807,24 @@ mod tests {
         assert!(!page.contains("<script"));
         assert!(
             page.contains("src=\"a%22%3E%3Cscript%3Ex%3C/script%3E%20%23%3F%25_files/0001.png\"")
+        );
+    }
+
+    #[test]
+    fn a_text_written_as_html_is_exported_as_its_words() {
+        let rich = messages(json!([
+            {"id": "1", "timestamp": T, "senderName": "Sam",
+             "text": "first<br>second <b>bold</b> &amp; more"},
+        ]));
+        let out = text("Sam", &rich, &[], &Utc, T, &Pictures::new());
+        assert!(
+            out.contains("[09:15] Sam: first\n        second bold & more\n"),
+            "{out}"
+        );
+        let page = html("Sam", &rich, &[], &Utc, T, &Pictures::new());
+        assert!(
+            page.contains("<div class=\"text\">first\nsecond bold &amp; more</div>"),
+            "{page}"
         );
     }
 

@@ -493,6 +493,20 @@ fn the_preview_line_is_the_text_as_written() {
         line(json!({"id": "m", "attachments": [{}]})),
         "\u{1F4CE} Attachment"
     );
+    // A text written as HTML is shown as its words, on one line.
+    assert_eq!(
+        line(json!({"id": "m", "text": "first line<br>second <b>bold</b> &amp; more<br/>"})),
+        "first line second bold & more"
+    );
+    assert_eq!(
+        line(json!({"id": "m", "text": "<p>one</p><p>two</p>"})),
+        "one two"
+    );
+    // A less-than sign that starts no tag is left as it is.
+    assert_eq!(
+        line(json!({"id": "m", "text": "3 < 4 and a<b"})),
+        "3 < 4 and a<b"
+    );
     assert_eq!(line(json!({"id": "m", "type": "STICKER"})), "sticker");
     assert_eq!(line(json!({"id": "m", "type": "TEXT"})), "");
     assert_eq!(state.chat_preview_text(&chat(json!({"id": "c"}))), "");

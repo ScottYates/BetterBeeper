@@ -3960,7 +3960,7 @@ mod tests {
         for (id, text) in [
             ("x1", "first words"),
             ("x2", "taken out here"),
-            ("x3", "<last>"),
+            ("x3", "1 < 2"),
         ] {
             service
                 .history_upsert(
@@ -4041,7 +4041,7 @@ mod tests {
         assert!(!out.join("cat.png").exists() && !f.root.path().join("cat.png").exists());
         let text = std::fs::read_to_string(out.join("mine.txt")).unwrap();
         assert!(text.contains("Sam: first words"), "{text}");
-        assert!(text.contains("Sam: <last>"));
+        assert!(text.contains("Sam: 1 < 2"));
         assert!(!text.contains("taken out here"));
         assert!(text.contains("    + file: ../cat.png (saved as mine_files/0001.png)"));
         assert!(text.contains("    + file: ../evil.png\n"));
@@ -4056,7 +4056,7 @@ mod tests {
         assert!(page.contains("<img src=\"mine_files/0001.png\" alt=\"../cat.png\""));
         assert!(page.contains("File: ../evil.png</div>"));
         assert_eq!(beside("mine_files"), ["0001.png"]);
-        assert!(page.contains("&lt;last&gt;"));
+        assert!(page.contains("1 &lt; 2"));
         // With the setting, the pictures are written into the page and
         // no folder is made. A text file still gets its folder.
         let mut patch = serde_json::Map::new();

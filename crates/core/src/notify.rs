@@ -50,7 +50,12 @@ pub fn notification_body(entry: &Message, preview_mode: &str) -> String {
 
     let text = entry.text.as_deref().unwrap_or("").trim();
     let what = if !text.is_empty() {
-        text.to_owned()
+        // A body written as HTML is shown as its words.
+        if crate::rich_text::looks_like_html(text) {
+            crate::rich_text::readable_line(text)
+        } else {
+            text.to_owned()
+        }
     } else if !entry.attachments.is_empty() {
         let count = entry.attachments.len();
         format!("{count} attachment{}", if count > 1 { "s" } else { "" })

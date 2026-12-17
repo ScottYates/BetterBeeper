@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use bb_core::bridge_placeholder::split_bridge_placeholder;
-use bb_core::entities::{clip_text, decode_entities};
+use bb_core::entities::clip_text;
 use bb_core::jsstr::utf16_prefix;
 use bb_core::media_kind::{MediaKind, media_kind};
 use bb_core::model::{Attachment, Chat, Message, parse_date};
@@ -498,7 +498,7 @@ fn reply_of(message: &Message, by_id: &HashMap<&str, &Message>) -> Option<ReplyQ
         None => "Original message".to_owned(),
         Some(m) => {
             let split = split_bridge_placeholder(m.text.as_deref().unwrap_or(""));
-            let words = decode_entities(&split.text)
+            let words = bb_core::rich_text::readable(&split.text)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
