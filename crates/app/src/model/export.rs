@@ -14,6 +14,12 @@ pub const NOTHING: &str = "Nothing of this chat is stored on this device yet";
 /// Said when the file could not be written and the system gave no words.
 pub const FAILED: &str = "The chat could not be exported";
 
+/// The setting for pictures inside the page.
+pub const INLINE_KEY: &str = "exportPicturesInline";
+pub const INLINE_LABEL: &str = "Put pictures inside an exported page";
+pub const INLINE_HINT: &str = "An exported HTML page then holds the chat's pictures itself and \
+needs no folder beside it. The file is larger. A text export still saves them in a folder.";
+
 /// The two forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -88,6 +94,34 @@ pub struct Saved {
     pub path: String,
     /// Whether a browser draws this kind. One it does not is linked.
     pub drawn: bool,
+    /// The picture is in the page itself: `path` is then what
+    /// `data_address` gave for it, and no file is beside the page.
+    pub inside: bool,
+}
+
+/// A picture as an address that holds the picture itself.
+pub fn data_address(ending: &str, bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    let kind = if ending == "jpg" { "jpeg" } else { ending };
+    format!(
+        "data:image/{kind};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// Whether an address is one `data_address` gives: a picture's kind in
+/// small letters and nothing after it but the letters of base64.
+fn is_data_address(address: &str) -> bool {
+    address
+        .strip_prefix("data:image/")
+        .and_then(|rest| rest.split_once(";base64,"))
+        .is_some_and(|(kind, data)| {
+            !kind.is_empty()
+                && kind.bytes().all(|b| b.is_ascii_lowercase())
+                && data
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        })
 }
 
 /// The saved pictures, by the message's id and the attachment's place
@@ -346,14 +380,27 @@ where
         }
         for file in &line.files {
             let name = escape(&file.name);
+            // A picture inside the page is written as its own address.
+            // One that does not read as such is treated as a place.
+            let place = |saved: &Saved| {
+                if saved.inside && is_data_address(&saved.path) {
+                    saved.path.clone()
+                } else {
+                    address(&saved.path)
+                }
+            };
             match &file.saved {
                 Some(saved) if saved.drawn => out.push_str(&format!(
                     "<div class=\"pic\"><img src=\"{}\" alt=\"{name}\" loading=\"lazy\"></div>",
-                    address(&saved.path)
+                    place(saved)
+                )),
+                Some(saved) if saved.inside => out.push_str(&format!(
+                    "<div class=\"file\">File: <a href=\"{}\" download=\"{name}\">{name}</a></div>",
+                    place(saved)
                 )),
                 Some(saved) => out.push_str(&format!(
                     "<div class=\"file\">File: <a href=\"{}\">{name}</a></div>",
-                    address(&saved.path)
+                    place(saved)
                 )),
                 None => out.push_str(&format!("<div class=\"file\">File: {name}</div>")),
             }
@@ -582,6 +629,7 @@ mod tests {
         Saved {
             path: format!("Sam & co_files/{n:04}.png"),
             drawn: true,
+            inside: false,
         }
     }
 
@@ -594,6 +642,7 @@ mod tests {
             Saved {
                 path: "Sam & co_files/0002.heic".to_owned(),
                 drawn: false,
+                inside: false,
             },
         );
         let page = html("Sam", &some(), &[], &Utc, T, &pictures);
@@ -687,6 +736,57 @@ mod tests {
     }
 
     #[test]
+    fn pictures_can_be_written_into_the_page_itself() {
+        assert_eq!(
+            data_address("png", b"any bytes?>"),
+            "data:image/png;base64,YW55IGJ5dGVzPz4="
+        );
+        assert_eq!(data_address("jpg", b""), "data:image/jpeg;base64,");
+        assert_eq!(data_address("heic", b"a"), "data:image/heic;base64,YQ==");
+        let mut pictures = Pictures::new();
+        pictures.insert(
+            ("3".to_owned(), 0),
+            Saved {
+                path: data_address("png", b"any bytes?>"),
+                drawn: true,
+                inside: true,
+            },
+        );
+        pictures.insert(
+            ("3".to_owned(), 1),
+            Saved {
+                path: data_address("heic", b"a"),
+                drawn: false,
+                inside: true,
+            },
+        );
+        let page = html("Sam", &some(), &[], &Utc, T, &pictures);
+        assert!(page.contains(
+            "<img src=\"data:image/png;base64,YW55IGJ5dGVzPz4=\" alt=\"photo.jpg\" loading=\"lazy\">"
+        ));
+        // A kind browsers do not draw can be saved out of the page.
+        assert!(page.contains(
+            "File: <a href=\"data:image/heic;base64,YQ==\" download=\"video\">video</a>"
+        ));
+        for word in ["<script", "http://", "https://"] {
+            assert!(!page.contains(word), "{word}");
+        }
+        // An address marked as inside that is not one of ours is not
+        // written as it stands.
+        pictures.insert(
+            ("3".to_owned(), 0),
+            Saved {
+                path: "javascript:alert(1)\"><script>".to_owned(),
+                drawn: true,
+                inside: true,
+            },
+        );
+        let page = html("Sam", &some(), &[], &Utc, T, &pictures);
+        assert!(!page.contains("javascript:alert(1)\""));
+        assert!(!page.contains("<script"));
+    }
+
+    #[test]
     fn a_folder_name_cannot_break_out_of_the_page() {
         let mut pictures = Pictures::new();
         pictures.insert(
@@ -694,6 +794,7 @@ mod tests {
             Saved {
                 path: "a\"><script>x</script> #?%_files/0001.png".to_owned(),
                 drawn: true,
+                inside: false,
             },
         );
         let page = html("Sam", &some(), &[], &Utc, T, &pictures);

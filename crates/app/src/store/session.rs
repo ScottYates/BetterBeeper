@@ -2590,6 +2590,7 @@ impl Session {
         let gone = self.state.deleted_list().to_vec();
         let chooser = self.save_chooser.clone();
         let backend = self.backend.clone();
+        let inline_wanted = self.settings.export_pictures_inline;
         let (epoch, asked) = (self.epoch, chat_id.to_owned());
         let read = self
             .backend
@@ -2632,7 +2633,21 @@ impl Session {
                     // The pictures first, into a folder beside the file.
                     let wanted = export::wanted(&messages, &gone);
                     let folder = export::folder_name(&destination);
-                    let dir = destination.with_file_name(&folder);
+                    // Inside the page, when the setting says so and the
+                    // file is a page. They are then fetched to a folder
+                    // of the app's own among the temporary files, which
+                    // is taken away again.
+                    let inline =
+                        inline_wanted && export::kind_of(&destination) == export::Kind::Html;
+                    let dir = if inline {
+                        std::env::temp_dir().join(format!(
+                            "BetterBeeperRust-export-{}-{}",
+                            std::process::id(),
+                            chrono::Utc::now().timestamp_millis()
+                        ))
+                    } else {
+                        destination.with_file_name(&folder)
+                    };
                     let mut pictures = export::Pictures::new();
                     let mut made = Ok(());
                     if !wanted.is_empty() {
@@ -2666,6 +2681,9 @@ impl Session {
                                 .read_with(cx, |this, _| this.epoch == epoch)
                                 .unwrap_or(false);
                             if !still {
+                                if inline {
+                                    let _ = std::fs::remove_dir(&dir);
+                                }
                                 return;
                             }
                             let fetching = dir.join(format!("{:04}.fetching", number + 1));
@@ -2697,12 +2715,19 @@ impl Session {
                                         })
                                         .flatten();
                                     let kept = kind.and_then(|(ending, drawn)| {
+                                        if inline {
+                                            return std::fs::read(&fetching).ok().map(|bytes| {
+                                                (export::data_address(ending, &bytes), drawn)
+                                            });
+                                        }
                                         let name = export::picture_name(number + 1, ending);
                                         std::fs::rename(&fetching, dir.join(&name))
                                             .ok()
                                             .map(|()| (name, drawn))
                                     });
-                                    if kept.is_none() {
+                                    // Its own fetched copy goes when it
+                                    // is in the page or is no picture.
+                                    if kept.is_none() || inline {
                                         let _ = std::fs::remove_file(&fetching);
                                     }
                                     kept
@@ -2712,12 +2737,21 @@ impl Session {
                                 pictures.insert(
                                     key,
                                     export::Saved {
-                                        path: format!("{folder}/{name}"),
+                                        path: if inline {
+                                            name
+                                        } else {
+                                            format!("{folder}/{name}")
+                                        },
                                         drawn,
+                                        inside: inline,
                                     },
                                 );
                             }
                         }
+                    }
+                    if inline && asked_for > 0 {
+                        // Empty by now; a folder that is not stays.
+                        let _ = std::fs::remove_dir(&dir);
                     }
                     let (saved, failed) = (pictures.len(), asked_for - pictures.len());
                     let to = destination.clone();
@@ -4023,9 +4057,49 @@ mod tests {
         assert!(page.contains("File: ../evil.png</div>"));
         assert_eq!(beside("mine_files"), ["0001.png"]);
         assert!(page.contains("&lt;last&gt;"));
+        // With the setting, the pictures are written into the page and
+        // no folder is made. A text file still gets its folder.
+        let mut patch = serde_json::Map::new();
+        patch.insert("exportPicturesInline".to_owned(), json!(true));
+        session.update(cx, |s, cx| s.save_settings(patch, cx));
+        until(cx, &session, |s| s.settings().export_pictures_inline);
+        choose(&session, cx, Some(out.join("whole.html")));
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text.starts_with("Exported"))
+        });
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(
+            toast.text,
+            "Exported 3 messages and 1 picture to whole.html. 2 pictures could not be saved"
+        );
+        let page = std::fs::read_to_string(out.join("whole.html")).unwrap();
+        assert!(page.contains(&format!(
+            "<img src=\"{}\" alt=\"../cat.png\"",
+            crate::model::export::data_address("png", &png)
+        )));
+        assert!(!out.join("whole_files").exists());
+        let left_over = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("BetterBeeperRust-export-{}-", std::process::id()))
+            })
+            .count();
+        assert_eq!(left_over, 0);
+        choose(&session, cx, Some(out.join("plain.txt")));
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text.starts_with("Exported"))
+        });
+        assert_eq!(beside("plain_files"), ["0001.png"]);
+        std::fs::remove_file(out.join("whole.html")).unwrap();
+        std::fs::remove_file(out.join("plain.txt")).unwrap();
+        std::fs::remove_dir_all(out.join("plain_files")).unwrap();
         // A dialog that is cancelled writes nothing and says nothing.
         choose(&session, cx, None);
-        until(cx, &session, |_| asked.borrow().len() == 3);
+        until(cx, &session, |_| asked.borrow().len() == 5);
         cx.run_until_parked();
         assert!(session.read_with(cx, |s, _| s.toast().is_none()));
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
@@ -4045,7 +4119,7 @@ mod tests {
         until(cx, &session, |s| s.toast().is_some());
         let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
         assert_eq!(toast.text, crate::model::export::NOTHING);
-        assert_eq!(asked.borrow().len(), 4);
+        assert_eq!(asked.borrow().len(), 6);
     }
 
     #[gpui::test]

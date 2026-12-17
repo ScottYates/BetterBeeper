@@ -71,6 +71,7 @@ pub struct Draft {
     pub compact: bool,
     pub tray: bool,
     pub autostart: bool,
+    pub export_inline: bool,
 }
 
 impl Draft {
@@ -102,6 +103,7 @@ impl Draft {
             compact: settings.compact_density,
             tray: settings.minimize_to_tray,
             autostart: settings.start_with_windows,
+            export_inline: settings.export_pictures_inline,
         }
     }
 
@@ -140,6 +142,10 @@ impl Draft {
         patch.insert(
             crate::model::autostart::KEY.into(),
             Value::from(self.autostart),
+        );
+        patch.insert(
+            crate::model::export::INLINE_KEY.into(),
+            Value::from(self.export_inline),
         );
         patch
     }
@@ -295,6 +301,17 @@ mod tests {
         draft.autostart = false;
         assert_eq!(draft.patch_since(&opened)["startWithWindows"], false);
         assert!(!Draft::from_settings(&Settings::default()).autostart);
+        // And for pictures inside an exported page.
+        let settings = Settings {
+            export_pictures_inline: true,
+            ..Settings::default()
+        };
+        let mut draft = Draft::from_settings(&settings);
+        assert!(draft.export_inline);
+        let opened = draft.clone();
+        draft.export_inline = false;
+        assert_eq!(draft.patch_since(&opened)["exportPicturesInline"], false);
+        assert!(!Draft::from_settings(&Settings::default()).export_inline);
     }
 
     #[test]
@@ -345,6 +362,7 @@ mod tests {
                 "compactDensity",
                 "dragScrollReversed",
                 "dragScrollSpeed",
+                "exportPicturesInline",
                 "markReadOnOpen",
                 "minimizeToTray",
                 "notifyEnabled",

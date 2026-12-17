@@ -106,6 +106,7 @@ publish; their tags stay.
 | rc.63 | Playback speed and hardware decoding in the player; HEIC and AVIF pictures drawn in the chat |
 | rc.64 | A notification choice for each chat; a chat exported to text or HTML |
 | rc.65 | Pictures in a chat export |
+| rc.66 | A setting to put pictures inside an exported page |
 
 ## Stage 3: composer
 
@@ -1848,3 +1849,17 @@ rc.65. Pictures in a chat export, asked for on 2026-12-17.
   with thousands of them.
 - The first lines of the unverified list still hold: the page was read
   as text in the tests, not opened in a browser.
+
+rc.66. Pictures inside an exported page, asked for on 2026-12-17.
+
+- Settings has "Put pictures inside an exported page", off at first
+  (`exportPicturesInline`). With it on, an HTML export holds each
+  picture in the page itself and makes no folder.
+- A text export still saves the pictures in the folder: a text file
+  cannot hold them.
+- The pictures are fetched to a folder of the app's own among the
+  temporary files, one at a time, and that folder is taken away.
+- HEIC is held in the page as a link that saves the file.
+- The page grows by about a third more than the pictures' own size,
+  and the whole page is built in memory before it is written. Not
+  measured on a chat with many large pictures.

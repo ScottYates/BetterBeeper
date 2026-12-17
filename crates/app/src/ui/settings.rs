@@ -594,6 +594,16 @@ impl Render for SettingsDialog {
                 )
             }))
             .children(cfg!(windows).then(|| hint(crate::model::autostart::HINT, &t)))
+            .child(check(
+                "export-pictures-inline",
+                draft.export_inline,
+                crate::model::export::INLINE_LABEL,
+                false,
+                &t,
+                cx,
+                |draft| draft.export_inline = !draft.export_inline,
+            ))
+            .child(hint(crate::model::export::INLINE_HINT, &t))
             .child(heading("Connection", &t))
             .child(hint(connection, &t))
             .child(

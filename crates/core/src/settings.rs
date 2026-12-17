@@ -56,6 +56,9 @@ fn defaults() -> Map<String, Value> {
         // What a chat notifies of, where that is not everything: chat id
         // to "mentions", "quiet" or "off".
         "chatNotify": {},
+        // An exported page holds the chat's pictures itself, not in a
+        // folder beside it.
+        "exportPicturesInline": false,
         // Start the app when the user signs in to Windows.
         "startWithWindows": false,
         // Scrolling a list by holding the right mouse button and dragging.
@@ -111,6 +114,7 @@ pub struct Settings {
     pub mute_until: Map<String, Value>,
     pub start_with_windows: bool,
     pub chat_notify: Map<String, Value>,
+    pub export_pictures_inline: bool,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -166,6 +170,7 @@ impl Settings {
             mute_until: pick(take("muteUntil")),
             start_with_windows: pick(take("startWithWindows")),
             chat_notify: pick(take("chatNotify")),
+            export_pictures_inline: pick(take("exportPicturesInline")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

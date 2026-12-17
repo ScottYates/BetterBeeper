@@ -16,6 +16,7 @@ name = "better-beeper-rust"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 better-beeper-core = { path = "../core" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
