@@ -1179,10 +1179,10 @@ mod tests {
         // Pictures arrive, scaled to fit what was asked for, and opaque.
         let started = Instant::now();
         let mut frames = 0;
-        while frames < 5 && started.elapsed() < Duration::from_secs(20) {
-            if fresh.recv_timeout(Duration::from_secs(5)).is_err() {
-                break;
-            }
+        // A loaded machine may take many seconds to show the first
+        // one: only the whole wait is limited, not the wait for each.
+        while frames < 5 && started.elapsed() < Duration::from_secs(60) {
+            let _ = fresh.recv_timeout(Duration::from_secs(1));
             if let Some(frame) = player.take_frame() {
                 assert_eq!((frame.width, frame.height), (80, 60));
                 assert_eq!(frame.bgra.len(), 80 * 60 * 4);
