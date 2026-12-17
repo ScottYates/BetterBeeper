@@ -878,63 +878,66 @@ impl Render for Sidebar {
                 )
                 .with_priority(1)
             });
+        // The heading names the view and is never cut short. When it and
+        // the buttons do not fit side by side (large text, a narrow
+        // list) the buttons go to a line of their own under it.
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap_x(px(6.))
+            .gap_y(px(4.))
             .justify_between()
             .pt(px(14.))
             .pb(px(10.))
             .pl(px(16.))
             .pr(px(12.))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("view-switch")
-                            .relative()
-                            .min_w_0()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(5.))
-                            .px(px(4.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(t.bg_hover)))
-                            .when_active(self.view_menu, color(t.bg_hover))
-                            .tooltip(|window, cx| Tooltip::new(VIEW_MENU_TIP).build(window, cx))
-                            .debug_selector(|| "view-switch".to_owned())
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(t.scaled(20.)))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(self.view.heading()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(t.scaled(11.)))
-                                    .text_color(color(t.text_faint))
-                                    .child("\u{25BE}"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx)))
-                            .children(view_menu),
-                    ),
+                div().flex_none().flex().items_center().gap(px(8.)).child(
+                    div()
+                        .id("view-switch")
+                        .relative()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(t.bg_hover)))
+                        .when_active(self.view_menu, color(t.bg_hover))
+                        .tooltip(|window, cx| Tooltip::new(VIEW_MENU_TIP).build(window, cx))
+                        .debug_selector(|| "view-switch".to_owned())
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(px(t.scaled(20.)))
+                                .font_weight(FontWeight::BOLD)
+                                .debug_selector(|| "view-heading".to_owned())
+                                .child(self.view.heading()),
+                        )
+                        .child(
+                            // Says that the heading opens a menu.
+                            div()
+                                .flex_none()
+                                .text_size(px(t.scaled(14.)))
+                                .text_color(color(t.text_dim))
+                                .child("\u{25BE}"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx)))
+                        .children(view_menu),
+                ),
             )
             .child(
                 div()
-                    // The buttons keep their room; the heading gives way.
+                    // The buttons keep their room, at the right.
                     .flex_none()
+                    .ml_auto()
                     .flex()
                     .items_center()
                     .gap(px(2.))
+                    .debug_selector(|| "header-buttons".to_owned())
                     .child(
                         div()
                             .id("open-search")
@@ -2019,6 +2022,73 @@ mod tests {
         draw(&mut vcx);
         assert!(vcx.debug_bounds("mark-all-read").is_none());
         assert!(!session.read_with(&vcx, |s, _| s.anything_unread()));
+    }
+
+    #[gpui::test]
+    fn the_chats_stay_listed_under_the_open_menu_and_the_heading_is_whole(cx: &mut TestAppContext) {
+        let (_f, _session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("chat-row-c1").is_some());
+        window
+            .update(&mut vcx, |sidebar, _, cx| {
+                sidebar.show_filters(cx);
+                sidebar.toggle_view_menu(cx);
+            })
+            .unwrap();
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("view-menu-Inbox").is_some());
+        assert!(
+            vcx.debug_bounds("chat-row-c1").is_some(),
+            "the list is gone"
+        );
+    }
+
+    /// With large text the heading and the buttons do not fit side by
+    /// side in a list of the usual width. The heading keeps its width
+    /// and the buttons go under it.
+    #[gpui::test]
+    fn the_heading_is_never_cut_short(cx: &mut TestAppContext) {
+        let (_f, _session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut vcx);
+        let usual = vcx.debug_bounds("view-heading").expect("the heading");
+        let buttons = vcx.debug_bounds("header-buttons").expect("the buttons");
+        // Side by side at the usual text size.
+        assert!(buttons.top() < usual.bottom());
+        // A list too narrow for both, as large text makes the usual one.
+        vcx.simulate_resize(gpui::size(px(200.), px(700.)));
+        window
+            .update(&mut vcx, |sidebar, _, cx| {
+                sidebar.set_view(View::Archive, cx)
+            })
+            .unwrap();
+        draw(&mut vcx);
+        let heading = vcx.debug_bounds("view-heading").expect("the heading");
+        let buttons = vcx.debug_bounds("header-buttons").expect("the buttons");
+        // Wider than "Inbox" was, for the longer word: not held to what
+        // the buttons left over.
+        assert!(
+            heading.size.width > usual.size.width,
+            "{heading:?} {usual:?}"
+        );
+        // The buttons are under it, inside the list.
+        assert!(buttons.top() >= heading.bottom(), "{buttons:?} {heading:?}");
+        assert!(buttons.right() <= px(200.));
     }
 
     #[gpui::test]

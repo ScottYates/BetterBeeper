@@ -432,11 +432,18 @@ pub fn run_with(
                     .detach();
                 }
                 if views {
+                    // Once the chats are listed, as a person would.
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
-                    sidebar.update(cx, |sidebar, cx| {
-                        sidebar.show_filters(cx);
-                        sidebar.toggle_view_menu(cx);
-                    });
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(4))
+                            .await;
+                        sidebar.update(cx, |sidebar, cx| {
+                            sidebar.show_filters(cx);
+                            sidebar.toggle_view_menu(cx);
+                        });
+                    })
+                    .detach();
                 }
                 if let Some(text) = filter {
                     let sidebar = shell.read(cx).main().read(cx).sidebar().clone();
