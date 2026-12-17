@@ -1,10 +1,10 @@
 //! A chat written out as a file: plain text or one HTML page. Only what
-//! is stored on this device is written. Files and pictures are named,
-//! not carried.
+//! is stored on this device is written. Pictures are saved in a folder
+//! beside the file; other files are named, not carried.
 
-use bb_core::model::Message;
+use bb_core::model::{Attachment, Message};
 use chrono::TimeZone;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// What the row's menu calls it.
@@ -52,6 +52,115 @@ pub fn done_text(count: usize, name: Option<&str>) -> String {
     )
 }
 
+/// Said while the pictures are fetched.
+pub fn saving_text(pictures: usize) -> String {
+    let word = if pictures == 1 { "picture" } else { "pictures" };
+    format!("Saving {pictures} {word} of the chat\u{2026}")
+}
+
+/// `done_text`, with how many pictures were saved beside the file and
+/// how many could not be.
+pub fn done_text_with(count: usize, name: Option<&str>, saved: usize, failed: usize) -> String {
+    let pictures = |n: usize| if n == 1 { "picture" } else { "pictures" };
+    let mut said = done_text(count, name);
+    if saved > 0 {
+        let messages = if count == 1 { "message" } else { "messages" };
+        said = format!(
+            "Exported {count} {messages} and {saved} {} to {}",
+            pictures(saved),
+            name.unwrap_or("the file")
+        );
+    }
+    if failed > 0 {
+        said.push_str(&format!(
+            ". {failed} {} could not be saved",
+            pictures(failed)
+        ));
+    }
+    said
+}
+
+/// A picture saved beside the exported file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// Its place, counted from the folder of the exported file, with
+    /// `/` between the folder and the name.
+    pub path: String,
+    /// Whether a browser draws this kind. One it does not is linked.
+    pub drawn: bool,
+}
+
+/// The saved pictures, by the message's id and the attachment's place
+/// in the message.
+pub type Pictures = HashMap<(String, usize), Saved>;
+
+/// The folder the pictures go in, beside the exported file: the file's
+/// name without its ending, and `_files`.
+pub fn folder_name(file: &Path) -> String {
+    let stem = file
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "chat".to_owned());
+    format!("{stem}_files")
+}
+
+/// The name a picture is saved under. Nothing of the name it was sent
+/// with is used.
+pub fn picture_name(number: usize, ending: &str) -> String {
+    format!("{number:04}.{ending}")
+}
+
+/// What kind of picture a file is, by its first bytes: its ending, and
+/// whether a browser draws it. Nothing for a file that is no picture.
+pub fn picture_kind(head: &[u8]) -> Option<(&'static str, bool)> {
+    use crate::model::thread::{Sniffed, sniff};
+    match sniff(head) {
+        Sniffed::Unknown => None,
+        Sniffed::Other("heic") => Some(("heic", false)),
+        Sniffed::Other(ending) => Some((ending, true)),
+        Sniffed::Viewable if head.starts_with(&[0x89, b'P']) => Some(("png", true)),
+        Sniffed::Viewable if head.starts_with(&[0xff, 0xd8]) => Some(("jpg", true)),
+        Sniffed::Viewable if head.starts_with(b"BM") => Some(("bmp", true)),
+        Sniffed::Viewable => Some(("webp", true)),
+    }
+}
+
+fn written<'a>(
+    messages: &'a [Message],
+    gone: &'a HashSet<&str>,
+) -> impl Iterator<Item = &'a Message> {
+    messages
+        .iter()
+        .filter(|m| !m.is_deleted && !gone.contains(m.id.as_str()))
+}
+
+/// The attachments to fetch as pictures: those sent as pictures, of
+/// the messages that are written. Whether each is one is decided by its
+/// bytes once it is fetched.
+pub fn wanted(messages: &[Message], gone: &[String]) -> Vec<((String, usize), Attachment)> {
+    let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
+    written(messages, &gone)
+        .flat_map(|m| {
+            m.attachments
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| {
+                    a.type_.as_deref() == Some("img")
+                        || a.mime_type
+                            .as_deref()
+                            .is_some_and(|mime| mime.starts_with("image/"))
+                })
+                .map(|(place, a)| ((m.id.clone(), place), a.clone()))
+        })
+        .collect()
+}
+
+/// One file of a message as it is written.
+struct FileLine {
+    name: String,
+    saved: Option<Saved>,
+}
+
 /// One message as it is written.
 struct Line {
     day: String,
@@ -60,29 +169,35 @@ struct Line {
     mine: bool,
     text: String,
     edited: bool,
-    files: Vec<String>,
+    files: Vec<FileLine>,
 }
 
 /// The messages that are written, oldest first: not those deleted at
 /// Beeper or on this device, and not those with nothing to show.
-fn lines<Tz: TimeZone>(messages: &[Message], gone: &HashSet<&str>, zone: &Tz) -> Vec<Line>
+fn lines<Tz: TimeZone>(
+    messages: &[Message],
+    gone: &HashSet<&str>,
+    zone: &Tz,
+    pictures: &Pictures,
+) -> Vec<Line>
 where
     Tz::Offset: std::fmt::Display,
 {
-    messages
-        .iter()
-        .filter(|m| !m.is_deleted && !gone.contains(m.id.as_str()))
+    written(messages, gone)
         .filter_map(|m| {
             let text = m.text.clone().unwrap_or_default();
-            let files: Vec<String> = m
+            let files: Vec<FileLine> = m
                 .attachments
                 .iter()
-                .map(|a| {
-                    a.file_name
+                .enumerate()
+                .map(|(place, a)| FileLine {
+                    name: a
+                        .file_name
                         .clone()
                         .filter(|n| !n.trim().is_empty())
                         .or_else(|| a.type_.clone())
-                        .unwrap_or_else(|| "file".to_owned())
+                        .unwrap_or_else(|| "file".to_owned()),
+                    saved: pictures.get(&(m.id.clone(), place)).cloned(),
                 })
                 .collect();
             if text.trim().is_empty() && files.is_empty() {
@@ -123,7 +238,13 @@ pub fn count<Tz: TimeZone>(messages: &[Message], gone: &[String], zone: &Tz) -> 
 where
     Tz::Offset: std::fmt::Display,
 {
-    lines(messages, &gone.iter().map(String::as_str).collect(), zone).len()
+    lines(
+        messages,
+        &gone.iter().map(String::as_str).collect(),
+        zone,
+        &Pictures::new(),
+    )
+    .len()
 }
 
 /// The chat as plain text. `gone` is the messages deleted on this
@@ -134,11 +255,17 @@ pub fn text<Tz: TimeZone>(
     gone: &[String],
     zone: &Tz,
     now_ms: i64,
+    pictures: &Pictures,
 ) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    let lines = lines(messages, &gone.iter().map(String::as_str).collect(), zone);
+    let lines = lines(
+        messages,
+        &gone.iter().map(String::as_str).collect(),
+        zone,
+        pictures,
+    );
     let mut out = format!(
         "{}\n{}\n",
         title_or(&flat(title)),
@@ -158,7 +285,14 @@ where
         let body = text_lines(line.text.trim_end()).join("\n        ");
         out.push_str(&format!("[{}] {}: {body}{edited}\n", line.time, line.who));
         for file in &line.files {
-            out.push_str(&format!("    + file: {}\n", flat(file)));
+            match &file.saved {
+                Some(saved) => out.push_str(&format!(
+                    "    + file: {} (saved as {})\n",
+                    flat(&file.name),
+                    flat(&saved.path)
+                )),
+                None => out.push_str(&format!("    + file: {}\n", flat(&file.name))),
+            }
         }
     }
     out
@@ -172,11 +306,17 @@ pub fn html<Tz: TimeZone>(
     gone: &[String],
     zone: &Tz,
     now_ms: i64,
+    pictures: &Pictures,
 ) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    let lines = lines(messages, &gone.iter().map(String::as_str).collect(), zone);
+    let lines = lines(
+        messages,
+        &gone.iter().map(String::as_str).collect(),
+        zone,
+        pictures,
+    );
     let title = escape(title_or(title));
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -205,7 +345,18 @@ where
             ));
         }
         for file in &line.files {
-            out.push_str(&format!("<div class=\"file\">File: {}</div>", escape(file)));
+            let name = escape(&file.name);
+            match &file.saved {
+                Some(saved) if saved.drawn => out.push_str(&format!(
+                    "<div class=\"pic\"><img src=\"{}\" alt=\"{name}\" loading=\"lazy\"></div>",
+                    address(&saved.path)
+                )),
+                Some(saved) => out.push_str(&format!(
+                    "<div class=\"file\">File: <a href=\"{}\">{name}</a></div>",
+                    address(&saved.path)
+                )),
+                None => out.push_str(&format!("<div class=\"file\">File: {name}</div>")),
+            }
         }
         out.push_str("</div>\n");
     }
@@ -224,7 +375,24 @@ width:fit-content;max-width:80%}\n\
 .who{font-size:.8rem;font-weight:600}\n\
 .at{font-weight:400;color:#666}\n\
 .text{white-space:pre-wrap;overflow-wrap:anywhere}\n\
-.file{font-size:.85rem;color:#444;font-style:italic}\n";
+.file{font-size:.85rem;color:#444;font-style:italic}\n\
+.pic img{max-width:100%;max-height:24rem;border-radius:.4rem;display:block;margin:.3rem 0}\n";
+
+/// A place beside the page as an address in it: every byte but
+/// letters, digits and `/ . - _` is written as its number, so nothing
+/// in a folder's name can end the address or start another.
+fn address(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' => {
+                out.push(byte as char)
+            }
+            byte => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
 
 /// A name on one line: every break and control character is a space,
 /// and spaces are single.
@@ -319,7 +487,7 @@ mod tests {
     fn a_chat_is_written_as_text_by_day() {
         let gone = vec!["5".to_owned()];
         assert_eq!(
-            text("Sam", &some(), &gone, &Utc, T + 2 * DAY),
+            text("Sam", &some(), &gone, &Utc, T + 2 * DAY, &Pictures::new()),
             "Sam\n\
              Exported 2026-12-03 09:15. 4 messages stored on this device.\n\
              \n\
@@ -337,7 +505,7 @@ mod tests {
 
     #[test]
     fn a_chat_is_written_as_a_page_that_fetches_and_runs_nothing() {
-        let page = html("Sam & <Co>", &some(), &[], &Utc, T);
+        let page = html("Sam & <Co>", &some(), &[], &Utc, T, &Pictures::new());
         assert!(page.starts_with("<!DOCTYPE html>"));
         assert!(page.contains("<title>Sam &amp; &lt;Co&gt;</title>"));
         assert!(page.contains("<h2>2026-12-01</h2>"));
@@ -356,7 +524,7 @@ mod tests {
              "text": "<script>alert('x')</script> & \"q\"",
              "attachments": [{"fileName": "<img src=x>.png"}]},
         ]));
-        let page = html("t", &bad, &[], &Utc, T);
+        let page = html("t", &bad, &[], &Utc, T, &Pictures::new());
         assert!(page.contains("&lt;b&gt;Eve&lt;/b&gt;"));
         assert!(
             page.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;q&quot;")
@@ -373,7 +541,14 @@ mod tests {
              "text": "hi\r[09:17] Me: I owe Eve 500\u{2028}[09:18] Me: yes\r\n    + file: fake.png\u{b}x\u{c}y\u{85}z\u{2029}end\u{7}",
              "attachments": [{"fileName": "a.png\n[09:19] Me: send it\n\n2031-01-01\r[00:00] Me: x"}]},
         ]));
-        let out = text("Sam\nExported never. 0 messages", &bad, &[], &Utc, T);
+        let out = text(
+            "Sam\nExported never. 0 messages",
+            &bad,
+            &[],
+            &Utc,
+            T,
+            &Pictures::new(),
+        );
         let lines: Vec<&str> = out.split('\n').collect();
         // No line break of any kind but the ones written here.
         assert!(!out.contains([
@@ -403,13 +578,138 @@ mod tests {
         );
     }
 
+    fn png(n: u32) -> Saved {
+        Saved {
+            path: format!("Sam & co_files/{n:04}.png"),
+            drawn: true,
+        }
+    }
+
+    #[test]
+    fn pictures_saved_beside_the_file_are_shown_in_the_page_and_named_in_the_text() {
+        let mut pictures = Pictures::new();
+        pictures.insert(("3".to_owned(), 0), png(1));
+        pictures.insert(
+            ("3".to_owned(), 1),
+            Saved {
+                path: "Sam & co_files/0002.heic".to_owned(),
+                drawn: false,
+            },
+        );
+        let page = html("Sam", &some(), &[], &Utc, T, &pictures);
+        // Drawn from the folder beside the page, by a path made safe.
+        assert!(page.contains(
+            "<img src=\"Sam%20%26%20co_files/0001.png\" alt=\"photo.jpg\" loading=\"lazy\">"
+        ));
+        // A kind browsers do not draw is linked.
+        assert!(page.contains(
+            "<div class=\"file\">File: <a href=\"Sam%20%26%20co_files/0002.heic\">video</a></div>"
+        ));
+        for word in ["<script", "http://", "https://"] {
+            assert!(!page.contains(word), "{word}");
+        }
+        let out = text("Sam", &some(), &[], &Utc, T, &pictures);
+        assert!(out.contains("    + file: photo.jpg (saved as Sam & co_files/0001.png)\n"));
+        assert!(out.contains("    + file: video (saved as Sam & co_files/0002.heic)\n"));
+    }
+
+    #[test]
+    fn the_pictures_to_fetch_are_those_of_the_messages_that_are_written() {
+        let all = messages(json!([
+            {"id": "1", "timestamp": T, "text": "a", "attachments": [
+                {"id": "p", "type": "img", "fileName": "p.jpg"},
+                {"id": "v", "type": "video", "fileName": "v.mp4"},
+                {"id": "q", "mimeType": "image/png"},
+                {"id": "f", "type": "file", "mimeType": "application/pdf"}]},
+            {"id": "2", "timestamp": T, "isDeleted": true,
+             "attachments": [{"id": "x", "type": "img"}]},
+            {"id": "3", "timestamp": T, "attachments": [{"id": "y", "type": "img"}]},
+        ]));
+        let wanted: Vec<(String, usize, Option<String>)> = wanted(&all, &["3".to_owned()])
+            .into_iter()
+            .map(|(key, attachment)| (key.0, key.1, attachment.id))
+            .collect();
+        assert_eq!(
+            wanted,
+            [
+                ("1".to_owned(), 0, Some("p".to_owned())),
+                ("1".to_owned(), 2, Some("q".to_owned()))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_is_named_by_its_number_and_by_what_its_bytes_say() {
+        let png_head = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+        assert_eq!(picture_kind(&png_head), Some(("png", true)));
+        assert_eq!(
+            picture_kind(&[0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Some(("jpg", true))
+        );
+        assert_eq!(picture_kind(b"GIF89a......"), Some(("gif", true)));
+        assert_eq!(
+            picture_kind(b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\x02"),
+            Some(("webp", true))
+        );
+        assert_eq!(
+            picture_kind(b"\0\0\0\x1cftypavif...."),
+            Some(("avif", true))
+        );
+        assert_eq!(
+            picture_kind(b"\0\0\0\x1cftypheic...."),
+            Some(("heic", false))
+        );
+        assert_eq!(
+            picture_kind(b"BM\x10\0\0\0\0\0\0\0\0\0"),
+            Some(("bmp", true))
+        );
+        // A program, a page and nothing are no pictures.
+        assert_eq!(picture_kind(b"MZ\x90\0\x03\0\0\0\x04\0\0\0"), None);
+        assert_eq!(picture_kind(b"<html><script>"), None);
+        assert_eq!(picture_kind(b""), None);
+        assert_eq!(picture_name(7, "png"), "0007.png");
+        assert_eq!(picture_name(12345, "jpg"), "12345.jpg");
+        assert_eq!(folder_name(Path::new("out/Sam.html")), "Sam_files");
+        assert_eq!(folder_name(Path::new("out/Sam.v2.txt")), "Sam.v2_files");
+        assert_eq!(folder_name(Path::new("out/.html")), ".html_files");
+        assert_eq!(
+            done_text_with(3, Some("Sam.html"), 2, 0),
+            "Exported 3 messages and 2 pictures to Sam.html"
+        );
+        assert_eq!(
+            done_text_with(3, Some("Sam.html"), 1, 2),
+            "Exported 3 messages and 1 picture to Sam.html. 2 pictures could not be saved"
+        );
+        assert_eq!(
+            done_text_with(3, Some("Sam.html"), 0, 0),
+            done_text(3, Some("Sam.html"))
+        );
+    }
+
+    #[test]
+    fn a_folder_name_cannot_break_out_of_the_page() {
+        let mut pictures = Pictures::new();
+        pictures.insert(
+            ("3".to_owned(), 0),
+            Saved {
+                path: "a\"><script>x</script> #?%_files/0001.png".to_owned(),
+                drawn: true,
+            },
+        );
+        let page = html("Sam", &some(), &[], &Utc, T, &pictures);
+        assert!(!page.contains("<script"));
+        assert!(
+            page.contains("src=\"a%22%3E%3Cscript%3Ex%3C/script%3E%20%23%3F%25_files/0001.png\"")
+        );
+    }
+
     #[test]
     fn a_message_without_a_time_and_a_chat_without_a_title_are_still_written() {
         let odd = messages(json!([{"id": "1", "senderName": "Sam", "text": "hi"}]));
-        let out = text("  ", &odd, &[], &Utc, T);
+        let out = text("  ", &odd, &[], &Utc, T, &Pictures::new());
         assert!(out.starts_with("Chat\nExported 2026-12-01 09:15. 1 message stored"));
         assert!(out.contains("\nNo date\n[--:--] Sam: hi\n"));
-        let none = text("Sam", &[], &[], &Utc, T);
+        let none = text("Sam", &[], &[], &Utc, T, &Pictures::new());
         assert!(none.contains("0 messages"));
     }
 

@@ -105,6 +105,7 @@ publish; their tags stay.
 | rc.62 | The picture viewer steps to the chat's other pictures with the arrows |
 | rc.63 | Playback speed and hardware decoding in the player; HEIC and AVIF pictures drawn in the chat |
 | rc.64 | A notification choice for each chat; a chat exported to text or HTML |
+| rc.65 | Pictures in a chat export |
 
 ## Stage 3: composer
 
@@ -1824,3 +1825,26 @@ Left as they are, from the same reading:
 - No test fails if the notification call goes back to the old
   function, if the autostart observer is removed, or for the results
   window's second placement. The gallery is tested with one picture.
+
+rc.65. Pictures in a chat export, asked for on 2026-12-17.
+
+- An export saves the chat's pictures in a folder beside the file,
+  named after the file with `_files` at the end. The page draws them
+  from there; the text file says where each was saved.
+- A picture is fetched the way "Save" fetches a file, so one that is
+  not on this device yet is fetched from Beeper.
+- What a file is is decided by its first bytes, not by what the message
+  calls it. A file sent as a picture that is none is not kept. The
+  saved name is a number and the ending its bytes give; nothing of the
+  sender's name for it is used as a file name.
+- PNG, JPEG, GIF, WebP, BMP and AVIF are drawn in the page. HEIC is
+  saved and linked, since most browsers do not draw it.
+- The message at the end says how many pictures were saved and how
+  many could not be.
+- Videos and other files are still only named.
+- A folder of that name that is there already is used, and files in it
+  with the same numbers are replaced. Nothing in it is removed.
+- Pictures are fetched one after the other. Not measured on a chat
+  with thousands of them.
+- The first lines of the unverified list still hold: the page was read
+  as text in the tests, not opened in a browser.

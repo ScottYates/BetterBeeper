@@ -2574,7 +2574,8 @@ impl Session {
     }
 
     /// Writes the chat's stored messages to a file the user names: text
-    /// for a name ending in .txt, one HTML page otherwise. A dialog that
+    /// for a name ending in .txt, one HTML page otherwise. Its pictures
+    /// go in a folder beside the file, named after it. A dialog that
     /// is cancelled writes nothing and says nothing.
     pub fn export_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         use crate::model::export;
@@ -2588,6 +2589,7 @@ impl Session {
             .unwrap_or_default();
         let gone = self.state.deleted_list().to_vec();
         let chooser = self.save_chooser.clone();
+        let backend = self.backend.clone();
         let (epoch, asked) = (self.epoch, chat_id.to_owned());
         let read = self
             .backend
@@ -2619,30 +2621,129 @@ impl Session {
                     Err(_) => Err(String::new()),
                 },
             };
-            let written = match chosen {
+            let destination = match chosen {
                 Ok(None) => return,
+                Ok(Some(destination)) => Ok(destination),
                 Err(error) => Err(error),
-                Ok(Some(destination)) => {
+            };
+            let written = match destination {
+                Err(error) => Err(error),
+                Ok(destination) => {
+                    // The pictures first, into a folder beside the file.
+                    let wanted = export::wanted(&messages, &gone);
+                    let folder = export::folder_name(&destination);
+                    let dir = destination.with_file_name(&folder);
+                    let mut pictures = export::Pictures::new();
+                    let mut made = Ok(());
+                    if !wanted.is_empty() {
+                        let said = this.update(cx, |this, cx| {
+                            this.say(export::saving_text(wanted.len()), false, cx)
+                        });
+                        if said.is_err() {
+                            return;
+                        }
+                        let dir = dir.clone();
+                        made = cx
+                            .background_executor()
+                            .spawn(async move {
+                                // Only the folder itself is made: a place
+                                // that is not there stays not there.
+                                match std::fs::create_dir(&dir) {
+                                    Err(error) if !dir.is_dir() => {
+                                        Err(format!("{}: {error}", export::FAILED))
+                                    }
+                                    _ => Ok(()),
+                                }
+                            })
+                            .await;
+                    }
+                    let asked_for = wanted.len();
+                    if made.is_ok() {
+                        for (number, (key, attachment)) in wanted.into_iter().enumerate() {
+                            // The account was left: nothing more of it
+                            // is fetched or written.
+                            let still = this
+                                .read_with(cx, |this, _| this.epoch == epoch)
+                                .unwrap_or(false);
+                            if !still {
+                                return;
+                            }
+                            let fetching = dir.join(format!("{:04}.fetching", number + 1));
+                            let fetched = backend
+                                .run({
+                                    let to = fetching.clone();
+                                    move |service| async move {
+                                        service.assets_save_to(&attachment, &to).await.is_ok()
+                                    }
+                                })
+                                .await
+                                .unwrap_or(false);
+                            let dir = dir.clone();
+                            let kept = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    // What it is, by its bytes. What is no
+                                    // picture is not kept.
+                                    let kind = fetched
+                                        .then(|| {
+                                            use std::io::Read as _;
+                                            let mut head = Vec::new();
+                                            std::fs::File::open(&fetching)
+                                                .and_then(|file| {
+                                                    file.take(64).read_to_end(&mut head)
+                                                })
+                                                .ok()
+                                                .and_then(|_| export::picture_kind(&head))
+                                        })
+                                        .flatten();
+                                    let kept = kind.and_then(|(ending, drawn)| {
+                                        let name = export::picture_name(number + 1, ending);
+                                        std::fs::rename(&fetching, dir.join(&name))
+                                            .ok()
+                                            .map(|()| (name, drawn))
+                                    });
+                                    if kept.is_none() {
+                                        let _ = std::fs::remove_file(&fetching);
+                                    }
+                                    kept
+                                })
+                                .await;
+                            if let Some((name, drawn)) = kept {
+                                pictures.insert(
+                                    key,
+                                    export::Saved {
+                                        path: format!("{folder}/{name}"),
+                                        drawn,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    let (saved, failed) = (pictures.len(), asked_for - pictures.len());
                     let to = destination.clone();
-                    cx.background_executor()
-                        .spawn(async move {
-                            let now = chrono::Utc::now().timestamp_millis();
-                            let zone = chrono::Local;
-                            let count = export::count(&messages, &gone, &zone);
-                            let body = match export::kind_of(&to) {
-                                export::Kind::Text => {
-                                    export::text(&title, &messages, &gone, &zone, now)
-                                }
-                                export::Kind::Html => {
-                                    export::html(&title, &messages, &gone, &zone, now)
-                                }
-                            };
-                            std::fs::write(&to, body)
-                                .map(|()| count)
-                                .map_err(|error| format!("{}: {error}", export::FAILED))
-                        })
-                        .await
-                        .map(|count| (count, destination))
+                    match made {
+                        Err(error) => Err(error),
+                        Ok(()) => cx
+                            .background_executor()
+                            .spawn(async move {
+                                let now = chrono::Utc::now().timestamp_millis();
+                                let zone = chrono::Local;
+                                let count = export::count(&messages, &gone, &zone);
+                                let body = match export::kind_of(&to) {
+                                    export::Kind::Text => export::text(
+                                        &title, &messages, &gone, &zone, now, &pictures,
+                                    ),
+                                    export::Kind::Html => export::html(
+                                        &title, &messages, &gone, &zone, now, &pictures,
+                                    ),
+                                };
+                                std::fs::write(&to, body)
+                                    .map(|()| count)
+                                    .map_err(|error| format!("{}: {error}", export::FAILED))
+                            })
+                            .await
+                            .map(|count| (count, saved, failed, destination)),
+                    }
                 }
             };
             this.update(cx, |this, cx| {
@@ -2651,9 +2752,13 @@ impl Session {
                     return;
                 }
                 match written {
-                    Ok((count, destination)) => {
+                    Ok((count, saved, failed, destination)) => {
                         let name = destination.file_name().and_then(|name| name.to_str());
-                        this.say(export::done_text(count, name), false, cx);
+                        this.say(
+                            export::done_text_with(count, name, saved, failed),
+                            false,
+                            cx,
+                        );
                     }
                     Err(error) if !error.is_empty() => this.say(error, true, cx),
                     Err(_) => this.say(export::FAILED, true, cx),
@@ -3831,6 +3936,30 @@ mod tests {
                 )
                 .unwrap();
         }
+        // A message with a picture, a program sent as a picture, and a
+        // picture that is nowhere.
+        let media = f.root.path().join("BeeperTexts").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        png.extend_from_slice(b"the rest of a picture");
+        std::fs::write(media.join("cat.png"), &png).unwrap();
+        std::fs::write(
+            media.join("evil.png"),
+            b"MZ\x90\0\x03\0\0\0\x04\0\0\0 a program",
+        )
+        .unwrap();
+        let sent = |name: &str| {
+            json!({"id": name, "type": "img", "fileName": format!("../{name}"),
+                   "srcURL": media.join(name).to_string_lossy()})
+        };
+        service
+            .history_upsert(
+                "c1",
+                &json!({"id": "x4", "chatID": "c1", "timestamp": 1_796_116_600_000i64,
+                        "senderName": "Sam",
+                        "attachments": [sent("cat.png"), sent("evil.png"), sent("lost.png")]}),
+            )
+            .unwrap();
         session.update(cx, |s, cx| s.delete_message_here("x2", cx));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let choose = |session: &gpui::Entity<Session>,
@@ -3848,29 +3977,58 @@ mod tests {
         };
         // As text.
         choose(&session, cx, Some(out.join("mine.txt")));
-        until(cx, &session, |s| s.toast().is_some());
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text.starts_with("Exported"))
+        });
         let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
         assert_eq!(
             (toast.text.as_str(), toast.error),
-            ("Exported 2 messages to mine.txt", false)
+            (
+                "Exported 3 messages and 1 picture to mine.txt. 2 pictures could not be saved",
+                false
+            )
         );
+        // The picture is beside the file under a name of the app's
+        // own, and nothing else is: not the program, and nothing half
+        // written.
+        let beside = |folder: &str| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(out.join(folder))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(beside("mine_files"), ["0001.png"]);
+        assert_eq!(
+            std::fs::read(out.join("mine_files").join("0001.png")).unwrap(),
+            png
+        );
+        assert!(!out.join("cat.png").exists() && !f.root.path().join("cat.png").exists());
         let text = std::fs::read_to_string(out.join("mine.txt")).unwrap();
         assert!(text.contains("Sam: first words"), "{text}");
         assert!(text.contains("Sam: <last>"));
         assert!(!text.contains("taken out here"));
+        assert!(text.contains("    + file: ../cat.png (saved as mine_files/0001.png)"));
+        assert!(text.contains("    + file: ../evil.png\n"));
         assert!(asked.borrow()[0].ends_with(".html"), "{:?}", asked.borrow());
         // As a page.
         choose(&session, cx, Some(out.join("mine.html")));
-        until(cx, &session, |s| s.toast().is_some());
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text.starts_with("Exported"))
+        });
         let page = std::fs::read_to_string(out.join("mine.html")).unwrap();
         assert!(page.starts_with("<!DOCTYPE html>"));
+        assert!(page.contains("<img src=\"mine_files/0001.png\" alt=\"../cat.png\""));
+        assert!(page.contains("File: ../evil.png</div>"));
+        assert_eq!(beside("mine_files"), ["0001.png"]);
         assert!(page.contains("&lt;last&gt;"));
         // A dialog that is cancelled writes nothing and says nothing.
         choose(&session, cx, None);
         until(cx, &session, |_| asked.borrow().len() == 3);
         cx.run_until_parked();
         assert!(session.read_with(cx, |s, _| s.toast().is_none()));
-        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
         // A place that cannot be written is said, as an error.
         choose(
             &session,
@@ -3878,6 +4036,7 @@ mod tests {
             Some(out.join("no").join("such").join("x.txt")),
         );
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
+        assert!(!out.join("no").exists());
         // A chat with nothing stored is not asked about.
         session.update(cx, |s, cx| {
             s.dismiss_toast(cx);
