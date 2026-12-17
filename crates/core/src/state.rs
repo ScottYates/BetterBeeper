@@ -127,6 +127,9 @@ pub struct State {
     archived_overrides: Vec<String>,
     hidden_messages: Vec<String>,
     deleted_messages: Vec<String>,
+    /// Text typed in this app's message box and left there, by chat.
+    /// Kept for as long as the app runs.
+    local_drafts: HashMap<String, String>,
     page: ChatPageState,
     used_cursors: HashSet<String>,
     version: u64,
@@ -569,6 +572,28 @@ impl State {
         }
         self.bump_local();
         deleted
+    }
+
+    /// Replaces the texts left unsent in this app's message box. Texts
+    /// of nothing but spaces are not kept. False when nothing changed.
+    pub fn set_local_drafts(&mut self, mut drafts: HashMap<String, String>) -> bool {
+        drafts.retain(|chat, text| !chat.is_empty() && !text.trim().is_empty());
+        if drafts == self.local_drafts {
+            return false;
+        }
+        self.local_drafts = drafts;
+        self.bump_local();
+        true
+    }
+
+    /// How many chats have such a text.
+    pub fn local_draft_count(&self) -> usize {
+        self.local_drafts.len()
+    }
+
+    /// The text left unsent in this app's message box for a chat.
+    pub fn local_draft(&self, chat_id: &str) -> Option<&str> {
+        self.local_drafts.get(chat_id).map(String::as_str)
     }
 
     // ---- the sidebar's preview line

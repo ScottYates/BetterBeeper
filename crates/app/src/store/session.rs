@@ -456,6 +456,12 @@ impl Session {
         &mut self.state
     }
 
+    /// The state, to change it without telling anyone yet. The caller
+    /// tells when something did change.
+    pub fn state_mut_quiet(&mut self) -> &mut State {
+        &mut self.state
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -2294,6 +2300,9 @@ impl Session {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         self.state.note_chat_page(cursor, has_more);
+        // A timed mute that ended while the app was closed, or before
+        // its chat was read, is ended now.
+        self.unmute_due(chrono::Utc::now().timestamp_millis(), cx);
         self.subscribe_visible(cx);
         cx.notify();
         cursor.filter(|_| has_more).map(str::to_owned)
@@ -2668,11 +2677,18 @@ impl Session {
         }
         let mut gone = Vec::new();
         for chat_id in due {
-            if self.state.chat(&chat_id).is_some_and(|chat| chat.is_muted) {
+            match self.state.chat(&chat_id).map(|chat| chat.is_muted) {
                 // The end goes when Beeper has unmuted the chat.
-                self.set_mute(&chat_id, false, None, false, cx);
-            } else {
-                gone.push(chat_id);
+                Some(true) => self.set_mute(&chat_id, false, None, false, cx),
+                Some(false) => gone.push(chat_id),
+                // Not in the list: it may not be read yet. The end
+                // waits for the chat, for a while.
+                None => {
+                    let end = self.settings.mute_until.get(&chat_id);
+                    if crate::model::mute::forgotten(end, now_ms) {
+                        gone.push(chat_id);
+                    }
+                }
             }
         }
         if !gone.is_empty() {
@@ -3911,6 +3927,39 @@ mod tests {
             patches,
             [json!({"isMuted": true}), json!({"isMuted": false})]
         );
+    }
+
+    #[gpui::test]
+    fn a_timed_mute_that_ended_while_the_app_was_closed_is_ended_at_the_start(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::signed_in(cx);
+        let service = f.backend.service().clone();
+        f.fake
+            .seed_chat(json!({"id": "c9", "title": "Late", "isMuted": true,
+            "lastActivity": "2026-12-11T10:00:00Z"}));
+        let mut patch = serde_json::Map::new();
+        // One end long past for a chat that is there, one for a chat
+        // nobody knows, and one from long ago for such a chat.
+        let now = chrono::Utc::now().timestamp_millis();
+        patch.insert(
+            "muteUntil".to_owned(),
+            json!({"c9": now - 1000, "nobody": now - 1000, "old": 5}),
+        );
+        service.settings_set(patch).unwrap();
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        // The first look came before the chats: the end was kept, and
+        // the chat is unmuted when the list is read.
+        until(cx, &session, |s| {
+            s.state().chat("c9").is_some_and(|c| !c.is_muted)
+        });
+        // The end of a chat that is not in the list waits for it, but
+        // not for ever.
+        until_true(cx, "the ends were settled", || {
+            let ends = service.settings_get().mute_until;
+            ends.len() == 1 && ends.contains_key("nobody")
+        });
     }
 
     #[gpui::test]

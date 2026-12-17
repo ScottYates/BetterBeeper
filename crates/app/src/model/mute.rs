@@ -12,6 +12,18 @@ pub const TIMED: [(u32, &str); 2] = [(1, "Mute for 1 hour"), (8, "Mute for 8 hou
 /// How often the ends are looked at, in seconds.
 pub const CHECK_SECONDS: u64 = 30;
 
+/// How long the end of a chat that is not in the list is kept after it
+/// has come: thirty days. The list may not be read yet, or not hold the
+/// chat; a chat that never comes back is forgotten after this.
+pub const KEEP_UNKNOWN_MS: i64 = 30 * 24 * 3_600_000;
+
+/// Whether the end of a chat that is not in the list is forgotten now.
+/// An end that is no number is.
+pub fn forgotten(end: Option<&Value>, now_ms: i64) -> bool {
+    end.and_then(Value::as_i64)
+        .is_none_or(|end| end.saturating_add(KEEP_UNKNOWN_MS) <= now_ms)
+}
+
 /// The moment a mute of this length ends when it starts now.
 pub fn end(now_ms: i64, hours: u32) -> i64 {
     now_ms + i64::from(hours) * 3_600_000
@@ -47,6 +59,17 @@ mod tests {
 
     fn ends(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn the_end_of_a_chat_that_is_not_listed_is_kept_for_thirty_days() {
+        let now = 100 * 24 * 3_600_000;
+        assert!(!forgotten(Some(&json!(now - 1)), now));
+        assert!(!forgotten(Some(&json!(now - KEEP_UNKNOWN_MS + 1)), now));
+        assert!(forgotten(Some(&json!(now - KEEP_UNKNOWN_MS)), now));
+        assert!(forgotten(Some(&json!("soon")), now));
+        assert!(forgotten(None, now));
+        assert!(!forgotten(Some(&json!(i64::MAX)), now));
     }
 
     #[test]

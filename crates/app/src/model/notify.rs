@@ -164,35 +164,169 @@ pub fn with_mode(
     modes
 }
 
-/// Whether a text names the user: one of their names stands in it as a
-/// word of its own, with or without an @ before it, in any case. Beeper
-/// does not say who a message mentions, so the text is read. Names of
-/// fewer than three letters are not looked for: they would be found in
-/// other words too often to mean anything.
+/// Letters written with a mark, by the plain letter each counts as
+/// when names are compared.
+const PLAIN: &[(char, &str)] = &[
+    (
+        'a',
+        "\u{e0}\u{e1}\u{e2}\u{e3}\u{e4}\u{e5}\u{101}\u{103}\u{105}",
+    ),
+    ('c', "\u{e7}\u{107}\u{109}\u{10b}\u{10d}"),
+    ('d', "\u{10f}\u{111}"),
+    (
+        'e',
+        "\u{e8}\u{e9}\u{ea}\u{eb}\u{113}\u{115}\u{117}\u{119}\u{11b}",
+    ),
+    ('g', "\u{11d}\u{11f}\u{121}\u{123}"),
+    ('h', "\u{125}\u{127}"),
+    (
+        'i',
+        "\u{ec}\u{ed}\u{ee}\u{ef}\u{129}\u{12b}\u{12d}\u{12f}\u{131}",
+    ),
+    ('j', "\u{135}"),
+    ('k', "\u{137}"),
+    ('l', "\u{13a}\u{13c}\u{13e}\u{140}\u{142}"),
+    ('n', "\u{f1}\u{144}\u{146}\u{148}\u{149}"),
+    (
+        'o',
+        "\u{f2}\u{f3}\u{f4}\u{f5}\u{f6}\u{f8}\u{14d}\u{14f}\u{151}",
+    ),
+    ('r', "\u{155}\u{157}\u{159}"),
+    ('s', "\u{15b}\u{15d}\u{15f}\u{161}"),
+    ('t', "\u{163}\u{165}\u{167}"),
+    (
+        'u',
+        "\u{f9}\u{fa}\u{fb}\u{fc}\u{169}\u{16b}\u{16d}\u{16f}\u{171}\u{173}",
+    ),
+    ('w', "\u{175}"),
+    ('y', "\u{fd}\u{ff}\u{177}"),
+    ('z', "\u{17a}\u{17c}\u{17e}"),
+    ('\u{3b1}', "\u{3ac}"),
+    ('\u{3b5}', "\u{3ad}"),
+    ('\u{3b7}', "\u{3ae}"),
+    ('\u{3b9}', "\u{3af}\u{3ca}\u{390}"),
+    ('\u{3bf}', "\u{3cc}"),
+    ('\u{3c5}', "\u{3cd}\u{3cb}\u{3b0}"),
+    ('\u{3c9}', "\u{3ce}"),
+    ('\u{3c3}', "\u{3c2}"),
+];
+
+/// A text as names are compared in it: small letters, marks left off
+/// whether they are written as part of a letter or after it, and the
+/// letters that change with their place or their case made one.
+fn folded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            // Marks that follow the letter they belong to.
+            '\u{300}'..='\u{36f}' => {}
+            '\u{df}' => out.push_str("ss"),
+            c if c.is_ascii() => out.push(c),
+            c => out.push(
+                PLAIN
+                    .iter()
+                    .find(|(_, marked)| marked.contains(c))
+                    .map_or(c, |(plain, _)| *plain),
+            ),
+        }
+    }
+    out
+}
+
+/// Whether a letter is of a writing that puts no spaces between words:
+/// Japanese, Chinese, Korean (whose endings join the name) and Thai.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{e00}'..='\u{e7f}'
+        | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}'
+        | '\u{20000}'..='\u{2a6df}')
+}
+
+/// Whether a text names the user. Beeper does not say who a message
+/// mentions, so the text is read for the user's names.
+///
+/// - Case and marks on letters do not count.
+/// - A name stands as a word of its own, with or without an @ before
+///   it. Inside a longer word, a mail address or a site's address it is
+///   no mention.
+/// - In writing without spaces the name is found wherever it stands.
+/// - Names of fewer than three letters (two in writing without spaces)
+///   are not looked for: they would be found too often to mean
+///   anything.
 pub fn names_me(text: &str, names: &[String]) -> bool {
-    let text = text.to_lowercase();
+    let text = folded(text);
     names.iter().any(|name| {
-        let name = name.trim().trim_start_matches('@').to_lowercase();
-        if name.chars().count() < 3 {
+        let name = folded(name.trim().trim_start_matches('@'));
+        let joined = name.chars().any(unspaced);
+        if name.chars().count() < if joined { 2 } else { 3 } {
             return false;
         }
+        if joined {
+            return text.contains(&name);
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
         text.match_indices(&name).any(|(at, found)| {
-            let before = text[..at].chars().next_back();
-            let after = text[at + found.len()..].chars().next();
-            let part_of_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-            !part_of_word(before) && !part_of_word(after)
+            let mut before = text[..at].chars().rev();
+            let mut after = text[at + found.len()..].chars();
+            let (b1, b2) = (before.next(), before.next());
+            let (a1, a2) = (after.next(), after.next());
+            let joins_before = match b1 {
+                Some('.') => b2.is_some_and(word),
+                Some(c) => word(c),
+                None => false,
+            };
+            let joins_after = match a1 {
+                Some('.') => a2.is_some_and(word),
+                Some('@') => a2.is_some_and(word),
+                Some(c) => word(c),
+                None => false,
+            };
+            !joins_before && !joins_after
         })
     })
 }
 
-/// The names the user goes by: the full name, its first word and the
-/// user name of each of their accounts.
+/// Words before a name that are not the name: a title is passed over.
+const TITLES: [&str; 9] = ["dr", "mr", "mrs", "ms", "miss", "mx", "prof", "sir", "rev"];
+/// First words that are part of a family name or no name at all. A full
+/// name that starts with one gives no short name.
+const SMALL_WORDS: [&str; 18] = [
+    "the", "a", "an", "de", "la", "le", "el", "van", "von", "der", "den", "da", "di", "du", "al",
+    "bin", "ibn", "st",
+];
+
+/// The name a person is called by, from their full name: its first
+/// word, after any title. Nothing when the full name is one word or
+/// starts with a small word.
+fn short_name(full: &str) -> Option<&str> {
+    let mut words = full.split_whitespace().peekable();
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    while words
+        .peek()
+        .is_some_and(|word| TITLES.contains(&plain(word).as_str()))
+    {
+        words.next();
+    }
+    let first = words.next()?;
+    let first = first.trim_matches(|c: char| !c.is_alphanumeric());
+    (!first.is_empty() && first != full.trim() && !SMALL_WORDS.contains(&plain(first).as_str()))
+        .then_some(first)
+}
+
+/// The names the user goes by: the full name, the name they are called
+/// by and the user name of each of their accounts.
 pub fn my_names(accounts: &[bb_core::model::Account]) -> Vec<String> {
     let mut names = Vec::new();
     for user in accounts.iter().filter_map(|account| account.user.as_ref()) {
         if let Some(full) = user.full_name.as_deref() {
             names.push(full.to_owned());
-            names.extend(full.split_whitespace().next().map(str::to_owned));
+            names.extend(short_name(full).map(str::to_owned));
         }
         names.extend(user.username.clone());
     }
@@ -335,6 +469,78 @@ mod tests {
         // Short names are not looked for, and no names find nothing.
         assert!(!names_me("al is here", &["Al".to_owned()]));
         assert!(!names_me("anything", &[]));
+    }
+
+    #[test]
+    fn a_name_inside_an_address_or_a_longer_name_is_no_mention() {
+        let me = vec!["Scott".to_owned()];
+        for text in [
+            "mail scott@example.com",
+            "see scott.yates.dev",
+            "from bob.scott today",
+            "scott_y said",
+        ] {
+            assert!(!names_me(text, &me), "{text}");
+        }
+        // The end of a sentence is still a mention.
+        for text in [
+            "ask Scott.",
+            "Scott. Are you there?",
+            "(scott)",
+            "scott's turn",
+            "@scott:",
+        ] {
+            assert!(names_me(text, &me), "{text}");
+        }
+    }
+
+    #[test]
+    fn names_are_found_whatever_way_their_letters_are_written() {
+        let named = |text: &str, name: &str| names_me(text, &[name.to_owned()]);
+        // An accent written as one letter or as two, and none at all.
+        assert!(named("hola Jos\u{e9}!", "Jose\u{301}"));
+        assert!(named("hola Jose\u{301}!", "Jos\u{e9}"));
+        assert!(named("hola jose", "Jos\u{e9}"));
+        // Capitals that do not come back the same.
+        assert!(named("STRASSE 5", "Stra\u{df}e"));
+        assert!(named(
+            "\u{39d}\u{399}\u{39a}\u{39f}\u{3a3} \u{3b5}\u{3b4}\u{3ce}",
+            "\u{39d}\u{3af}\u{3ba}\u{3bf}\u{3c3}"
+        ));
+        // Writing without spaces between words: the name is found
+        // wherever it stands, and may be two letters.
+        assert!(named(
+            "\u{592a}\u{90ce}\u{3055}\u{3093}\u{3001}\u{898b}\u{3066}",
+            "\u{592a}\u{90ce}"
+        ));
+        assert!(named(
+            "@\u{5c71}\u{7530}\u{592a}\u{90ce}\u{3055}\u{3093}",
+            "\u{5c71}\u{7530}\u{592a}\u{90ce}"
+        ));
+        assert!(!named(
+            "\u{82b1}\u{5b50}\u{3055}\u{3093}",
+            "\u{592a}\u{90ce}"
+        ));
+        assert!(!named("\u{592a}", "\u{592a}"));
+    }
+
+    #[test]
+    fn a_title_or_a_small_word_at_the_front_of_a_name_is_not_taken_for_the_name() {
+        let names = |full: &str| {
+            let accounts: Vec<bb_core::model::Account> = serde_json::from_value(json!([
+                {"accountID": "a", "user": {"id": "1", "fullName": full}},
+            ]))
+            .unwrap();
+            my_names(&accounts)
+        };
+        assert_eq!(names("The Rock"), ["The Rock"]);
+        assert_eq!(names("Dr. Scott Yates"), ["Dr. Scott Yates", "Scott"]);
+        assert_eq!(names("mr scott yates"), ["mr scott yates", "scott"]);
+        assert_eq!(names("De La Cruz"), ["De La Cruz"]);
+        assert_eq!(names("Scott"), ["Scott"]);
+        assert!(!names_me("the weather", &names("The Rock")));
+        assert!(!names_me("thanks dr. jones", &names("Dr. Scott Yates")));
+        assert!(names_me("thanks scott", &names("Dr. Scott Yates")));
     }
 
     #[test]

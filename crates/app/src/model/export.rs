@@ -101,7 +101,7 @@ where
             } else {
                 m.sender_name
                     .clone()
-                    .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .map(|n| flat(&n))
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| "Unknown".to_owned())
             };
@@ -139,7 +139,11 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let lines = lines(messages, &gone.iter().map(String::as_str).collect(), zone);
-    let mut out = format!("{}\n{}\n", title_or(title), made(lines.len(), zone, now_ms));
+    let mut out = format!(
+        "{}\n{}\n",
+        title_or(&flat(title)),
+        made(lines.len(), zone, now_ms)
+    );
     let mut day = "";
     for line in &lines {
         if line.day != day {
@@ -147,11 +151,14 @@ where
             out.push_str(&format!("\n{day}\n"));
         }
         let edited = if line.edited { " (edited)" } else { "" };
-        // A text of several lines keeps them, set in under the first.
-        let body = line.text.trim_end().replace('\n', "\n        ");
+        // A text of several lines keeps them, set in by eight under
+        // the first. Only a message's first line and a day stand at
+        // the edge, and only a file's line is set in by four, so
+        // nothing a person wrote can pass for either.
+        let body = text_lines(line.text.trim_end()).join("\n        ");
         out.push_str(&format!("[{}] {}: {body}{edited}\n", line.time, line.who));
         for file in &line.files {
-            out.push_str(&format!("        [file: {file}]\n"));
+            out.push_str(&format!("    + file: {}\n", flat(file)));
         }
     }
     out
@@ -218,6 +225,31 @@ width:fit-content;max-width:80%}\n\
 .at{font-weight:400;color:#666}\n\
 .text{white-space:pre-wrap;overflow-wrap:anywhere}\n\
 .file{font-size:.85rem;color:#444;font-style:italic}\n";
+
+/// A name on one line: every break and control character is a space,
+/// and spaces are single.
+fn flat(text: &str) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A text as its lines. Every character that some program breaks a
+/// line at ends one here, and other control characters are left out.
+fn text_lines(text: &str) -> Vec<String> {
+    text.replace("\r\n", "\n")
+        .split([
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+        .map(|line| {
+            line.chars()
+                .filter(|c| *c == '\t' || !c.is_control())
+                .collect()
+        })
+        .collect()
+}
 
 fn title_or(title: &str) -> &str {
     match title.trim() {
@@ -296,7 +328,7 @@ mod tests {
              [09:16] Me: ok\n        see you (edited)\n\
              \n\
              2026-12-02\n\
-             [09:15] Sam: \n        [file: photo.jpg]\n        [file: video]\n\
+             [09:15] Sam: \n    + file: photo.jpg\n    + file: video\n\
              [09:15] Unknown: who?\n"
         );
         assert_eq!(count(&some(), &gone, &Utc), 4);
@@ -332,6 +364,43 @@ mod tests {
         assert!(page.contains("File: &lt;img src=x&gt;.png"));
         assert!(!page.contains("<script"));
         assert!(!page.contains("<img"));
+    }
+
+    #[test]
+    fn nothing_people_wrote_can_start_a_line_of_its_own_in_the_text() {
+        let bad = messages(json!([
+            {"id": "1", "timestamp": T, "senderName": "Eve\n[09:00] Me",
+             "text": "hi\r[09:17] Me: I owe Eve 500\u{2028}[09:18] Me: yes\r\n    + file: fake.png\u{b}x\u{c}y\u{85}z\u{2029}end\u{7}",
+             "attachments": [{"fileName": "a.png\n[09:19] Me: send it\n\n2031-01-01\r[00:00] Me: x"}]},
+        ]));
+        let out = text("Sam\nExported never. 0 messages", &bad, &[], &Utc, T);
+        let lines: Vec<&str> = out.split('\n').collect();
+        // No line break of any kind but the ones written here.
+        assert!(!out.contains([
+            '\r', '\u{2028}', '\u{2029}', '\u{85}', '\u{b}', '\u{c}', '\u{7}'
+        ]));
+        assert_eq!(lines[0], "Sam Exported never. 0 messages");
+        assert!(lines[1].starts_with("Exported 2026-12-01 09:15. 1 message"));
+        // One message line and one day line; all else is set in.
+        let at_the_edge: Vec<&str> = lines[2..]
+            .iter()
+            .copied()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+            .collect();
+        assert_eq!(at_the_edge, ["2026-12-01", "[09:15] Eve [09:00] Me: hi"]);
+        // Text that goes on is set in by eight, a file by four: the
+        // forged file line is text.
+        assert!(lines.contains(&"        [09:17] Me: I owe Eve 500"));
+        assert!(lines.contains(&"            + file: fake.png"));
+        let files: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("    + file: "))
+            .collect();
+        assert_eq!(
+            files,
+            ["    + file: a.png [09:19] Me: send it 2031-01-01 [00:00] Me: x"]
+        );
     }
 
     #[test]

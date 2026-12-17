@@ -102,12 +102,16 @@ pub struct ChatRow {
     pub network_color: String,
 }
 
-fn draft_text(chat: &Chat) -> Option<&str> {
-    chat.draft
-        .as_ref()
-        .and_then(|draft| draft.get("text"))
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
+/// The chat's unsent text: what was left in this app's own box, or
+/// else the draft Beeper reports.
+fn draft_text<'a>(state: &'a State, chat: &'a Chat) -> Option<&'a str> {
+    state.local_draft(&chat.id).or_else(|| {
+        chat.draft
+            .as_ref()
+            .and_then(|draft| draft.get("text"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    })
 }
 
 /// The words in the empty filter box.
@@ -268,7 +272,7 @@ pub fn rows(
                 !state.is_archived(chat)
                     && chat.extra.get("isLowPriority").and_then(Value::as_bool) != Some(true)
             }
-            View::Drafts => draft_text(chat).is_some_and(|text| !text.trim().is_empty()),
+            View::Drafts => draft_text(state, chat).is_some_and(|text| !text.trim().is_empty()),
             View::Archive => state.is_archived(chat),
         })
         .collect();
@@ -282,7 +286,7 @@ pub fn rows(
 fn row(state: &State, chat: &Chat, active: Option<&str>, now: DateTime<FixedOffset>) -> ChatRow {
     let name = chat_title(chat);
     let is_note = is_note_to_self(chat);
-    let draft = draft_text(chat);
+    let draft = draft_text(state, chat);
     let mut flags = Vec::new();
     if state.is_pinned(chat) {
         flags.push(FLAG_PINNED);
@@ -794,6 +798,31 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, ["a", "d"]);
+        // Text typed in this app's own box and left there counts, and
+        // is what the row shows.
+        let typed = [("b", "typed here"), ("a", "newer words"), ("c", "  ")]
+            .into_iter()
+            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .collect();
+        assert!(state.set_local_drafts(typed));
+        let listed = rows(&state, View::Drafts, None, now);
+        let mut ids: Vec<&str> = listed.iter().map(|row| row.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b", "d"]);
+        let preview = |id: &str| {
+            listed
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.preview.clone())
+                .unwrap()
+        };
+        assert_eq!(preview("b"), "Draft: typed here");
+        assert_eq!(preview("a"), "Draft: newer words");
+        assert_eq!(preview("d"), "Draft: later");
+        // Sent or cleared: the chat leaves the view.
+        assert!(state.set_local_drafts(Default::default()));
+        assert!(!state.set_local_drafts(Default::default()));
+        assert_eq!(rows(&state, View::Drafts, None, now).len(), 2);
     }
 
     #[test]

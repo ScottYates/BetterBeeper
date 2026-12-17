@@ -1753,7 +1753,8 @@ rc.64, round E.
     of each account, as whole words, in any case, with or without an @.
     Names shorter than three letters are not looked for. A mention made
     with a name the app does not know (a nickname, a phone number) is
-    missed.
+    missed. A first name that is also a common word ("Will") is found
+    in sentences that only use the word.
   - The general settings still decide first: notifications turned off,
     a muted chat, or the window in front stop a notification as before.
   - A sound of its own for each chat was not built. The system plays
@@ -1778,3 +1779,48 @@ rc.64, round E.
   mpv for it. A file that turns or mirrors its picture before the cut
   is not cut. If a later library cuts by itself, a part that does not
   start at the corner would be cut twice; the pinned one does not.
+
+Reading of rounds A to E, 2026-12-17. One reader went over the five
+rounds. Fixed, each with a test that failed first:
+
+- A timed mute that ended while the app was closed was never ended,
+  and its end was erased. The first look came before the chats were
+  read and took an unknown chat for a gone one. An end now waits for
+  its chat, for thirty days at most, and due mutes are ended when the
+  chat list is read.
+- The Drafts view only knew drafts that Beeper reports. Text left in
+  this app's own box in another chat now counts and is shown in the
+  row. The text in the box of the open chat counts once the chat is
+  left. Such texts last until the app closes, as before.
+- The text export let a file name, a chat title or a message with an
+  unusual line break write lines that read as other messages. Names
+  are now put on one line, every kind of line break ends a line, text
+  that goes on is set in by eight and a file by four.
+- Mention reading: a name inside a mail or site address is no mention;
+  a title or small word at the front of a full name is not taken for
+  the first name; accents, final sigma and sharp s compare equal;
+  names in Japanese, Chinese, Korean and Thai are found without
+  spaces round them.
+
+Left as they are, from the same reading:
+
+- Go to date reads the store on the app's thread; a large sync write
+  can hold it up.
+- A mute answer that comes after a sign-out still saves its end. A
+  timed mute asked for while another mute action on the chat is under
+  way is dropped. The end is saved after Beeper answers. A chat
+  unmuted and muted again by hand before the old end is unmuted at
+  that end. The end follows the system clock.
+- Export counts the messages on the app's thread before the dialog,
+  still writes after a sign-out during the dialog, and includes
+  messages folded on this device.
+- Autostart: the Run value is removed at each start with the setting
+  off; quick on and off may land in either order; the uninstaller
+  leaves the value behind.
+- Stills: no limit on how many are read at once; failed ones are not
+  tried again; hardware decoding applies to stills too. The player's
+  event thread waits up to three seconds at a file's end.
+- Go to date takes two-digit and very large years.
+- No test fails if the notification call goes back to the old
+  function, if the autostart observer is removed, or for the results
+  window's second placement. The gallery is tested with one picture.

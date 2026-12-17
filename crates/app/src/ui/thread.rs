@@ -1251,6 +1251,33 @@ impl ThreadView {
         if self.session.read(cx).phase() == crate::store::session::Phase::Connect {
             self.drafts.clear();
         }
+        self.tell_drafts(cx);
+    }
+
+    /// Tells the list of chats which chats have text waiting, when
+    /// that has changed. The Drafts view and the rows read it there.
+    fn tell_drafts(&mut self, cx: &mut Context<Self>) {
+        let same = {
+            let state = self.session.read(cx).state();
+            let waiting = self
+                .drafts
+                .iter()
+                .filter(|(_, text)| !text.trim().is_empty());
+            let mut count = 0;
+            let all = waiting
+                .inspect(|_| count += 1)
+                .all(|(chat, text)| state.local_draft(chat) == Some(text.as_str()));
+            all && count == state.local_draft_count()
+        };
+        if same {
+            return;
+        }
+        let drafts = self.drafts.clone();
+        self.session.update(cx, |session, cx| {
+            if session.state_mut_quiet().set_local_drafts(drafts) {
+                cx.notify();
+            }
+        });
     }
 
     fn follow_store(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -3657,8 +3684,15 @@ mod tests {
             })
             .unwrap();
 
+        // The list of chats knows of the text left in the first chat.
+        assert_eq!(
+            session.read_with(cx, |s, _| s.state().local_draft("c1").map(str::to_owned)),
+            Some("for the first chat".to_owned())
+        );
+        assert!(session.read_with(cx, |s, _| s.state().local_draft("c2").is_none()));
         session.update(cx, |s, cx| s.sign_out(cx));
         cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.state().local_draft("c1").is_none()));
         window
             .read_with(cx, |view, cx| {
                 assert_eq!(view.composer_text(cx), "");
