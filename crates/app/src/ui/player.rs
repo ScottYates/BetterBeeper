@@ -185,6 +185,7 @@ impl PlayerView {
                 largest: LARGEST,
                 silent: self.silent,
                 paused: false,
+                crop: None,
             },
             move || {
                 let _ = told.send(());

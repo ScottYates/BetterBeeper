@@ -1771,3 +1771,10 @@ rc.64, round E.
     escaped.
   - The whole chat is read into memory before it is written. Not
     measured on a very long chat.
+- Found by the release run of round D: the carried library read the
+  HEIC of 64 by 48 as 64 by 64. The file stores 64 by 64 and says the
+  upper 48 rows are the picture; the library does not cut the rest off.
+  The app now reads that part from the file (`model::heif`) and asks
+  mpv for it. A file that turns or mirrors its picture before the cut
+  is not cut. If a later library cuts by itself, a part that does not
+  start at the corner would be cut twice; the pinned one does not.

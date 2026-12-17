@@ -228,6 +228,7 @@ pub fn self_test(clip: &Path, folder: &Path) -> bool {
                 largest: (320, 240),
                 silent: true,
                 paused: false,
+                crop: None,
             },
             move || {
                 let _ = told.send(());

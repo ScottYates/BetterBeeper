@@ -250,6 +250,9 @@ pub struct Options {
     /// play it on.
     pub silent: bool,
     pub paused: bool,
+    /// The part of the stored picture to fetch, where the file says its
+    /// picture is a part of what it stores.
+    pub crop: Option<crate::model::heif::Crop>,
 }
 
 unsafe extern "C" fn updated(shared: *mut c_void) {
@@ -341,6 +344,11 @@ impl Player {
             // the pictures copied back, since they are fetched from
             // memory. mpv decodes in software where it cannot.
             let _ = set("hwdec", "auto-copy");
+            // Only the part of the picture the file says is the picture.
+            // An mpv too old to know this gives the whole of it.
+            if let Some(crop) = &options.crop {
+                let _ = set("video-crop", &crop.as_mpv());
+            }
             // A sped-up voice keeps its pitch.
             let _ = set("audio-pitch-correction", "yes");
             for name in [
@@ -858,6 +866,31 @@ pub fn still(
     largest: (u32, u32),
     wait: Duration,
 ) -> Result<Frame, String> {
+    // A HEIC or AVIF may store more than its picture. The library does
+    // not cut the rest off, so the part is read from the file and asked
+    // for.
+    let crop = {
+        use std::io::Read;
+        let mut head = Vec::new();
+        std::fs::File::open(file)
+            .and_then(|f| {
+                f.take(crate::model::heif::HEAD_BYTES as u64)
+                    .read_to_end(&mut head)
+            })
+            .ok()
+            .and_then(|_| crate::model::heif::clean_part(&head))
+    };
+    still_cut(library, file, largest, wait, crop)
+}
+
+/// `still`, of this part of the stored picture.
+fn still_cut(
+    library: Arc<Library>,
+    file: &Path,
+    largest: (u32, u32),
+    wait: Duration,
+    crop: Option<crate::model::heif::Crop>,
+) -> Result<Frame, String> {
     let (told, fresh) = std::sync::mpsc::channel::<()>();
     let player = Player::open(
         library,
@@ -866,6 +899,7 @@ pub fn still(
             largest,
             silent: true,
             paused: true,
+            crop,
         },
         move || {
             let _ = told.send(());
@@ -940,6 +974,7 @@ mod tests {
                 largest: (80, 80),
                 silent: true,
                 paused: false,
+                crop: None,
             },
             || {},
         )
@@ -1075,6 +1110,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!((small.width, small.height), (32, 24));
+        // Only the part asked for, when a file says its picture is a
+        // part of what it stores.
+        let part = still_cut(
+            library.clone(),
+            &clip("still.avif"),
+            (640, 640),
+            Duration::from_secs(10),
+            Some(crate::model::heif::Crop {
+                stored: (64, 48),
+                width: 32,
+                height: 24,
+                left: 16,
+                top: 12,
+            }),
+        )
+        .unwrap();
+        assert_eq!((part.width, part.height), (32, 24));
         // A video gives its first picture too.
         let first = still(
             library.clone(),
@@ -1117,6 +1169,7 @@ mod tests {
                 largest: (80, 80),
                 silent: true,
                 paused: false,
+                crop: None,
             },
             move || {
                 let _ = told.send(());
