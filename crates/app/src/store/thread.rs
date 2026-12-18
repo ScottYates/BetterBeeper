@@ -61,6 +61,20 @@ pub const PREVIEW_SIDE: u32 = 64;
 /// The largest file a small picture is made from.
 const PREVIEW_FROM: u64 = 64 * 1024 * 1024;
 
+/// A reaction of ours Beeper has taken, kept until its own list for the
+/// message is seen.
+struct Reacted {
+    chat_id: String,
+    message_id: String,
+    key: String,
+    /// The message's reactions when Beeper was asked.
+    before: Vec<Value>,
+    at: std::time::Instant,
+}
+
+/// How long Beeper's list is waited for.
+const REACTED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct ThreadStore {
     session: Entity<Session>,
     chat_id: Option<String>,
@@ -92,6 +106,9 @@ pub struct ThreadStore {
     seeking: Option<(String, u32)>,
     /// The reactions (message, key) a call to Beeper is on its way for.
     reacting: HashSet<(String, String)>,
+    /// Reactions of ours that Beeper has taken, until its own list for
+    /// the message is seen: the id it lists us under is learned from it.
+    reacted: Vec<Reacted>,
     reply: Option<ReplyTo>,
     editing: Option<Editing>,
     attachments: Vec<PendingAttachment>,
@@ -201,6 +218,7 @@ impl ThreadStore {
             reread: false,
             seeking: None,
             reacting: HashSet::new(),
+            reacted: Vec::new(),
             reply: None,
             editing: None,
             attachments: Vec::new(),
@@ -722,20 +740,24 @@ impl ThreadStore {
         if key.is_empty() {
             return;
         }
-        let me = {
-            let state = self.session.read(cx).state();
-            state.chat(&chat_id).and_then(|chat| {
-                crate::model::thread::own_id(state, chat, message.account_id.as_deref())
-                    .map(str::to_owned)
-            })
+        let account = message.account_id.clone();
+        let own_now = move |session: &Session, chat_id: &str| -> Vec<String> {
+            let state = session.state();
+            state
+                .chat(chat_id)
+                .map(|chat| crate::model::thread::own_ids(state, chat, account.as_deref()))
+                .unwrap_or_default()
         };
+        let own = own_now(self.session.read(cx), &chat_id);
         let reactions_of = |message: &Message| -> Vec<Value> {
             serde_json::to_value(&message.reactions)
                 .ok()
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
         };
-        let mine = message_menu::reaction_is_mine(&reactions_of(&message), key, me.as_deref());
+        // The list as it is when Beeper is asked.
+        let before = reactions_of(&message);
+        let mine = message_menu::reaction_is_mine_of(&before, key, &own);
         // A second click while the first is on its way would ask Beeper
         // for the same thing again.
         let flight = (message.id.clone(), key.to_owned());
@@ -762,7 +784,7 @@ impl ThreadStore {
             this.update(cx, |this, cx| match answer {
                 Some(Ok(_)) => {
                     // The message as it is now, with our reaction changed.
-                    this.session.update(cx, |session, cx| {
+                    let learned = this.session.update(cx, |session, cx| {
                         let Some(current) = session
                             .state()
                             .messages(&chat_id)
@@ -770,22 +792,42 @@ impl ThreadStore {
                             .find(|m| m.id == message_id)
                             .cloned()
                         else {
-                            return;
+                            return true;
                         };
                         let Ok(mut stored) = serde_json::to_value(&current) else {
-                            return;
+                            return true;
                         };
                         // Set to what was asked for, not toggled: a live
-                        // event may already have made the change.
-                        stored["reactions"] = Value::Array(message_menu::with_reaction(
+                        // event may already have made the change, and may
+                        // list us under an id not known as ours.
+                        let own = own_now(session, &chat_id);
+                        let (list, learned) = message_menu::settled(
+                            &before,
                             &reactions_of(&current),
                             &key,
-                            me.as_deref(),
+                            &own,
                             !mine,
-                        ));
+                        );
+                        stored["reactions"] = Value::Array(list);
                         let now = Utc::now().timestamp_millis();
-                        session.state_mut(cx).upsert_message(&chat_id, &stored, now);
+                        let state = session.state_mut(cx);
+                        if let Some(id) = &learned {
+                            state.learn_own_id(id);
+                        }
+                        state.upsert_message(&chat_id, &stored, now);
+                        learned.is_some()
                     });
+                    // Beeper's own list has not been seen yet: the id is
+                    // learned when it comes.
+                    if !mine && !learned {
+                        this.reacted.push(Reacted {
+                            chat_id: chat_id.clone(),
+                            message_id: message_id.clone(),
+                            key: key.clone(),
+                            before: before.clone(),
+                            at: std::time::Instant::now(),
+                        });
+                    }
                 }
                 failed => {
                     if this.chat_id.as_deref() == Some(chat_id.as_str()) {
@@ -1424,6 +1466,55 @@ impl ThreadStore {
     /// Brings the thread in line with the session: opens the chat the
     /// session says is open, and works the items out again when the
     /// messages changed.
+    /// Looks at the messages we lately reacted to for Beeper's own entry
+    /// of our reaction, and notes the id it stands under as ours.
+    fn learn_own_ids(&mut self, cx: &mut Context<Self>) {
+        if self.reacted.is_empty() {
+            return;
+        }
+        // Beeper's list comes within moments or not at all.
+        self.reacted.retain(|r| r.at.elapsed() < REACTED_WAIT);
+        let mut learned = Vec::new();
+        {
+            let state = self.session.read(cx).state();
+            self.reacted.retain(|r| {
+                let Some(message) = state
+                    .messages(&r.chat_id)
+                    .iter()
+                    .find(|m| m.id == r.message_id)
+                else {
+                    return false;
+                };
+                let Some(chat) = state.chat(&r.chat_id) else {
+                    return false;
+                };
+                let own = crate::model::thread::own_ids(state, chat, message.account_id.as_deref());
+                let now = serde_json::to_value(&message.reactions)
+                    .ok()
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default();
+                if let Some(id) = message_menu::our_new_entry(&r.before, &now, &r.key, &own) {
+                    learned.push(id);
+                    return false;
+                }
+                // Only the entry the app put there itself so far: wait
+                // on. Otherwise Beeper's list has come and told nothing.
+                now.iter().any(|entry| {
+                    entry.get("isSelf").and_then(Value::as_bool) == Some(true)
+                        && entry.get("reactionKey").and_then(Value::as_str) == Some(r.key.as_str())
+                })
+            });
+        }
+        if !learned.is_empty() {
+            self.session.update(cx, |session, cx| {
+                let state = session.state_mut(cx);
+                for id in &learned {
+                    state.learn_own_id(id);
+                }
+            });
+        }
+    }
+
     fn follow_session(&mut self, cx: &mut Context<Self>) {
         // Beeper's answer about the chat that was just opened: its people
         // are checked against it, and the names on its messages brought up
@@ -1435,6 +1526,7 @@ impl ThreadStore {
             let epoch = self.session.read(cx).epoch();
             self.apply_contact_info(&chat_id, &fresh, None, epoch, cx);
         }
+        self.learn_own_ids(cx);
         let active = self.session.read(cx).active_chat().map(str::to_owned);
         // A message deleted on this device is not shown, so nothing is left
         // open on it: an edit would change it for everyone unseen.
@@ -3399,6 +3491,56 @@ pub(crate) mod tests {
         thread.update(cx, |t, cx| t.toggle_reaction("t0001", "\u{2705}", cx));
         until(cx, &thread, |t| t.notice().is_some_and(|n| n.error));
         assert!(session.read_with(cx, |s, _| reaction_keys(s, "t0001").is_empty()));
+    }
+
+    #[gpui::test]
+    fn the_id_beeper_gives_our_reaction_is_learned_when_its_list_arrives(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_with_own(cx);
+        let target = session.read_with(cx, |s, _| {
+            s.state()
+                .messages("c2")
+                .last()
+                .map(|m| m.id.clone())
+                .unwrap()
+        });
+        thread.update(cx, |t, cx| t.toggle_reaction(&target, "+", cx));
+        until(cx, &session, |s| reaction_keys(s, &target) == ["+"]);
+        // Beeper's own list for the message arrives, as a live event
+        // brings it: our reaction under an id the app does not know.
+        session.update(cx, |s, cx| {
+            let current = s
+                .state()
+                .messages("c2")
+                .iter()
+                .find(|m| m.id == target)
+                .cloned()
+                .unwrap();
+            let mut stored = serde_json::to_value(&current).unwrap();
+            stored["reactions"] =
+                json!([{"id": "r", "reactionKey": "+", "participantID": "@secret-self:beeper"}]);
+            s.state_mut(cx).upsert_message("c2", &stored, 1);
+        });
+        until(cx, &session, |s| {
+            s.state()
+                .learned_own_ids()
+                .iter()
+                .any(|id| id == "@secret-self:beeper")
+        });
+        // The chip is ours, counts one, and the next press takes the
+        // reaction away.
+        until(cx, &thread, |t| {
+            t.items().iter().any(|item| match item {
+                crate::model::thread::ThreadItem::Message(row) => {
+                    row.id == target
+                        && row.reactions.len() == 1
+                        && row.reactions[0].mine
+                        && row.reactions[0].label == "+ 1"
+                }
+                _ => false,
+            })
+        });
+        thread.update(cx, |t, cx| t.toggle_reaction(&target, "+", cx));
+        until(cx, &session, |s| reaction_keys(s, &target).is_empty());
     }
 
     #[gpui::test]

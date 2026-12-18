@@ -332,19 +332,19 @@ fn key_of(reaction: &Value) -> Option<&str> {
 /// Whether one entry of a message's reactions is ours. Beeper sends one
 /// entry for each person, with that person's id. Older lists had one
 /// entry for each emoji, with a count, the ids of all who gave it, and
-/// sometimes a word on whether we are among them.
-fn entry_is_mine(entry: &Value, self_id: Option<&str>) -> bool {
+/// sometimes a word on whether we are among them. `own` is every id
+/// known to be ours.
+fn entry_is_mine(entry: &Value, own: &[String]) -> bool {
     if let Some(mine) = entry.get("isSelf").and_then(Value::as_bool) {
         return mine;
     }
-    let Some(me) = self_id.filter(|me| !me.is_empty()) else {
-        return false;
-    };
-    entry.get("participantID").and_then(Value::as_str) == Some(me)
+    let ours =
+        |id: Option<&str>| id.is_some_and(|id| !id.is_empty() && own.iter().any(|o| o == id));
+    ours(entry.get("participantID").and_then(Value::as_str))
         || entry
             .get("userIDs")
             .and_then(Value::as_array)
-            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(me)))
+            .is_some_and(|ids| ids.iter().any(|id| ours(id.as_str())))
 }
 
 /// Whether an entry counts several people: the older shape.
@@ -352,21 +352,40 @@ fn counts_many(entry: &Value) -> bool {
     entry.get("count").is_some() || entry.get("userIDs").is_some()
 }
 
+fn one(self_id: Option<&str>) -> Vec<String> {
+    self_id
+        .filter(|me| !me.is_empty())
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
+}
+
 /// Whether the reaction `key` on this message is ours.
 pub fn reaction_is_mine(reactions: &[Value], key: &str, self_id: Option<&str>) -> bool {
+    reaction_is_mine_of(reactions, key, &one(self_id))
+}
+
+/// `reaction_is_mine`, with every id known to be ours.
+pub fn reaction_is_mine_of(reactions: &[Value], key: &str, own: &[String]) -> bool {
     reactions
         .iter()
-        .any(|r| key_of(r) == Some(key) && entry_is_mine(r, self_id))
+        .any(|r| key_of(r) == Some(key) && entry_is_mine(r, own))
 }
 
 /// The reactions after ours with `key` was added or taken away.
 pub fn toggled_reactions(reactions: &[Value], key: &str, self_id: Option<&str>) -> Vec<Value> {
+    toggled_reactions_of(reactions, key, &one(self_id))
+}
+
+/// `toggled_reactions`, with every id known to be ours. A new entry of
+/// ours carries the first of them.
+pub fn toggled_reactions_of(reactions: &[Value], key: &str, own: &[String]) -> Vec<Value> {
     let mut list = reactions.to_vec();
-    if reaction_is_mine(reactions, key, self_id) {
+    if reaction_is_mine_of(reactions, key, own) {
         // Ours goes: an entry of our own altogether, and from an entry
         // that counts several people we are taken out.
         list.retain_mut(|entry| {
-            if key_of(entry) != Some(key) || !entry_is_mine(entry, self_id) {
+            if key_of(entry) != Some(key) || !entry_is_mine(entry, own) {
                 return true;
             }
             if !counts_many(entry) {
@@ -382,7 +401,7 @@ pub fn toggled_reactions(reactions: &[Value], key: &str, self_id: Option<&str>) 
                 .and_then(Value::as_array)
                 .map(|ids| {
                     ids.iter()
-                        .filter(|id| id.as_str() != self_id)
+                        .filter(|id| !id.as_str().is_some_and(|id| own.iter().any(|o| o == id)))
                         .cloned()
                         .collect()
                 })
@@ -409,7 +428,7 @@ pub fn toggled_reactions(reactions: &[Value], key: &str, self_id: Option<&str>) 
         }
         None => {
             let mut entry = json!({"reactionKey": key, "isSelf": true});
-            if let Some(me) = self_id.filter(|me| !me.is_empty()) {
+            if let Some(me) = own.first() {
                 entry["id"] = json!(format!("{me}{key}"));
                 entry["participantID"] = json!(me);
             }
@@ -419,25 +438,152 @@ pub fn toggled_reactions(reactions: &[Value], key: &str, self_id: Option<&str>) 
     list
 }
 
-/// The reactions with ours for `key` present or absent, as wanted. A
-/// list that already agrees is returned as it is, so an answer that
-/// comes after a live event has made the change does not undo it.
+/// The reactions with ours for `key` present or absent, as wanted.
 pub fn with_reaction(
     reactions: &[Value],
     key: &str,
     self_id: Option<&str>,
     mine: bool,
 ) -> Vec<Value> {
-    if reaction_is_mine(reactions, key, self_id) == mine {
+    with_reaction_of(reactions, key, &one(self_id), mine)
+}
+
+/// `with_reaction`, with every id known to be ours.
+pub fn with_reaction_of(reactions: &[Value], key: &str, own: &[String], mine: bool) -> Vec<Value> {
+    if reaction_is_mine_of(reactions, key, own) == mine {
         reactions.to_vec()
     } else {
-        toggled_reactions(reactions, key, self_id)
+        toggled_reactions_of(reactions, key, own)
     }
+}
+
+/// The id Beeper lists our new reaction under, when it is none we know.
+/// `before` is the message's reactions when we asked for ours, `now`
+/// what they are since. One entry with this emoji that was not there
+/// before, from someone not known as us, is ours. Two such cannot be
+/// told apart, and give nothing.
+pub fn our_new_entry(before: &[Value], now: &[Value], key: &str, own: &[String]) -> Option<String> {
+    let who = |entry: &Value| {
+        entry
+            .get("participantID")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    // Listed under an id we know: no other entry is ours.
+    let known = now.iter().any(|entry| {
+        key_of(entry) == Some(key)
+            && entry.get("isSelf").is_none()
+            && who(entry).is_some_and(|id| own.contains(&id))
+    });
+    if known {
+        return None;
+    }
+    let there_before: Vec<String> = before
+        .iter()
+        .filter(|entry| key_of(entry) == Some(key))
+        .filter_map(who)
+        .collect();
+    let mut new = now
+        .iter()
+        .filter(|entry| key_of(entry) == Some(key) && !counts_many(entry))
+        .filter(|entry| !entry_is_mine(entry, own))
+        .filter_map(who)
+        .filter(|id| !there_before.contains(id));
+    match (new.next(), new.next()) {
+        (Some(id), None) => Some(id),
+        _ => None,
+    }
+}
+
+/// The reactions to keep once Beeper has done what we asked, and an id
+/// learned to be ours. `before` is the list when we asked and `now`
+/// the list as it stands: a live event may have brought the change
+/// already, under an id we do not know as ours. Then nothing is added,
+/// and the id is told.
+pub fn settled(
+    before: &[Value],
+    now: &[Value],
+    key: &str,
+    own: &[String],
+    wanted: bool,
+) -> (Vec<Value>, Option<String>) {
+    if wanted
+        && !reaction_is_mine_of(now, key, own)
+        && let Some(id) = our_new_entry(before, now, key, own)
+    {
+        return (now.to_vec(), Some(id));
+    }
+    (with_reaction_of(now, key, own, wanted), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_reaction_is_found_even_when_beeper_names_us_by_an_id_we_do_not_know() {
+        let up = "\u{1F44D}";
+        let own = vec!["@account-id".to_owned()];
+        let theirs = json!({"id": "t", "reactionKey": up, "participantID": "@them:x"});
+        let before = vec![theirs.clone()];
+        // The live event came before the answer, and names us by an id
+        // that is none of the ones we know as ours.
+        let live = vec![
+            theirs.clone(),
+            json!({"id": "s", "reactionKey": up, "participantID": "@secret-self:beeper"}),
+        ];
+        assert_eq!(
+            our_new_entry(&before, &live, up, &own),
+            Some("@secret-self:beeper".to_owned())
+        );
+        // Settling the answer adds nothing then, and tells the id.
+        let (list, learned) = settled(&before, &live, up, &own, true);
+        assert_eq!(list, live);
+        assert_eq!(learned, Some("@secret-self:beeper".to_owned()));
+        // With the id known, the entry is ours: taking it away leaves
+        // theirs.
+        let own2 = vec!["@secret-self:beeper".to_owned(), "@account-id".to_owned()];
+        assert!(reaction_is_mine_of(&live, up, &own2));
+        assert_eq!(settled(&live, &live, up, &own2, false).0, before);
+        // The answer came first: nothing new is there, ours is added.
+        let (list, learned) = settled(&before, &before, up, &own, true);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1]["isSelf"], true);
+        assert_eq!(learned, None);
+        // Nothing is learned from an entry that was there before, from
+        // another emoji, from an entry known as ours, or from two new
+        // ones, where it cannot be told which is ours.
+        assert_eq!(our_new_entry(&live, &live, up, &own), None);
+        let other = vec![json!({"reactionKey": "x", "participantID": "@new:x"})];
+        assert_eq!(our_new_entry(&[], &other, up, &own), None);
+        let known = vec![json!({"reactionKey": up, "participantID": "@account-id"})];
+        assert_eq!(our_new_entry(&[], &known, up, &own), None);
+        let two = vec![
+            json!({"reactionKey": up, "participantID": "@a:x"}),
+            json!({"reactionKey": up, "participantID": "@b:x"}),
+        ];
+        assert_eq!(our_new_entry(&[], &two, up, &own), None);
+        assert_eq!(settled(&[], &two, up, &own, true).0.len(), 3);
+        // Beeper lists us under an id we know, and someone else gave
+        // the same emoji in the same moment: theirs is not taken for
+        // ours.
+        let with_known = vec![
+            json!({"reactionKey": up, "participantID": "@account-id"}),
+            json!({"reactionKey": up, "participantID": "@someone:x"}),
+        ];
+        assert_eq!(our_new_entry(&[], &with_known, up, &own), None);
+        // The entry the app put there itself is beside Beeper's: the
+        // id is still learned.
+        let beside = vec![
+            json!({"reactionKey": up, "participantID": "@account-id", "isSelf": true}),
+            json!({"reactionKey": up, "participantID": "@secret-self:beeper"}),
+        ];
+        assert_eq!(
+            our_new_entry(&[], &beside, up, &own),
+            Some("@secret-self:beeper".to_owned())
+        );
+    }
 
     #[test]
     fn a_reaction_beeper_already_lists_as_ours_is_not_added_again() {

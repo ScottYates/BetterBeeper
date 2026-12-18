@@ -130,6 +130,10 @@ pub struct State {
     /// Text typed in this app's message box and left there, by chat.
     /// Kept for as long as the app runs.
     local_drafts: HashMap<String, String>,
+    /// Ids Beeper was seen to list our own reactions under, where they
+    /// are none of the ids the accounts and chats give for us. Kept for
+    /// as long as the app runs.
+    learned_own_ids: Vec<String>,
     page: ChatPageState,
     used_cursors: HashSet<String>,
     version: u64,
@@ -584,6 +588,21 @@ impl State {
         self.local_drafts = drafts;
         self.bump_local();
         true
+    }
+
+    /// Notes an id as one of ours. False when it was known or is empty.
+    pub fn learn_own_id(&mut self, id: &str) -> bool {
+        if id.is_empty() || self.learned_own_ids.iter().any(|known| known == id) {
+            return false;
+        }
+        self.learned_own_ids.push(id.to_owned());
+        self.bump_local();
+        true
+    }
+
+    /// The ids noted as ours.
+    pub fn learned_own_ids(&self) -> &[String] {
+        &self.learned_own_ids
     }
 
     /// How many chats have such a text.

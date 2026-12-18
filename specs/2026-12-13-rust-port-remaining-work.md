@@ -108,6 +108,7 @@ publish; their tags stay.
 | rc.65 | Pictures in a chat export |
 | rc.66 | A setting to put pictures inside an exported page |
 | rc.67 | Reaction counts put right; favourite reactions by key; no HTML tags in the chat list |
+| rc.68 | A reaction of ours no longer counted twice when Beeper lists us under another id |
 
 ## Stage 3: composer
 
@@ -1907,3 +1908,29 @@ rc.67. Three things reported on 2026-12-17.
     followed by a letter, `/` or `!`, with a `>` later. A text such as
     `<last>` is read as a tag and shows nothing, in the thread as
     before and now in these places too.
+
+rc.68. Reported on 2026-12-17 after rc.67: a reaction given with the
+key showed at once with a 2.
+
+- What rc.67 assumed and what is taken to be wrong: that Beeper lists
+  our reaction under the id on the account, or the id the chat marks
+  as the user. When it lists us under another id, its entry was not
+  known as ours, the app added its own beside it, and the two were
+  counted as two people. This is the reading that fits the report; it
+  was not seen against a running Beeper.
+- The answer to our request is now settled against the list as it was
+  when Beeper was asked. One entry with that emoji that was not there
+  before, from an id not known as ours, is ours: nothing is added, and
+  the id is noted as ours.
+- When the answer comes first, the app's own entry stands until
+  Beeper's list comes; the id is noted then.
+- Ids noted this way are kept while the app runs. They are used with
+  the account's id and the chat's to tell whose a reaction is.
+- Our own entries for an emoji count as one person whichever of our
+  ids they stand under.
+- Not taken for ours: an entry that was there before, two new entries
+  at once, or a new entry when another is already listed under an id
+  known as ours.
+- If someone else gives the same emoji between our request and its
+  answer, and Beeper's list with ours has not come yet, theirs is
+  taken for ours until the app is started again. Not guarded against.
