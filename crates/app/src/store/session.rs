@@ -4279,6 +4279,9 @@ mod tests {
         until_true(cx, "the end was saved", || {
             service.settings_get().mute_until.contains_key("c2")
         });
+        // The session's own copy follows the save's answer; the look
+        // below reads that copy.
+        until(cx, &session, |s| s.settings().mute_until.contains_key("c2"));
         session.update(cx, |s, cx| s.unmute_due(10, cx));
         until_true(cx, "the end was cleared", || {
             service.settings_get().mute_until.is_empty()
