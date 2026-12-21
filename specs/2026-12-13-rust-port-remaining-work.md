@@ -109,6 +109,7 @@ publish; their tags stay.
 | rc.66 | A setting to put pictures inside an exported page |
 | rc.67 | Reaction counts put right; favourite reactions by key; no HTML tags in the chat list |
 | rc.68 | A reaction of ours no longer counted twice when Beeper lists us under another id |
+| rc.69 | Reactions on Google Voice, sent and read as text messages |
 
 ## Stage 3: composer
 
@@ -1934,3 +1935,32 @@ key showed at once with a 2.
 - If someone else gives the same emoji between our request and its
   answer, and Beeper's list with ours has not come yet, theirs is
   taken for ours until the app is started again. Not guarded against.
+
+rc.69. Reactions on Google Voice, asked for on 2026-12-21.
+
+- Google Voice carries text messages and has no reactions of its own.
+  In a Google Voice chat a reaction goes out as a text message, the
+  way Android phones write one: the emoji, `to`, and the message's
+  words in quote marks. Words past 80 characters are cut and end in an
+  ellipsis. Beeper's reaction call is not used there.
+- Such texts are read in those chats, ours and other people's. Each is
+  shown as a reaction on the message it quotes, and not as a bubble of
+  its own. Both ways of writing are read: Android's, and the iPhone's
+  verbs (Loved, Liked, Disliked, Laughed at, Emphasized, Questioned,
+  and "Reacted" with an emoji).
+  - The quoted message is the newest earlier one with those words, at
+    most 300 messages back. A shortened quote matches a message that
+    starts with it, from 8 characters on.
+  - A text that quotes nothing found in the chat stays a message. So
+    does a send of ours that failed.
+  - The iPhone's "Removed a heart from" texts take the reaction away.
+- A reaction of ours cannot be taken back once sent: pressing it again
+  says so. A message with no words (a picture alone) cannot be quoted,
+  and that is said too.
+- The chat list shows the carrying text as the chat's last message.
+- Which chats these are is told by the network's name, "Google Voice".
+  Other text-message networks are left as they were.
+- Not seen against a running Beeper: what Beeper answers to a reaction
+  on Google Voice today, and how the other side's phone shows our
+  text. A phone that understands the form shows a reaction; one that
+  does not shows the text.

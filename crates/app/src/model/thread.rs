@@ -534,7 +534,7 @@ fn reply_of(message: &Message, by_id: &HashMap<&str, &Message>) -> Option<ReplyQ
 /// lists had one for each emoji with a count. The same person giving
 /// the same emoji twice in the list is counted once, and so are our
 /// own entries, under whichever of our ids they stand.
-fn reactions_of(message: &Message, own: &[String]) -> Vec<ReactionChip> {
+fn reactions_of(reactions: &[bb_core::model::Reaction], own: &[String]) -> Vec<ReactionChip> {
     /// One emoji's reactions while they are counted.
     struct Counted<'a> {
         key: &'a str,
@@ -545,7 +545,7 @@ fn reactions_of(message: &Message, own: &[String]) -> Vec<ReactionChip> {
     }
     let ours = |id: &str| own.iter().any(|o| o == id);
     let mut chips: Vec<Counted> = Vec::new();
-    for reaction in &message.reactions {
+    for reaction in reactions {
         let key = reaction.key().unwrap_or_default();
         let who = reaction
             .participant_id
@@ -715,10 +715,20 @@ pub fn items(
     }
 
     let chat_network = state.network_name_for(chat.network.as_deref(), chat.account_id.as_deref());
+    // Where reactions travel as text messages, those are read: each
+    // is shown on the message it quotes, and not as a bubble.
+    let as_text = crate::model::sms_reactions::by_text(&chat_network)
+        .then(|| crate::model::sms_reactions::folded(messages));
     let mut out = Vec::new();
     let mut last_day = None;
     let mut previous: Option<&Message> = None;
     for message in renderable(messages, state) {
+        if as_text
+            .as_ref()
+            .is_some_and(|folded| folded.hidden.contains(&message.id))
+        {
+            continue;
+        }
         let ts = message.timestamp.as_ref().map(|ts| ts.millis());
         let day = ts.map(|ts| day_key(ts, zone));
         if day != last_day || out.is_empty() {
@@ -791,7 +801,10 @@ pub fn items(
             reactions: if hidden {
                 Vec::new()
             } else {
-                reactions_of(message, &own)
+                match &as_text {
+                    Some(folded) => reactions_of(&folded.reactions_of(message), &own),
+                    None => reactions_of(&message.reactions, &own),
+                }
             },
             meta: if hidden {
                 Vec::new()
@@ -1306,6 +1319,48 @@ mod tests {
             own_ids(&state, &chat, Some("acc")),
             ["@secret-self:beeper", "@chat-self:x", "@me:x"]
         );
+    }
+
+    #[test]
+    fn on_google_voice_a_reaction_sent_as_text_is_a_chip_on_the_message_it_quotes() {
+        let state = State::new();
+        let list: Vec<Message> = [
+            json!({"id": "1", "text": "lunch at noon?", "isSender": true, "senderID": "@me:x"}),
+            json!({"id": "2", "text": "\u{2764}\u{FE0F} to \"lunch at noon?\"", "senderID": "@them:x"}),
+            json!({"id": "3", "text": "\u{1F44D} to \"something else\"", "senderID": "@them:x"}),
+        ]
+        .into_iter()
+        .map(msg)
+        .collect();
+        let rows = |network: &str| -> Vec<(String, Vec<String>)> {
+            let chat = chat(json!({"id": "d", "type": "single", "network": network,
+                "participants": {"items": [{"id": "@me:x", "isSelf": true}, {"id": "@them:x"}]}}));
+            items(&chat, &list, &state, now())
+                .into_iter()
+                .filter_map(|item| match item {
+                    ThreadItem::Message(row) => Some((
+                        row.id.clone(),
+                        row.reactions
+                            .iter()
+                            .map(|chip| chip.label.clone())
+                            .collect(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The text that carried the reaction is not shown; one that
+        // quotes nothing in the chat is.
+        assert_eq!(
+            rows("Google Voice"),
+            [
+                ("1".to_owned(), vec!["\u{2764}\u{FE0F} 1".to_owned()]),
+                ("3".to_owned(), vec![]),
+            ]
+        );
+        // On another network such a text is a message like any other.
+        assert_eq!(rows("Signal").len(), 3);
+        assert!(rows("Signal").iter().all(|(_, chips)| chips.is_empty()));
     }
 
     #[test]

@@ -715,13 +715,24 @@ impl ThreadStore {
         let Some(chat_id) = self.chat_id.clone() else {
             return;
         };
+        let by_text = self
+            .chat(cx)
+            .is_some_and(|chat| self.reacts_by_text(&chat, cx));
         let (emoji, target) = {
             let session = self.session.read(cx);
             let state = session.state();
+            // A text that carried a reaction is no message to react to.
+            let carried = if by_text {
+                crate::model::sms_reactions::folded(state.messages(&chat_id)).hidden
+            } else {
+                Default::default()
+            };
             (
                 session.favorite_reactions().get(slot).cloned(),
-                quick::target(state.messages(&chat_id), |id| state.is_message_deleted(id))
-                    .map(str::to_owned),
+                quick::target(state.messages(&chat_id), |id| {
+                    state.is_message_deleted(id) || carried.contains(id)
+                })
+                .map(str::to_owned),
             )
         };
         match (emoji, target) {
@@ -731,6 +742,46 @@ impl ThreadStore {
         }
     }
 
+    /// Whether reactions in this chat go out as text messages.
+    fn reacts_by_text(&self, chat: &Chat, cx: &Context<Self>) -> bool {
+        let state = self.session.read(cx).state();
+        crate::model::sms_reactions::by_text(
+            &state.network_name_for(chat.network.as_deref(), chat.account_id.as_deref()),
+        )
+    }
+
+    /// Sends our reaction to a message as a text that quotes it. One
+    /// that was sent cannot be taken back, and a message without words
+    /// cannot be quoted: both are said.
+    fn react_by_text(&mut self, chat: Chat, message: &Message, key: &str, cx: &mut Context<Self>) {
+        use crate::model::sms_reactions as sms;
+        let given = {
+            let state = self.session.read(cx).state();
+            sms::folded(state.messages(&chat.id)).is_mine(&message.id, key)
+        };
+        if given {
+            self.say(sms::NO_TAKING_BACK, true, cx);
+            return;
+        }
+        if chat.is_read_only {
+            self.say(composer::READ_ONLY_TEXT, true, cx);
+            return;
+        }
+        let Some(text) = sms::sent_text(key, message) else {
+            self.say(sms::NOTHING_TO_QUOTE, true, cx);
+            return;
+        };
+        self.run_sends(
+            chat,
+            vec![composer::Outgoing {
+                text: Some(text),
+                attachment: None,
+            }],
+            None,
+            cx,
+        );
+    }
+
     /// Adds our reaction to a message, or takes it away.
     pub fn toggle_reaction(&mut self, message_id: &str, key: &str, cx: &mut Context<Self>) {
         let (Some(chat_id), Some(message)) = (self.chat_id.clone(), self.message(message_id, cx))
@@ -738,6 +789,14 @@ impl ThreadStore {
             return;
         };
         if key.is_empty() {
+            return;
+        }
+        // On a network without reactions of its own, a text message
+        // carries it.
+        if let Some(chat) = self.chat(cx)
+            && self.reacts_by_text(&chat, cx)
+        {
+            self.react_by_text(chat, &message, key, cx);
             return;
         }
         let account = message.account_id.clone();
@@ -3541,6 +3600,77 @@ pub(crate) mod tests {
         });
         thread.update(cx, |t, cx| t.toggle_reaction(&target, "+", cx));
         until(cx, &session, |s| reaction_keys(s, &target).is_empty());
+    }
+
+    #[gpui::test]
+    fn on_google_voice_a_reaction_goes_out_as_a_text_message(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_with_own(cx);
+        session.update(cx, |s, cx| {
+            s.state_mut(cx)
+                .upsert_chat(&json!({"id": "c2", "network": "Google Voice"}));
+        });
+        let sends = |f: &Fixture| {
+            f.fake
+                .requests()
+                .into_iter()
+                .filter(|r| r.method == "POST" && r.path == "/v1/chats/c2/messages")
+                .collect::<Vec<_>>()
+        };
+        let chips = |t: &ThreadStore| -> Vec<(String, bool)> {
+            t.items()
+                .iter()
+                .find_map(|item| match item {
+                    ThreadItem::Message(row) if row.id == "mine" => Some(
+                        row.reactions
+                            .iter()
+                            .map(|chip| (chip.label.clone(), chip.mine))
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        thread.update(cx, |t, cx| t.toggle_reaction("mine", "\u{1F44D}", cx));
+        until_true(cx, "the text went out", || sends(&f).len() == 1);
+        assert_eq!(
+            sends(&f)[0].body["text"],
+            "\u{1F44D} to \"Tom & I are late\""
+        );
+        // Beeper's reactions were not asked for anything.
+        assert!(
+            f.fake
+                .requests()
+                .iter()
+                .all(|r| !r.path.contains("/reactions"))
+        );
+        // The message shows the reaction as ours, and the text that
+        // carried it is no bubble of its own.
+        until(cx, &thread, |t| {
+            chips(t) == [("\u{1F44D} 1".to_owned(), true)]
+        });
+        let shown = message_ids(&thread, cx);
+        assert_eq!(shown.iter().filter(|id| id.as_str() == "mine").count(), 1);
+        let texts = session.read_with(cx, |s, _| {
+            crate::model::sms_reactions::folded(s.state().messages("c2")).hidden
+        });
+        assert!(shown.iter().all(|id| !texts.contains(id)), "{shown:?}");
+        // The same again cannot take it back: it says so and sends
+        // nothing.
+        thread.update(cx, |t, cx| t.toggle_reaction("mine", "\u{1F44D}", cx));
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.notice().map(|n| n.text.clone())),
+            Some(crate::model::sms_reactions::NO_TAKING_BACK.to_owned())
+        );
+        settle(cx, Duration::from_millis(100));
+        assert_eq!(sends(&f).len(), 1);
+        // The key for a favourite goes to the newest real message, not
+        // to the text that carried the reaction.
+        thread.update(cx, |t, cx| t.react_quick(1, cx));
+        until_true(cx, "the second text went out", || sends(&f).len() == 2);
+        assert_eq!(
+            sends(&f)[1].body["text"],
+            "\u{2764}\u{FE0F} to \"Tom & I are late\""
+        );
     }
 
     #[gpui::test]

@@ -30,6 +30,7 @@ pub mod search;
 pub mod settings;
 pub mod share;
 pub mod sidebar;
+pub mod sms_reactions;
 pub mod spelling;
 pub mod taskbar;
 pub mod theme;
