@@ -115,6 +115,7 @@ publish; their tags stay.
 | rc.72 | Quick replies with the texts sent most often; emoji found by name; send later |
 | rc.73 | Starred messages; pictures and videos of all chats; several messages picked at once; an editor for favourite reactions |
 | rc.74 | Fixes from the review of rc.70 to rc.73: no second send of a message set for later; snoozed chats come back with the window in front; mornings on the right day when clocks change; no pictures lost between pages |
+| rc.75 | The emoji list in the favourite-reactions editor is shown whole |
 
 ## Stage 3: composer
 
@@ -2147,3 +2148,10 @@ Left as they are:
   timed on a large one.
 - Nothing tests that the half-minute loop calls the three checks; the
   tests call them directly.
+
+## rc.75
+
+- In Settings, the emoji that can be made favourites were in a box four
+  rows high that scrolled by itself and had no scroll bar, so the list
+  looked cut off. The whole list is now laid out and the dialog
+  scrolls.

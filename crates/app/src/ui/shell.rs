@@ -1753,6 +1753,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn every_emoji_that_can_be_made_a_favourite_is_shown(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window =
+            cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| shell.key(",", CTRL, cx))
+            .unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        // The list is not a small box that cuts its rows off: all of it
+        // is laid out, and the dialog scrolls.
+        let list = vcx.debug_bounds("favourite-choices").expect("the list");
+        let last = crate::model::emoji_catalog::CATALOG.len() - 1;
+        let tile = vcx
+            .debug_bounds(Box::leak(format!("favourite-add-{last}").into_boxed_str()))
+            .expect("the last emoji");
+        assert!(
+            tile.bottom() <= list.bottom() + gpui::px(0.5),
+            "the last emoji ends at {:?}, the list at {:?}",
+            tile.bottom(),
+            list.bottom()
+        );
+    }
+
+    #[gpui::test]
     fn keys_and_the_gear_open_settings_and_escape_closes_it(cx: &mut TestAppContext) {
         let f = Fixture::signed_in(cx);
         let session = cx.new(|cx| Session::new(f.backend.clone(), cx));

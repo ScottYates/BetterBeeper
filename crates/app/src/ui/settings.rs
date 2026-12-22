@@ -709,8 +709,9 @@ impl Render for SettingsDialog {
             .child(
                 div()
                     .id("favourite-choices")
-                    .max_h(px(t.scaled(132.)))
-                    .overflow_y_scroll()
+                    .debug_selector(|| "favourite-choices".to_owned())
+                    // All of it is shown. The dialog scrolls; a small box
+                    // that scrolls inside it looked cut off.
                     .flex()
                     .flex_wrap()
                     .children(
@@ -721,6 +722,7 @@ impl Render for SettingsDialog {
                             .map(|(n, (emoji, _))| {
                                 div()
                                     .id(("favourite-add", n))
+                                    .debug_selector(move || format!("favourite-add-{n}"))
                                     .size(px(t.scaled(30.)))
                                     .flex()
                                     .items_center()
