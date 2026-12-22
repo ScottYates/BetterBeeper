@@ -116,6 +116,7 @@ publish; their tags stay.
 | rc.73 | Starred messages; pictures and videos of all chats; several messages picked at once; an editor for favourite reactions |
 | rc.74 | Fixes from the review of rc.70 to rc.73: no second send of a message set for later; snoozed chats come back with the window in front; mornings on the right day when clocks change; no pictures lost between pages |
 | rc.75 | The emoji list in the favourite-reactions editor is shown whole |
+| rc.76 | A chat's last message of several lines no longer spills over the row above |
 
 ## Stage 3: composer
 
@@ -2155,3 +2156,13 @@ Left as they are:
   rows high that scrolled by itself and had no scroll bar, so the list
   looked cut off. The whole list is now laid out and the dialog
   scrolls.
+
+## rc.76
+
+- In the chat list, a last message or a draft of several lines was
+  drawn on several lines. The row has room for one, so the text
+  spilled over the row above and below. Plain text is now put on one
+  line there, as text with tags already was. The same holds for reply
+  quotes and notifications, which use the same one-line form.
+- A test draws the list at several text sizes and checks that a row's
+  words lie inside the row.

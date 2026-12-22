@@ -342,7 +342,13 @@ fn row(state: &State, chat: &Chat, active: Option<&str>, now: DateTime<FixedOffs
     };
     let preview = match draft {
         // A note row shows its preview even when it has a draft.
-        Some(text) if !is_note => format!("Draft: {}", decode_entities(text)),
+        Some(text) if !is_note => format!(
+            "Draft: {}",
+            decode_entities(text)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         _ => state.chat_preview_text(chat),
     };
     // The avatar is seeded from the chat's id and lettered from its name.
@@ -692,6 +698,14 @@ mod tests {
         assert_eq!(row.initials, "?");
         assert_eq!(row.unread.as_deref(), Some("99+"));
         assert_eq!(row.preview, "Draft: half a <thought>");
+        // A draft of several lines is shown on one.
+        let lines = state_with(json!([
+            {"id": "c9", "title": "Sam", "draft": {"text": "first\n\nsecond line"}},
+        ]));
+        assert_eq!(
+            rows(&lines, View::Inbox, None, now())[0].preview,
+            "Draft: first second line"
+        );
         assert_eq!(row.flags, vec![FLAG_PINNED, FLAG_MUTED, FLAG_DRAFT]);
         assert!(!row.is_active);
         assert_eq!(row.time, "");

@@ -515,3 +515,15 @@ fn what_counts_as_html() {
     assert!(!looks_like_html("no tags at all"));
     assert!(!looks_like_html("<b unclosed"));
 }
+
+#[test]
+fn the_one_line_form_has_no_line_breaks_whatever_the_text_is() {
+    // Plain text of several lines: the chat list has room for one.
+    assert_eq!(
+        readable_line("Trae says:\n\nOr honestly I was\r\n\tthinking"),
+        "Trae says: Or honestly I was thinking"
+    );
+    assert_eq!(readable_line("a &amp; b\nc"), "a & b c");
+    assert_eq!(readable_line("one<br>two"), "one two");
+    assert_eq!(readable_line("  plain  "), "plain");
+}

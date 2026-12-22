@@ -784,14 +784,12 @@ pub fn readable(text: &str) -> String {
 
 /// `readable`, on one line: for the chat list, a quote, a notification.
 pub fn readable_line(text: &str) -> String {
-    if looks_like_html(text) {
-        readable(text)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    } else {
-        decode_entities(text)
-    }
+    // Plain text can have several lines too. Drawn in a place made for
+    // one, the others spill over what is above and below.
+    readable(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

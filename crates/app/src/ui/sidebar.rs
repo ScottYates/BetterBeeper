@@ -754,7 +754,17 @@ impl Sidebar {
                     .group("chat-row")
                     .relative()
                     .child(avatar_wrap)
-                    .child(div().flex_1().min_w_0().child(top).child(bottom))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector({
+                                let id = row.id.clone();
+                                move || format!("chat-words-{id}")
+                            })
+                            .child(top)
+                            .child(bottom),
+                    )
                     // Shown while the pointer is on the row.
                     .child(
                         div()
@@ -1813,6 +1823,54 @@ mod tests {
             None
         );
         assert!(!session.read_with(&vcx, |s, _| s.menu_open()));
+    }
+
+    #[gpui::test]
+    fn a_rows_words_fit_in_the_row_at_every_text_size(cx: &mut TestAppContext) {
+        let (_f, session, window) = opened(cx);
+        cx.update(gpui_component::init);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        for (scale, compact) in [
+            (1.0, false),
+            (1.3, false),
+            (1.6, false),
+            (1.0, true),
+            (1.3, true),
+        ] {
+            vcx.update(|_, cx| {
+                let settings = bb_core::settings::Settings {
+                    compact_density: compact,
+                    text_scale: scale,
+                    ..session.read(cx).settings().clone()
+                };
+                crate::ui::theme::sync(&settings, true, cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+            let list = vcx.debug_bounds("chat-list-frame").expect("the list");
+            for id in ["c1", "c2"] {
+                let row = vcx
+                    .debug_bounds(Box::leak(format!("chat-row-{id}").into_boxed_str()))
+                    .expect("a row");
+                let words = vcx
+                    .debug_bounds(Box::leak(format!("chat-words-{id}").into_boxed_str()))
+                    .expect("its words");
+                assert!(
+                    row.top() >= list.top()
+                        && words.top() >= row.top()
+                        && words.bottom() <= row.bottom(),
+                    "scale {scale}, compact {compact}, {id}: list from {:?}, row {:?} to {:?}, words {:?} to {:?}",
+                    list.top(),
+                    row.top(),
+                    row.bottom(),
+                    words.top(),
+                    words.bottom()
+                );
+            }
+        }
     }
 
     #[gpui::test]
