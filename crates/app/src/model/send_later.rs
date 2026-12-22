@@ -22,6 +22,9 @@ pub const DISCARD: &str = "Discard";
 pub const SENT_TEXT: &str = "A message set for later was sent";
 pub const FAILED_TEXT: &str = "A message set for later could not be sent. It waits in its chat.";
 pub const DISCARDED_TEXT: &str = "The message was discarded";
+pub const PLAIN_ONLY_TEXT: &str =
+    "A reply or a message with files cannot be set for later. Send it now, or cancel the reply.";
+pub const SENDING_TEXT: &str = "The message is being sent and cannot be discarded";
 
 /// One message that waits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,10 +143,16 @@ where
         .map(|at| at.format("%a %b %-d, %H:%M").to_string())
         .unwrap_or_default();
     if one.held {
-        format!("Not sent, the app was not running at {when}: {words}")
+        format!("Not sent, it was due {when}: {words}")
     } else {
         format!("To be sent {when}: {words}")
     }
+}
+
+/// The line for one that Beeper is being given right now.
+pub fn sending_text(one: &Scheduled) -> String {
+    let words: String = one.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("Sending: {}", bb_core::entities::clip_text(&words, 60))
 }
 
 #[cfg(test)]
@@ -229,13 +238,17 @@ mod tests {
             waiting_text(&one("a", at), &Utc),
             "To be sent Tue Dec 1, 09:15: happy birthday"
         );
+        assert_eq!(
+            sending_text(&Scheduled {
+                text: "see  you\nthere".into(),
+                ..one("a", 0)
+            }),
+            "Sending: see you there"
+        );
         let held = Scheduled {
             held: true,
             ..one("a", at)
         };
-        assert!(
-            waiting_text(&held, &Utc)
-                .starts_with("Not sent, the app was not running at Tue Dec 1, 09:15")
-        );
+        assert!(waiting_text(&held, &Utc).starts_with("Not sent, it was due Tue Dec 1, 09:15"));
     }
 }

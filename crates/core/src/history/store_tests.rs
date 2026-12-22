@@ -803,20 +803,68 @@ fn the_messages_with_files_are_found_newest_first_in_one_chat_or_all() {
     store
         .upsert_messages("b", &[with_file("b1", 250), with_file("b2", 50)], None)
         .unwrap();
-    let ids = |chat: Option<&str>, before: Option<i64>, limit: usize| -> Vec<String> {
-        store
-            .with_files(chat, before, limit)
-            .unwrap()
-            .into_iter()
-            .map(|(chat, message)| format!("{chat}/{}", message.id))
-            .collect()
-    };
+    let ids =
+        |chat: Option<&str>, before: Option<(i64, &str, &str)>, limit: usize| -> Vec<String> {
+            let before = before.map(|(ts, id, chat_id)| FilesBefore {
+                ts,
+                id: id.into(),
+                chat_id: chat_id.into(),
+            });
+            store
+                .with_files(chat, before.as_ref(), limit)
+                .unwrap()
+                .into_iter()
+                .map(|(chat, message)| format!("{chat}/{}", message.id))
+                .collect()
+        };
     assert_eq!(ids(None, None, 10), ["a/a3", "b/b1", "a/a1", "b/b2"]);
     assert_eq!(ids(Some("a"), None, 10), ["a/a3", "a/a1"]);
     assert_eq!(ids(None, None, 2), ["a/a3", "b/b1"]);
     // The next page: those older than the last one seen.
-    assert_eq!(ids(None, Some(250), 10), ["a/a1", "b/b2"]);
+    assert_eq!(ids(None, Some((250, "b1", "b")), 10), ["a/a1", "b/b2"]);
     assert!(ids(Some("nobody"), None, 10).is_empty());
+}
+
+#[test]
+fn the_pages_of_messages_with_files_lose_none_that_share_a_time() {
+    let (_dir, store) = open();
+    let with_file = |id: &str, ts: i64| {
+        let mut m = msg(id, ts, "");
+        m["attachments"] = json!([{"id": format!("f-{id}"), "type": "img", "fileName": "p.jpg"}]);
+        m
+    };
+    // An album: five messages at one moment, in two chats, and the same
+    // id in both.
+    store
+        .upsert_messages(
+            "a",
+            &[
+                with_file("m1", 100),
+                with_file("m2", 100),
+                with_file("m3", 100),
+            ],
+            None,
+        )
+        .unwrap();
+    store
+        .upsert_messages("b", &[with_file("m2", 100), with_file("m0", 100)], None)
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut before: Option<FilesBefore> = None;
+    loop {
+        let page = store.with_files(None, before.as_ref(), 2).unwrap();
+        let Some((chat_id, last)) = page.last() else {
+            break;
+        };
+        before = Some(FilesBefore {
+            ts: last.ts(),
+            id: last.id.clone(),
+            chat_id: chat_id.clone(),
+        });
+        seen.extend(page.iter().map(|(chat, m)| format!("{chat}/{}", m.id)));
+        assert!(seen.len() <= 5, "a message came twice: {seen:?}");
+    }
+    assert_eq!(seen, ["a/m3", "b/m2", "a/m2", "a/m1", "b/m0"]);
 }
 
 #[test]

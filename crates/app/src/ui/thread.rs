@@ -1266,6 +1266,14 @@ impl ThreadView {
         let Some(chat) = store.chat(cx) else {
             return;
         };
+        // What waits is text alone. A reply or files would be left
+        // behind in the box and go out with the next message.
+        if store.reply_to().is_some() || !store.attachments().is_empty() {
+            self.session.update(cx, |session, cx| {
+                session.say(crate::model::send_later::PLAIN_ONLY_TEXT, true, cx)
+            });
+            return;
+        }
         let text = self.composer_text(cx);
         let taken = self.session.update(cx, |session, cx| {
             session.send_later(&chat.id, &text, when, cx)
@@ -1824,6 +1832,9 @@ impl ThreadView {
             // The frames of the chat that was left are let go.
             self.gifs.update(cx, |gifs, cx| gifs.clear(cx));
             self.asking_delete = None;
+            // Picked messages and the send-later menu are the old chat's.
+            self.picked = None;
+            self.later_open = false;
             self.drop_search_box();
         }
         // A menu or a question about a message that is gone closes.
@@ -3566,16 +3577,23 @@ impl Render for ThreadView {
                                 .child(label)
                         };
                         let (send_id, drop_id) = (one.id.clone(), one.id.clone());
+                        let sending = self.session.read(cx).is_sending_later(&one.id);
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.))
                             .py(px(2.))
                             .text_size(px(t.scaled(12.5)))
-                            .text_color(color(if one.held { t.danger } else { t.text_dim }))
-                            .child(div().flex_1().min_w_0().truncate().child(
-                                crate::model::send_later::waiting_text(&one, &chrono::Local),
-                            ))
+                            .text_color(color(if one.held && !sending {
+                                t.danger
+                            } else {
+                                t.text_dim
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(if sending {
+                                crate::model::send_later::sending_text(&one)
+                            } else {
+                                crate::model::send_later::waiting_text(&one, &chrono::Local)
+                            }))
                             .child(
                                 small(("later-now", n), crate::model::send_later::SEND_NOW)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -4991,6 +5009,66 @@ mod tests {
         session.update(&mut vcx, |s, cx| s.discard_scheduled(&waiting[0].id, cx));
         draw(&mut vcx);
         assert!(vcx.debug_bounds("send-later-waiting").is_none());
+    }
+
+    #[gpui::test]
+    fn a_reply_is_not_set_for_later_and_stays_a_reply(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (_f, session, thread, window) = view_with_own(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = session.read_with(&vcx, |s, _| s.state().messages("c2")[0].id.clone());
+        thread.update(&mut vcx, |t, cx| t.start_reply(&id, cx));
+        assert!(thread.read_with(&vcx, |t, _| t.reply_to().is_some()));
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.set_composer_text("about that", window, cx);
+                view.send_later(When::Tomorrow, window, cx);
+            })
+            .unwrap();
+        // A message set for later carries no reply: it is refused, and
+        // the text and the reply are left as they are.
+        assert!(session.read_with(&vcx, |s, _| s.scheduled().is_empty()));
+        assert_eq!(
+            session.read_with(&vcx, |s, _| s.toast().map(|t| (t.text.clone(), t.error))),
+            Some((crate::model::send_later::PLAIN_ONLY_TEXT.into(), true))
+        );
+        assert_eq!(
+            window
+                .read_with(&vcx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            "about that"
+        );
+        assert!(thread.read_with(&vcx, |t, _| t.reply_to().is_some()));
+    }
+
+    #[gpui::test]
+    fn picking_ends_when_another_chat_is_opened(cx: &mut TestAppContext) {
+        let (_f, session, thread, window) = view_with_own(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = session.read_with(&vcx, |s, _| s.state().messages("c2")[0].id.clone());
+        window
+            .update(&mut vcx, |view, _, cx| {
+                view.pick(&id, cx);
+                view.toggle_later(cx);
+            })
+            .unwrap();
+        assert!(
+            window
+                .read_with(&vcx, |view, _| view.picked().is_some())
+                .unwrap()
+        );
+        thread.update(&mut vcx, |t, cx| t.open("c1", cx));
+        until(&mut vcx, &thread, |t| t.status() == ThreadStatus::Ready);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+        assert!(
+            window
+                .read_with(&vcx, |view, _| view.picked().is_none())
+                .unwrap()
+        );
+        assert!(!window.read_with(&vcx, |view, _| view.later_open).unwrap());
     }
 
     #[gpui::test]

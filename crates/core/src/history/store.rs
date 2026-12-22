@@ -171,6 +171,15 @@ pub struct Reconciled {
     pub written: u64,
 }
 
+/// Where a page of the messages with files ended: the next page starts
+/// after this message. Several messages can share one time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesBefore {
+    pub ts: i64,
+    pub id: String,
+    pub chat_id: String,
+}
+
 #[derive(Debug)]
 pub struct Store {
     db: Mutex<Connection>,
@@ -649,26 +658,31 @@ impl Store {
 
     /// The stored messages that carry files, the newest first, with the
     /// chat each is in: of one chat, or of all. `before` holds the list
-    /// to those older than a moment, for the page after the one that
-    /// ended there.
+    /// to those after a message in that order, for the page after the
+    /// one that ended there.
     pub fn with_files(
         &self,
         chat_id: Option<&str>,
-        before: Option<i64>,
+        before: Option<&FilesBefore>,
         limit: usize,
     ) -> Result<Vec<(String, Message)>> {
         let db = self.db();
+        let (ts, id, chat) = match before {
+            Some(b) => (Some(b.ts), Some(b.id.as_str()), Some(b.chat_id.as_str())),
+            None => (None, None, None),
+        };
         let rows = db
             .prepare_cached(
                 "SELECT chatID, payload FROM messages
                   WHERE gone = 0
                     AND (?1 IS NULL OR chatID = ?1)
-                    AND (?2 IS NULL OR ts < ?2)
+                    AND (?2 IS NULL OR ts < ?2
+                         OR (ts = ?2 AND (id < ?3 OR (id = ?3 AND chatID < ?4))))
                     AND json_array_length(payload, '$.attachments') > 0
-                  ORDER BY ts DESC, id DESC
-                  LIMIT ?3",
+                  ORDER BY ts DESC, id DESC, chatID DESC
+                  LIMIT ?5",
             )?
-            .query_map(rusqlite::params![chat_id, before, limit as i64], |row| {
+            .query_map(params![chat_id, ts, id, chat, limit as i64], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

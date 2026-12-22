@@ -1499,7 +1499,9 @@ mod tests {
             move |_, cx| Sidebar::new(session, avatars, cx)
         });
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         cx.run_until_parked();
         (f, session, window)
     }

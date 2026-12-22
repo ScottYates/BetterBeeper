@@ -54,20 +54,27 @@ impl When {
 
     /// The moment, counted from `now` in the user's own time.
     pub fn at<Tz: TimeZone>(self, now: &DateTime<Tz>) -> i64 {
-        let morning_in = |days: i64| {
-            let day = (now.clone() + Duration::days(days)).date_naive();
-            day.and_hms_opt(MORNING, 0, 0)
-                .and_then(|at| now.timezone().from_local_datetime(&at).earliest())
+        // Days are counted on the calendar. A day on which the clocks
+        // change is not 24 hours long.
+        let morning_in = |days: u64| {
+            let day = now
+                .date_naive()
+                .checked_add_days(chrono::Days::new(days))
+                .unwrap_or_else(|| now.date_naive());
+            // A morning hour that does not exist that day: the next
+            // hour that does.
+            (0..=3)
+                .filter_map(|later| day.and_hms_opt(MORNING + later, 0, 0))
+                .find_map(|at| now.timezone().from_local_datetime(&at).earliest())
                 .map(|at| at.timestamp_millis())
-                // A morning hour that does not exist that day: a day on.
-                .unwrap_or_else(|| (now.clone() + Duration::days(days)).timestamp_millis())
+                .unwrap_or_else(|| (now.clone() + Duration::days(days as i64)).timestamp_millis())
         };
         match self {
             When::InAnHour => (now.clone() + Duration::hours(1)).timestamp_millis(),
             When::InThreeHours => (now.clone() + Duration::hours(3)).timestamp_millis(),
             When::Tomorrow => morning_in(1),
             When::NextWeek => {
-                let ahead = 7 - now.weekday().num_days_from_monday() as i64;
+                let ahead = 7 - u64::from(now.weekday().num_days_from_monday());
                 morning_in(ahead)
             }
         }
@@ -190,6 +197,99 @@ mod tests {
             chat: "Sam".into(),
             words: "lunch?".into(),
         }
+    }
+
+    /// United States Central time in 2027: clocks go forward on March 14
+    /// and back on November 7, at 2:00.
+    #[derive(Clone, Copy, Debug)]
+    struct Central;
+
+    impl Central {
+        fn summer_utc(utc: &chrono::NaiveDateTime) -> bool {
+            let from = chrono::NaiveDate::from_ymd_opt(2027, 3, 14)
+                .unwrap()
+                .and_hms_opt(8, 0, 0)
+                .unwrap();
+            let to = chrono::NaiveDate::from_ymd_opt(2027, 11, 7)
+                .unwrap()
+                .and_hms_opt(7, 0, 0)
+                .unwrap();
+            *utc >= from && *utc < to
+        }
+    }
+
+    impl TimeZone for Central {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Central
+        }
+
+        fn offset_from_local_date(
+            &self,
+            local: &chrono::NaiveDate,
+        ) -> chrono::LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::LocalResult<FixedOffset> {
+            let winter = FixedOffset::west_opt(6 * 3600).unwrap();
+            let summer = FixedOffset::west_opt(5 * 3600).unwrap();
+            let as_winter = Self::summer_utc(&(*local + Duration::hours(6)));
+            let as_summer = Self::summer_utc(&(*local + Duration::hours(5)));
+            match (!as_winter, as_summer) {
+                (true, true) => chrono::LocalResult::Ambiguous(summer, winter),
+                (true, false) => chrono::LocalResult::Single(winter),
+                (false, true) => chrono::LocalResult::Single(summer),
+                (false, false) => chrono::LocalResult::None,
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &chrono::NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> FixedOffset {
+            let hours = if Self::summer_utc(utc) { 5 } else { 6 };
+            FixedOffset::west_opt(hours * 3600).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_morning_is_on_the_right_day_when_the_clocks_change_on_the_way() {
+        let at = |now: DateTime<Central>, when: When| {
+            Central
+                .timestamp_millis_opt(when.at(&now))
+                .unwrap()
+                .format("%a %Y-%m-%d %H:%M")
+                .to_string()
+        };
+        // The test zone itself: an hour is missing in March, and one
+        // comes twice in November.
+        let day = |m, d| chrono::NaiveDate::from_ymd_opt(2027, m, d).unwrap();
+        assert!(matches!(
+            Central.from_local_datetime(&day(3, 14).and_hms_opt(2, 30, 0).unwrap()),
+            chrono::LocalResult::None
+        ));
+        assert!(matches!(
+            Central.from_local_datetime(&day(11, 7).and_hms_opt(1, 30, 0).unwrap()),
+            chrono::LocalResult::Ambiguous(..)
+        ));
+        // Late on the evening before the clocks go forward: a day of 23
+        // hours follows.
+        let spring = Central.with_ymd_and_hms(2027, 3, 13, 23, 30, 0).unwrap();
+        assert_eq!(at(spring, When::Tomorrow), "Sun 2027-03-14 09:00");
+        assert_eq!(at(spring, When::NextWeek), "Mon 2027-03-15 09:00");
+        let tuesday = Central.with_ymd_and_hms(2027, 3, 9, 23, 30, 0).unwrap();
+        assert_eq!(at(tuesday, When::NextWeek), "Mon 2027-03-15 09:00");
+        // Just after midnight before the clocks go back: a day of 25
+        // hours follows.
+        let autumn = Central.with_ymd_and_hms(2027, 11, 6, 0, 30, 0).unwrap();
+        assert_eq!(at(autumn, When::Tomorrow), "Sun 2027-11-07 09:00");
+        assert_eq!(at(autumn, When::NextWeek), "Mon 2027-11-08 09:00");
     }
 
     #[test]

@@ -187,6 +187,51 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn a_snoozed_chat_comes_back_when_someone_writes_while_the_window_is_in_front(
+        cx: &mut TestAppContext,
+    ) {
+        let (_f, session, thread) = opened_app(cx);
+        let arrive = |cx: &mut TestAppContext, entry: Value| {
+            cx.update(|cx| {
+                let event = ServiceEvent::Events(Event::Frame {
+                    kind: "message.upserted".into(),
+                    frame: frame("c1", entry),
+                });
+                live::apply(event, &session, &thread, cx);
+            });
+        };
+        // No notifications at all here: the window is in front and none
+        // can be shown.
+        session.update(cx, |s, cx| {
+            s.set_window_active(true, cx);
+            s.snooze("c1", crate::model::snooze::For::AWeek, cx);
+        });
+        assert!(session.read_with(cx, |s, _| s.state().is_snoozed("c1")));
+        // Our own message does not bring it back.
+        arrive(cx, json!({"id": "o1", "isSender": true, "text": "note"}));
+        assert!(session.read_with(cx, |s, _| s.state().is_snoozed("c1")));
+        arrive(cx, json!({"id": "p1", "senderName": "Sam", "text": "hi"}));
+        assert!(!session.read_with(cx, |s, _| s.state().is_snoozed("c1")));
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_later_notification_does_not_go_to_an_old_reminder(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        session.update(cx, |s, cx| {
+            s.set_window_active(false, cx);
+            s.remember_reminded_for_test("c1", "m0001");
+            s.notify_frame(&frame("c1", from_sam()), cx);
+        });
+        until_true(cx, "the notification shown", || {
+            !shown.0.borrow().is_empty()
+        });
+        // The newer notification took the reminder's place.
+        assert_eq!(session.update(cx, |s, _| s.take_reminded("c1")), None);
+        let _ = thread;
+    }
+
     #[test]
     fn the_system_notification_carries_the_chat_as_its_tag() {
         let shown = system_notification(&Toast {

@@ -81,6 +81,7 @@ fn apply_frame(
         "message.upserted" => {
             thread.update(cx, |thread, cx| thread.apply_message_frame(frame, cx));
             session.update(cx, |session, cx| {
+                session.wake_for_frame(frame, cx);
                 session.notify_frame(frame, cx);
                 session.flash_for(frame, cx);
             });

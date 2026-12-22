@@ -2285,7 +2285,11 @@ pub(crate) mod tests {
         let events = f.events.take().unwrap();
         cx.update(|cx| live::pump(events, session.clone(), thread.clone(), cx));
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        // The chats can be listed before the start-up answer is in, and
+        // much of the session does nothing until then.
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         (f, session, thread)
     }
 

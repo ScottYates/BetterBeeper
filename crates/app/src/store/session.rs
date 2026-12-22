@@ -123,7 +123,7 @@ pub struct Gallery {
     pub more: bool,
     pub loading: bool,
     /// The time the next page is read before.
-    pub before: Option<i64>,
+    pub before: Option<bb_core::history::store::FilesBefore>,
 }
 
 /// What the dialog over the message box offers.
@@ -305,6 +305,12 @@ pub struct Session {
     frequent_replies: Option<Vec<(String, u64)>>,
     /// Scheduled messages that are being sent right now.
     sending_later: HashSet<String>,
+    /// The waiting messages Beeper has taken. One of them that comes
+    /// back from the settings file, because its removal was not written,
+    /// is not sent again.
+    sent_later: HashSet<String>,
+    /// What a save could not write. It is written with the next save.
+    unsaved: Option<serde_json::Map<String, Value>>,
     tools: Option<ToolsList>,
     /// Counts the openings of the tools list. An answer for an earlier
     /// one is not shown.
@@ -417,6 +423,8 @@ impl Session {
             gallery: None,
             frequent_replies: None,
             sending_later: HashSet::new(),
+            sent_later: HashSet::new(),
+            unsaved: None,
             tools: None,
             tools_asked: 0,
             creating_chat: false,
@@ -1417,9 +1425,9 @@ impl Session {
             return;
         };
         open.loading = true;
-        let (reading, chat_id, before) = (open.reading, open.chat_id.clone(), open.before);
+        let (reading, chat_id, before) = (open.reading, open.chat_id.clone(), open.before.clone());
         let work = self.backend.run(move |service| async move {
-            service.history_with_files(chat_id.as_deref(), before, gallery::PAGE)
+            service.history_with_files(chat_id.as_deref(), before.as_ref(), gallery::PAGE)
         });
         cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -1437,7 +1445,7 @@ impl Session {
                 match found {
                     Some(Ok(found)) => {
                         open.more = found.len() >= gallery::PAGE;
-                        open.before = gallery::next_before(&found).or(open.before);
+                        open.before = gallery::next_before(&found).or(open.before.take());
                         open.entries.extend(entries);
                     }
                     _ => open.more = false,
@@ -1571,7 +1579,14 @@ impl Session {
 
     /// The messages that wait to be sent later.
     pub fn scheduled(&self) -> Vec<crate::model::send_later::Scheduled> {
-        crate::model::send_later::read(&self.settings.scheduled_messages)
+        let mut all = crate::model::send_later::read(&self.settings.scheduled_messages);
+        all.retain(|one| !self.sent_later.contains(&one.id));
+        all
+    }
+
+    /// Whether Beeper is being given this waiting message right now.
+    pub fn is_sending_later(&self, id: &str) -> bool {
+        self.sending_later.contains(id)
     }
 
     fn keep_scheduled(
@@ -1632,6 +1647,11 @@ impl Session {
 
     /// Drops a message that waits.
     pub fn discard_scheduled(&mut self, id: &str, cx: &mut Context<Self>) {
+        // One that is on its way cannot be taken back.
+        if self.sending_later.contains(id) {
+            self.say(crate::model::send_later::SENDING_TEXT, true, cx);
+            return;
+        }
         let all = self.scheduled();
         let left = crate::model::send_later::without(&all, id);
         if left.len() != all.len() {
@@ -1660,7 +1680,9 @@ impl Session {
         let mut list = keep;
         list.extend(send.iter().cloned());
         list.sort_by_key(|s| s.at);
-        if list != all {
+        // The file may still hold one that was sent: it is written
+        // again without it.
+        if list != crate::model::send_later::read(&self.settings.scheduled_messages) {
             self.keep_scheduled(&list, cx);
         }
         for one in send {
@@ -1670,10 +1692,28 @@ impl Session {
 
     fn send_scheduled(&mut self, one: crate::model::send_later::Scheduled, cx: &mut Context<Self>) {
         use crate::model::send_later;
+        if self.phase != Phase::Main || self.sent_later.contains(&one.id) {
+            return;
+        }
         // One send for each, however often it is asked for.
         if !self.sending_later.insert(one.id.clone()) {
             return;
         }
+        // It is held from now on. If the app stops before Beeper's
+        // answer is kept, or the answer is a failure, it is not sent a
+        // second time by itself.
+        let held: Vec<_> = self
+            .scheduled()
+            .into_iter()
+            .map(|s| {
+                if s.id == one.id {
+                    send_later::Scheduled { held: true, ..s }
+                } else {
+                    s
+                }
+            })
+            .collect();
+        self.keep_scheduled(&held, cx);
         let epoch = self.epoch;
         let work = self.backend.run({
             let (chat_id, text) = (one.chat_id.clone(), one.text.clone());
@@ -1690,30 +1730,25 @@ impl Session {
             let answer = work.await;
             this.update(cx, |this, cx| {
                 this.sending_later.remove(&one.id);
-                if this.epoch != epoch {
-                    return;
-                }
-                let all = this.scheduled();
+                // The list is this device's, whoever is signed in now:
+                // what was sent leaves it also after a sign-out.
+                let same = this.epoch == epoch;
                 match answer {
                     Some(Ok(_)) => {
-                        this.keep_scheduled(&send_later::without(&all, &one.id), cx);
-                        this.say(send_later::SENT_TEXT, false, cx);
+                        this.sent_later.insert(one.id.clone());
+                        let left = this.scheduled();
+                        this.keep_scheduled(&left, cx);
+                        if same {
+                            this.say(send_later::SENT_TEXT, false, cx);
+                        }
                     }
-                    // Not sent: it waits, and is not tried again by
-                    // itself.
+                    // Not sent: it waits, held, and is not tried again
+                    // by itself.
                     _ => {
-                        let held: Vec<_> = all
-                            .into_iter()
-                            .map(|s| {
-                                if s.id == one.id {
-                                    send_later::Scheduled { held: true, ..s }
-                                } else {
-                                    s
-                                }
-                            })
-                            .collect();
-                        this.keep_scheduled(&held, cx);
-                        this.say(send_later::FAILED_TEXT, true, cx);
+                        cx.notify();
+                        if same {
+                            this.say(send_later::FAILED_TEXT, true, cx);
+                        }
                     }
                 }
             })
@@ -2091,6 +2126,16 @@ impl Session {
 
     fn write_settings(&mut self, patch: serde_json::Map<String, Value>, cx: &mut Context<Self>) {
         self.saving = true;
+        // What an earlier save could not write goes with this one, under
+        // what is newer.
+        let patch = match self.unsaved.take() {
+            Some(mut older) => {
+                older.extend(patch);
+                older
+            }
+            None => patch,
+        };
+        let written = patch.clone();
         let work = self
             .backend
             .run(move |service| async move { service.settings_set(patch) });
@@ -2098,6 +2143,9 @@ impl Session {
             let saved = work.await;
             this.update(cx, |this, cx| {
                 this.saving = false;
+                if matches!(saved, Some(Err(_))) {
+                    this.unsaved = Some(written);
+                }
                 // A save that failed is said: what was chosen is not kept.
                 // It is said once until a
                 // save works again, since every move of the window saves.
@@ -2289,6 +2337,21 @@ impl Session {
         std::mem::take(&mut self.composer_focus_asked)
     }
 
+    /// Someone else wrote in a snoozed chat: it is back in the list.
+    /// This does not depend on notifications being shown.
+    pub fn wake_for_frame(&mut self, frame: &Value, cx: &mut Context<Self>) {
+        let chat_id = frame.get("chatID").and_then(Value::as_str).unwrap_or("");
+        if chat_id.is_empty() || !self.state.is_snoozed(chat_id) {
+            return;
+        }
+        let theirs = crate::model::notify::entry_of(frame)
+            .is_some_and(|entry| entry.get("isSender").and_then(Value::as_bool) != Some(true));
+        if theirs {
+            let chat_id = chat_id.to_owned();
+            self.wake(&chat_id, false, cx);
+        }
+    }
+
     /// Shows a desktop notification for a message Beeper reported, when
     /// the settings, the chat and the message allow one. Beeper is asked
     /// about the chat first, and everything is checked again after its
@@ -2325,11 +2388,6 @@ impl Session {
                 if this.epoch != epoch {
                     return;
                 }
-                // Someone wrote in a snoozed chat: it is back.
-                let theirs = entry.get("isSender").and_then(Value::as_bool) != Some(true);
-                if theirs && this.state.is_snoozed(&chat_id) {
-                    this.wake(&chat_id, false, cx);
-                }
                 // Quiet hours, or a pause: the message is counted and
                 // nothing is shown.
                 let now = chrono::Local::now();
@@ -2347,6 +2405,10 @@ impl Session {
                     &me,
                 );
                 if let (Some(toast), Some(toaster)) = (toast, this.toaster.clone()) {
+                    // It takes the place of a reminder's notification
+                    // for this chat: a click on it opens the chat at its
+                    // end.
+                    this.reminded.remove(&chat_id);
                     toaster.show(&toast, cx);
                 }
             })
@@ -2771,6 +2833,24 @@ impl Session {
         self.share = None;
         self.members = None;
         self.new_chat_open = false;
+        // Lists and dialogs of the account that is left.
+        self.gallery = None;
+        self.starred_open = false;
+        self.insert_open = None;
+        self.pending_jump = None;
+        self.pending_insert = None;
+        self.frequent_replies = None;
+        self.reminded.clear();
+        // What waits to be sent is held: another account does not send
+        // it by itself.
+        let waiting = self.scheduled();
+        if waiting.iter().any(|one| !one.held) {
+            let held: Vec<_> = waiting
+                .into_iter()
+                .map(|one| crate::model::send_later::Scheduled { held: true, ..one })
+                .collect();
+            self.keep_scheduled(&held, cx);
+        }
         self.tools = None;
         self.tools_asked += 1;
         self.jobs = crate::model::jobs::Panel::new();
@@ -3238,6 +3318,12 @@ impl Session {
             self.say(format!("{title}: {body}"), false, cx);
         }
         self.keep_reminders(&rest, cx);
+    }
+
+    #[cfg(test)]
+    pub fn remember_reminded_for_test(&mut self, chat_id: &str, message_id: &str) {
+        self.reminded
+            .insert(chat_id.to_owned(), message_id.to_owned());
     }
 
     /// The message a reminder in this chat was about, once: the chat is
@@ -4912,8 +4998,9 @@ mod tests {
         f.fake.fail_next_send(500, json!({"error": "no"}));
         let now = chrono::Utc::now().timestamp_millis();
         session.update(cx, |s, cx| s.run_scheduled(now + 3_600_000 + 1000, cx));
+        let id = session.read_with(cx, |s, _| s.scheduled()[0].id.clone());
         until(cx, &session, |s| {
-            s.scheduled().first().is_some_and(|one| one.held)
+            !s.is_sending_later(&id) && s.scheduled().first().is_some_and(|one| one.held)
         });
         let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
         assert_eq!(
@@ -4923,6 +5010,102 @@ mod tests {
         // It is not tried again by itself.
         session.update(cx, |s, cx| s.run_scheduled(now + 3_600_000 + 2000, cx));
         settle(cx, std::time::Duration::from_millis(100));
+        assert_eq!(session.read_with(cx, |s, _| s.scheduled().len()), 1);
+    }
+
+    fn later_sends(f: &Fixture) -> usize {
+        f.fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == "/v1/chats/c1/messages")
+            .count()
+    }
+
+    fn settled_saves(session: &gpui::Entity<Session>, cx: &mut TestAppContext) {
+        until(cx, session, |s| !s.saving && s.waiting_save.is_none());
+    }
+
+    #[gpui::test]
+    fn a_sent_message_is_not_sent_again_when_its_removal_was_not_saved(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (f, session) = with_chats(cx);
+        assert!(session.update(cx, |s, cx| s.send_later("c1", "once", When::InAnHour, cx)));
+        settled_saves(&session, cx);
+        // From here on the settings cannot be written.
+        let data = f.backend.service().dirs().data.clone();
+        let blocked = data.join("settings.json.tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let due = chrono::Utc::now().timestamp_millis() + 3_600_000 + 1000;
+        session.update(cx, |s, cx| s.run_scheduled(due, cx));
+        until(cx, &session, |s| s.scheduled().is_empty());
+        settled_saves(&session, cx);
+        assert_eq!(later_sends(&f), 1);
+        // They can be written again, and something else is saved: the
+        // message does not come back from the file.
+        std::fs::remove_dir_all(&blocked).unwrap();
+        session.update(cx, |s, cx| s.toggle_notification_pause(cx));
+        settled_saves(&session, cx);
+        assert!(session.read_with(cx, |s, _| s.scheduled().is_empty()));
+        session.update(cx, |s, cx| s.run_scheduled(due + 30_000, cx));
+        settle(cx, std::time::Duration::from_millis(150));
+        assert_eq!(later_sends(&f), 1);
+        // What could not be saved was saved with the next change.
+        settled_saves(&session, cx);
+        let file: Value =
+            serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(file[crate::model::send_later::KEY], json!([]));
+    }
+
+    #[gpui::test]
+    fn a_message_being_sent_is_held_in_the_file_and_cannot_be_dropped(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (f, session) = with_chats(cx);
+        assert!(session.update(cx, |s, cx| s.send_later("c1", "once", When::InAnHour, cx)));
+        let due = chrono::Utc::now().timestamp_millis() + 3_600_000 + 1000;
+        let id = session.read_with(cx, |s, _| s.scheduled()[0].id.clone());
+        session.update(cx, |s, cx| {
+            s.run_scheduled(due, cx);
+            // If the app stops before Beeper's answer is kept, the file
+            // says the message is held: it is not sent again by itself.
+            assert!(s.scheduled()[0].held);
+            assert!(s.is_sending_later(&id));
+            s.discard_scheduled(&id, cx);
+            assert_eq!(s.scheduled().len(), 1);
+        });
+        assert_eq!(
+            said(&session, cx),
+            Some((crate::model::send_later::SENDING_TEXT.into(), true))
+        );
+        until(cx, &session, |s| s.scheduled().is_empty());
+        assert_eq!(later_sends(&f), 1);
+        assert!(!session.read_with(cx, |s, _| s.is_sending_later(&id)));
+    }
+
+    #[gpui::test]
+    fn signing_out_holds_what_waits_and_a_send_under_way_is_not_repeated(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (f, session) = with_chats(cx);
+        assert!(session.update(cx, |s, cx| s.send_later("c1", "now", When::InAnHour, cx)));
+        assert!(session.update(cx, |s, cx| s.send_later("c1", "later", When::Tomorrow, cx)));
+        let due = chrono::Utc::now().timestamp_millis() + 3_600_000 + 1000;
+        session.update(cx, |s, cx| {
+            s.open_gallery(None, cx);
+            assert!(s.gallery().is_some());
+            s.run_scheduled(due, cx);
+            s.sign_out(cx);
+        });
+        assert!(session.read_with(cx, |s, _| s.gallery().is_none()));
+        until(cx, &session, |s| s.scheduled().len() == 1);
+        assert_eq!(later_sends(&f), 1);
+        // The one that still waits is held: another account does not
+        // send it by itself.
+        assert!(session.read_with(cx, |s, _| s.scheduled()[0].held));
+        let token = f.fake.token();
+        session.update(cx, |s, cx| s.connect_with_token(token, cx));
+        until(cx, &session, |s| s.phase() == Phase::Main);
+        session.update(cx, |s, cx| s.run_scheduled(due + 30_000, cx));
+        settle(cx, std::time::Duration::from_millis(150));
+        assert_eq!(later_sends(&f), 1);
         assert_eq!(session.read_with(cx, |s, _| s.scheduled().len()), 1);
     }
 

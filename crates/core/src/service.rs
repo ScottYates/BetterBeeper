@@ -14,7 +14,7 @@ use crate::chat_titles::remember_chat_titles;
 use crate::client::{ChatSearch, Client, CreateChat, MessageSearch, Paging, SendMessage};
 use crate::config::DEFAULT_BASE_URL;
 use crate::events::{Event, EventStatus, Events};
-use crate::history::store::{Around, OPEN_PAGE, SearchHit, Stats, Store};
+use crate::history::store::{Around, FilesBefore, OPEN_PAGE, SearchHit, Stats, Store};
 use crate::history::sync::{HistorySync, Job, SyncIo, SyncOptions};
 use crate::mcp::{Mcp, McpStatus, Tool};
 use crate::media::path::safe_file_name;
@@ -1047,7 +1047,7 @@ impl Service {
     pub fn history_with_files(
         &self,
         chat_id: Option<&str>,
-        before: Option<i64>,
+        before: Option<&FilesBefore>,
         limit: usize,
     ) -> Result<Vec<(String, Message)>> {
         self.inner.history.with_files(chat_id, before, limit)

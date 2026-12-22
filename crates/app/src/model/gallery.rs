@@ -1,6 +1,7 @@
 //! The pictures and videos of the chats, in one list: of every chat, or
 //! of one.
 
+use bb_core::history::store::FilesBefore;
 use bb_core::model::Message;
 use chrono::TimeZone;
 
@@ -60,10 +61,14 @@ pub fn entries(found: &[(String, Message)], gone: impl Fn(&str) -> bool) -> Vec<
         .collect()
 }
 
-/// The time to read the next page before: that of the last message
-/// read, whatever it carried.
-pub fn next_before(found: &[(String, Message)]) -> Option<i64> {
-    found.last().map(|(_, message)| message.ts())
+/// Where to read the next page from: after the last message read,
+/// whatever it carried.
+pub fn next_before(found: &[(String, Message)]) -> Option<FilesBefore> {
+    found.last().map(|(chat_id, message)| FilesBefore {
+        ts: message.ts(),
+        id: message.id.clone(),
+        chat_id: chat_id.clone(),
+    })
 }
 
 /// The line under a tile: the chat, when the list is of all chats, and
@@ -149,7 +154,15 @@ mod tests {
         assert_eq!(list[1].file.kind, MediaKind::Video);
         // The next page starts before the last message read, also when
         // that one carried nothing to list.
-        assert_eq!(next_before(&found), Some(1000));
+        let last = found.last().unwrap();
+        assert_eq!(
+            next_before(&found),
+            Some(FilesBefore {
+                ts: 1000,
+                id: last.1.id.clone(),
+                chat_id: last.0.clone(),
+            })
+        );
         assert_eq!(next_before(&[]), None);
     }
 

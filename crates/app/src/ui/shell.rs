@@ -1104,7 +1104,9 @@ mod tests {
         let window =
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let in_box = |cx: &mut TestAppContext| {
             window
                 .update(cx, |shell, window, cx| {
@@ -1166,7 +1168,9 @@ mod tests {
         // Before the chats are read: nothing unread.
         assert_eq!(seen.0.borrow().as_slice(), [0]);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         cx.run_until_parked();
         assert_eq!(seen.0.borrow().last(), Some(&2));
         session.update(cx, |s, cx| {
@@ -1273,7 +1277,9 @@ mod tests {
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c1", cx));
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
@@ -1304,7 +1310,9 @@ mod tests {
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         session.update(cx, |s, cx| s.set_sidebar_width(420.0, cx));
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         let draw = |vcx: &mut gpui::VisualTestContext| {
@@ -1406,7 +1414,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c1", cx));
         until(cx, &thread, |t| {
             t.status() == crate::store::thread::ThreadStatus::Ready
@@ -1473,7 +1483,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         cx.run_until_parked();
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.update(|window, _| window.activate_window());
@@ -1587,7 +1599,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c2", cx));
         cx.run_until_parked();
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -1668,7 +1682,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.update(|window, _| window.activate_window());
         let pick = |vcx: &mut gpui::VisualTestContext, menu: &'static str, entry: &'static str| {
@@ -1805,7 +1821,9 @@ mod tests {
         let window =
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let chat = session.read_with(cx, |s, _| s.state().chat_list()[0].id.clone());
         thread.update(cx, |t, cx| t.open(&chat, cx));
         window
@@ -1908,7 +1926,9 @@ mod tests {
         let window =
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let message: bb_core::model::Message = serde_json::from_value(
             serde_json::json!({"id": "m1", "chatID": "c2", "text": "hello"}),
         )
@@ -1957,7 +1977,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c1", cx));
         cx.run_until_parked();
         let message: bb_core::model::Message = serde_json::from_value(
@@ -2004,7 +2026,9 @@ mod tests {
         });
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.update(|window, _| window.activate_window());
         let draw = |vcx: &mut gpui::VisualTestContext| {
@@ -2069,7 +2093,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let alt = Mods {
             alt: true,
             ..Mods::default()
@@ -2126,7 +2152,9 @@ mod tests {
         });
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         let draw = |vcx: &mut gpui::VisualTestContext| {
             vcx.update(|window, cx| {
@@ -2220,7 +2248,9 @@ mod tests {
         });
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         f.backend
             .service()
             .history_upsert(
@@ -2299,7 +2329,9 @@ mod tests {
         });
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.update(|window, _| window.activate_window());
         let draw = |vcx: &mut gpui::VisualTestContext| {
@@ -2377,7 +2409,9 @@ mod tests {
             move |window, cx| Shell::new(session, thread, window, cx)
         });
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         cx.run_until_parked();
         let filter = |cx: &mut TestAppContext| {
             window
@@ -2433,7 +2467,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.update(|window, _| window.activate_window());
         vcx.run_until_parked();
@@ -2571,7 +2607,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c1", cx));
         until(cx, &thread, |t| {
             t.status() == crate::store::thread::ThreadStatus::Ready
@@ -2633,7 +2671,9 @@ mod tests {
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         session.update(cx, |s, cx| {
             s.state_mut(cx)
                 .upsert_chat(&serde_json::json!({"id": "c2", "participants": {
@@ -2813,7 +2853,9 @@ mod tests {
         });
         let shell: Entity<Shell> = slot.borrow().clone().unwrap();
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c1", cx));
         cx.run_until_parked();
         session.update(cx, |s, cx| s.open_new_chat(cx));
@@ -2858,7 +2900,9 @@ mod tests {
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         cx.update(gpui_component::init);
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         let draw = |vcx: &mut gpui::VisualTestContext| {
             vcx.run_until_parked();
@@ -2904,7 +2948,9 @@ mod tests {
         let window =
             cx.add_window(|window, cx| Shell::new(session.clone(), thread.clone(), window, cx));
         session.update(cx, |s, cx| s.start(cx));
-        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main && s.state().chat_list().len() == 2
+        });
         thread.update(cx, |t, cx| t.open("c1", cx));
         cx.run_until_parked();
         let sidebar = window

@@ -114,6 +114,7 @@ publish; their tags stay.
 | rc.71 | Chat details in the members dialog |
 | rc.72 | Quick replies with the texts sent most often; emoji found by name; send later |
 | rc.73 | Starred messages; pictures and videos of all chats; several messages picked at once; an editor for favourite reactions |
+| rc.74 | Fixes from the review of rc.70 to rc.73: no second send of a message set for later; snoozed chats come back with the window in front; mornings on the right day when clocks change; no pictures lost between pages |
 
 ## Stage 3: composer
 
@@ -2031,7 +2032,7 @@ rc.72, round H.
   - Fifty saved replies at most, kept in the settings.
 - The emoji picker of the message box was there already; listing it as
   missing was a mistake. What is new: Ctrl+E, or the Chat menu, opens a
-  search over about 190 emoji by name ("heart", "laugh", "popper").
+  search over 173 emoji by name ("heart", "laugh", "popper").
   Enter puts the first one in the box.
 - Send later. A clock button beside Send opens four times: in 1 hour,
   in 3 hours, tomorrow at 9:00, next Monday at 9:00. The text leaves
@@ -2083,10 +2084,66 @@ rc.73, round I.
     files are not carried, and that is said.
   - Export: the same file as a chat's export, of those messages only.
 - Favourite reactions in Settings. The favourites are listed with
-  their keys; a click takes one off. Below, about 190 emoji can be
+  their keys; a click takes one off. Below, 173 emoji can be
   clicked to add one, and a button adds an emoji from the clipboard,
   for any that is not among them. Saved with the other settings.
-- One test failed once in a full run of this round and passed in 34
-  runs after: right after a chat was snoozed and the notifications
-  paused in one step, the chat was not snoozed. The cause was not
-  found. The assertion now prints what the session held.
+- One test failed once in a full run of this round. The cause is in
+  the rc.74 section.
+
+## rc.74, review of rounds F to I
+
+One reviewer read rc.70 to rc.73. Fixed here, each with a test that
+failed first:
+
+- A message set for later could be sent twice. Three ways were found:
+  the settings write that removed it failed, the user signed out
+  during the send, or the app stopped between the send and the write.
+  Now the message is marked held in the file before it is given to
+  Beeper, it is removed whoever is signed in when the answer comes,
+  and one that was sent is not sent again if it comes back from the
+  file. A message that is being sent cannot be discarded, and its line
+  says "Sending".
+- A settings write that failed is written again with the next save.
+  Before, the next save that worked put the older file's values back:
+  a fired reminder fired again, a removed star came back.
+- Signing out holds every message that waits. Another account does
+  not send it by itself. It also closes the starred list, the picture
+  list and the quick-reply dialog.
+- A snoozed chat came back only when a notification could be shown.
+  With the window in front it stayed hidden. Now any message from
+  someone else brings it back. A message that arrived while the app
+  was closed still does not.
+- "Tomorrow at 9:00" and "Next Monday at 9:00" were a day off near
+  midnight when the clocks changed on the way. Days are now counted on
+  the calendar.
+- The picture list lost messages that shared a time with the last one
+  of a page. Pages now continue after a message, not after a time.
+- Send later is refused while a reply or files are in the box. Before,
+  the text went to wait and the reply stayed for the next message.
+- Picking ends when another chat is opened.
+- An ordinary notification for a chat clears the reminder that a
+  click would have gone to.
+- The test that failed once: the test set-up returned when the chats
+  were listed, which can be before the start-up answer. Until then
+  snooze and pause do nothing. The set-ups now wait for both. The
+  reviewer saw this 7 times in 600 runs under load.
+
+Left as they are:
+
+- Stars, reminders, snoozes and saved replies are kept for the device,
+  not for the account. After signing in as someone else they are still
+  listed.
+- A held message is announced only in its own chat. There is no list
+  of waiting messages across chats.
+- A message hidden on this device still shows in the picture list.
+- Quiet hours and the pause do not stop the taskbar flash.
+- The tray's pause entry gives no feedback while the window is hidden.
+- The chat details can say "Counting" for good when the count fails.
+- The favourites editor refuses keycap emoji and takes any symbol.
+- Copied text of picked messages keeps line breaks inside a message,
+  so a message can look like two lines of the copy.
+- Two reminders due at once in one chat show as one notification.
+- The picture list and the often-sent texts read the whole store; not
+  timed on a large one.
+- Nothing tests that the half-minute loop calls the three checks; the
+  tests call them directly.
