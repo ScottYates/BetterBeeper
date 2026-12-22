@@ -24,13 +24,76 @@ pub fn panel(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let t = tokens(cx);
-    let (people, hidden, title) = {
+    let (people, hidden, title, facts, chat_id) = {
         let session = session.read(cx);
         let members = session.members()?;
         let chat = session.state().chat(&members.chat_id)?;
         let (people, hidden) = participants::list(chat, &members.numbers);
         let title = participants::heading(&bb_core::state::chat_title(chat), people.len());
-        (people, hidden, title)
+        let facts = crate::model::chat_info::facts(
+            chat,
+            session.state(),
+            session.settings(),
+            members.stored,
+            chrono::Utc::now().timestamp_millis(),
+            &chrono::Local,
+        );
+        (people, hidden, title, facts, members.chat_id.clone())
+    };
+    // What is known about the chat, above the people in it.
+    let details = div()
+        .px(px(18.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .debug_selector(|| "chat-details".to_owned())
+        .children(facts.into_iter().map(|(name, value)| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .text_size(px(t.scaled(12.5)))
+                .child(
+                    div()
+                        .w(px(t.scaled(104.)))
+                        .flex_none()
+                        .text_color(color(t.text_dim))
+                        .child(name),
+                )
+                .child(div().flex_1().min_w_0().child(value))
+        }));
+    let copy_id = {
+        let session = session.clone();
+        let chat_id = chat_id.clone();
+        button(
+            "members-copy-id",
+            crate::model::chat_info::COPY_ID,
+            Kind::Ghost,
+            false,
+            &t,
+        )
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(chat_id.clone()));
+            session.update(cx, |session, cx| {
+                session.say(crate::model::chat_info::ID_COPIED, false, cx)
+            });
+        })
+    };
+    let export = {
+        let session = session.clone();
+        button(
+            "members-export",
+            crate::model::export::LABEL,
+            Kind::Ghost,
+            false,
+            &t,
+        )
+        .on_click(move |_, _, cx| {
+            session.update(cx, |session, cx| {
+                session.close_members(cx);
+                session.export_chat(&chat_id, cx);
+            });
+        })
     };
     let rows: Vec<AnyElement> = people
         .iter()
@@ -136,6 +199,7 @@ pub fn panel(
                     .text_size(px(t.scaled(15.)))
                     .child(title),
             )
+            .child(details)
             .child(
                 scroll.frame(
                     "members-frame",
@@ -158,8 +222,11 @@ pub fn panel(
                 div()
                     .flex()
                     .justify_end()
+                    .gap(px(8.))
                     .px(px(18.))
                     .py(px(12.))
+                    .child(copy_id)
+                    .child(export)
                     .child(close),
             )
             .into_any_element(),

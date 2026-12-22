@@ -121,6 +121,9 @@ pub struct Members {
     /// Phone numbers from Beeper's own store, by participant id. Empty
     /// until they have been read.
     pub numbers: HashMap<String, String>,
+    /// How much of the chat is stored on this device. Nothing until it
+    /// has been counted.
+    pub stored: Option<crate::model::chat_info::Stored>,
 }
 
 /// Where a check for a newer build stands.
@@ -1090,8 +1093,36 @@ impl Session {
             chat_id: chat_id.to_owned(),
             opening,
             numbers: HashMap::new(),
+            stored: None,
         });
         cx.notify();
+        // How much of the chat is stored, for the details above the
+        // people.
+        let asked = chat_id.to_owned();
+        let count = self
+            .backend
+            .run(move |service| async move { service.history_span(&asked) });
+        cx.spawn(async move |this, cx| {
+            let Some(Ok((count, oldest, newest))) = count.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if let Some(members) = this
+                    .members
+                    .as_mut()
+                    .filter(|members| members.opening == opening)
+                {
+                    members.stored = Some(crate::model::chat_info::Stored {
+                        count,
+                        oldest,
+                        newest,
+                    });
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         if ids.is_empty() {
             return;
         }
@@ -5026,6 +5057,33 @@ mod tests {
         assert!(!out.exists());
         // The sequence has ended, so a later save can start one.
         assert!(!session.read_with(cx, |s, _| s.saving_files()));
+    }
+
+    #[gpui::test]
+    fn the_chats_dialog_counts_what_is_stored_of_it(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        for (id, at) in [("s1", 1000i64), ("s2", 5000)] {
+            service
+                .history_upsert(
+                    "c2",
+                    &json!({"id": id, "chatID": "c2", "timestamp": at, "text": "x"}),
+                )
+                .unwrap();
+        }
+        session.update(cx, |s, cx| s.open_members("c2", cx));
+        // Not known at once; then it is.
+        assert_eq!(
+            session.read_with(cx, |s, _| s.members().unwrap().stored),
+            None
+        );
+        until(cx, &session, |s| {
+            s.members().is_some_and(|m| m.stored.is_some())
+        });
+        let stored = session.read_with(cx, |s, _| s.members().unwrap().stored.unwrap());
+        assert!(stored.count >= 2, "{stored:?}");
+        assert_eq!(stored.oldest, 1000);
+        assert!(stored.newest >= 5000);
     }
 
     #[gpui::test]

@@ -111,6 +111,7 @@ publish; their tags stay.
 | rc.68 | A reaction of ours no longer counted twice when Beeper lists us under another id |
 | rc.69 | Reactions on Google Voice, sent and read as text messages |
 | rc.70 | Quiet hours and a pause; reminders about messages; snoozed chats |
+| rc.71 | Chat details in the members dialog |
 
 ## Stage 3: composer
 
@@ -1997,3 +1998,17 @@ rc.70, round F.
   - A snoozed chat that is open stays open.
   - Whether a snoozed chat notifies was not changed: a message from
     someone else brings it back and is shown like any other.
+
+rc.71, round G.
+
+- The dialog the members button opens now starts with what is known
+  about the chat: its network, whether it is one person or a group,
+  how it notifies (muted and until when, or the app's own mode),
+  whether it is pinned, archived or snoozed, and how many of its
+  messages are stored on this device with the dates of the oldest and
+  the newest. The people follow as before.
+  - Two buttons were added: copy the chat's ID, and export the chat.
+  - The count is read when the dialog opens and is not kept up while
+    it is open.
+- The line at the first unread message was there already (see above),
+  so nothing was built for it.

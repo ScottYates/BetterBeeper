@@ -1043,6 +1043,15 @@ impl Service {
         self.inner.history.newer_than(chat_id, message_id)
     }
 
+    /// How many messages of the chat are stored, and the times of the
+    /// oldest and the newest.
+    pub fn history_span(&self, chat_id: &str) -> Result<(u64, i64, i64)> {
+        if chat_id.is_empty() {
+            return Ok((0, 0, 0));
+        }
+        self.inner.history.span(chat_id)
+    }
+
     /// Every stored message of the chat, oldest first.
     pub fn history_all(&self, chat_id: &str) -> Result<Vec<Message>> {
         if chat_id.is_empty() {

@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod chat_actions;
+pub mod chat_info;
 pub mod composer;
 pub mod download;
 pub mod export;

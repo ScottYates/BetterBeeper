@@ -647,6 +647,17 @@ impl Store {
             .optional()?)
     }
 
+    /// How many messages of the chat are stored, and the times of the
+    /// oldest and the newest. Noughts for a chat with none.
+    pub fn span(&self, chat_id: &str) -> Result<(u64, i64, i64)> {
+        Ok(self.db().query_row(
+            "SELECT COUNT(*), COALESCE(MIN(ts), 0), COALESCE(MAX(ts), 0)
+               FROM messages WHERE chatID = ? AND gone = 0",
+            [chat_id],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?, row.get(2)?)),
+        )?)
+    }
+
     /// The id and time of the oldest stored message.
     pub fn oldest_message(&self, chat_id: &str) -> Result<Option<(String, i64)>> {
         Ok(self
