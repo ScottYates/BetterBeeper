@@ -627,6 +627,8 @@ impl Sidebar {
             RowAction::MarkUnread => session.mark_unread(&id, cx),
             RowAction::Notify => session.next_chat_notify(&id, cx),
             RowAction::Export => session.export_chat(&id, cx),
+            RowAction::Snooze(how) => session.snooze(&id, how, cx),
+            RowAction::Wake => session.wake(&id, true, cx),
         });
     }
 

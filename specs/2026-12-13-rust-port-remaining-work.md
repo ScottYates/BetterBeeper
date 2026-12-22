@@ -110,6 +110,7 @@ publish; their tags stay.
 | rc.67 | Reaction counts put right; favourite reactions by key; no HTML tags in the chat list |
 | rc.68 | A reaction of ours no longer counted twice when Beeper lists us under another id |
 | rc.69 | Reactions on Google Voice, sent and read as text messages |
+| rc.70 | Quiet hours and a pause; reminders about messages; snoozed chats |
 
 ## Stage 3: composer
 
@@ -1964,3 +1965,35 @@ rc.69. Reactions on Google Voice, asked for on 2026-12-21.
   on Google Voice today, and how the other side's phone shows our
   text. A phone that understands the form shows a reaction; one that
   does not shows the text.
+
+Additions asked for on 2026-12-22, in four rounds F to I, with one
+reader after the last. Two of the twelve listed were there already and
+listing them was a mistake: forwarding a message to another chat is
+"Share with..." in a message's menu, and a chat opened with unread
+messages already shows a line at the first one. Link previews were
+asked not to be built.
+
+rc.70, round F.
+
+- Quiet hours. Settings has a switch and two times, moved by half an
+  hour at a click, 22:00 to 07:00 to begin with. In that part of the
+  day no notification is shown. Messages arrive and are counted.
+  - "Pause or Resume Notifications (1 Hour)" is in the Chat menu and
+    in the tray icon's menu. The end of the pause is kept in the
+    settings, so it outlasts a restart.
+  - The tray entry is Windows code that was compiled but not run.
+- Reminders. A message's menu offers four times: in 1 hour, in 3
+  hours, tomorrow at 9:00, next Monday at 9:00. A message with a
+  reminder offers to cancel it. When the time comes a notification is
+  shown, also in quiet hours, and a click on it opens the chat at the
+  message. Reminders are kept in the settings; one that came due while
+  the app was closed is shown at the next start. 200 at most.
+  - The times are looked at every half minute.
+  - There is no list of the reminders that wait.
+- Snooze. A chat's menu offers three hours, tomorrow at 9:00, and a
+  week. A snoozed chat leaves every view but "Snoozed" and the
+  archive. It comes back when its time is up, when someone else
+  writes in it, or from its menu.
+  - A snoozed chat that is open stays open.
+  - Whether a snoozed chat notifies was not changed: a message from
+    someone else brings it back and is shown like any other.

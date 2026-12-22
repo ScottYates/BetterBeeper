@@ -543,6 +543,17 @@ impl ThreadView {
                 }
             }
             Action::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
+            Action::Remind(when) => {
+                let store = self.store.read(cx);
+                if let (Some(message), Some(chat)) = (store.message(&id, cx), store.chat(cx)) {
+                    self.session.update(cx, |session, cx| {
+                        session.remind(&chat.id, &message, when, cx)
+                    });
+                }
+            }
+            Action::CancelReminder => self
+                .session
+                .update(cx, |session, cx| session.cancel_reminder(&id, cx)),
             Action::SelectAll => {
                 // A chat with no text has nothing to select.
                 let any = self.store.read(cx).items().iter().any(|item| {
@@ -2654,6 +2665,12 @@ impl Render for ThreadView {
                 panel.min_w(px(t.scaled(190.))).children(
                     menu_items(&chat, &message, now)
                         .into_iter()
+                        .chain(crate::model::message_menu::reminder_items(
+                            crate::model::reminders::has(
+                                &self.session.read(cx).reminders(),
+                                &message.id,
+                            ),
+                        ))
                         .chain(self.selection_entries())
                         .enumerate()
                         .map(|(n, item)| {

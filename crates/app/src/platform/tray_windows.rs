@@ -54,6 +54,7 @@ const ICON_ID: u32 = 1;
 /// The entries of the icon's menu.
 const MENU_OPEN: usize = 1;
 const MENU_QUIT: usize = 2;
+const MENU_PAUSE: usize = 3;
 
 /// A picture for the icon: four bytes a dot, blue first and alpha last,
 /// rows from the top, and the mask that says the same without alpha.
@@ -83,6 +84,8 @@ pub struct Handle {
 pub enum Event {
     /// Quit was chosen from the icon's menu.
     Quit,
+    /// Pausing or resuming the notifications was chosen from it.
+    Pause,
     /// The main window was hidden: it has no taskbar button now.
     Hidden,
     /// The main window was shown again.
@@ -349,6 +352,12 @@ unsafe fn menu(window: HWND) {
             return;
         };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_PAUSE,
+            w!("Pause or resume notifications (1 hour)"),
+        );
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
@@ -370,6 +379,7 @@ unsafe fn menu(window: HWND) {
             // The window stays as it is: the app wrote down its place
             // before it was hidden.
             MENU_QUIT => tell(Event::Quit),
+            MENU_PAUSE => tell(Event::Pause),
             _ => {}
         }
     }

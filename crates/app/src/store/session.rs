@@ -195,6 +195,9 @@ pub struct Session {
     window_active: bool,
     /// Shows desktop notifications. None where there is no way to.
     toaster: Option<std::rc::Rc<dyn crate::store::notifier::Toaster>>,
+    /// The message a reminder shown in a chat was about, until the
+    /// notification is clicked.
+    reminded: HashMap<String, String>,
     /// Installs a newer build. Without one, updates are only announced.
     updater: Option<std::rc::Rc<dyn crate::store::updater::Updater>>,
     /// Addresses release files may come from.
@@ -404,6 +407,7 @@ impl Session {
             live_detail: String::new(),
             window_active: true,
             toaster: None,
+            reminded: HashMap::new(),
             updater: None,
             update_downloads: bb_core::update::DOWNLOADS.to_owned(),
             update_progress: Default::default(),
@@ -1526,6 +1530,7 @@ impl Session {
     pub fn run_command(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
         match command {
             Command::RefreshChats => self.load_chats(cx),
+            Command::PauseNotifications => self.toggle_notification_pause(cx),
             Command::NewChat => self.open_new_chat(cx),
             Command::CheckForUpdates => self.check_for_updates(cx),
             Command::Disconnect => self.sign_out(cx),
@@ -1805,6 +1810,18 @@ impl Session {
                 if this.epoch != epoch {
                     return;
                 }
+                // Someone wrote in a snoozed chat: it is back.
+                let theirs = entry.get("isSender").and_then(Value::as_bool) != Some(true);
+                if theirs && this.state.is_snoozed(&chat_id) {
+                    this.wake(&chat_id, false, cx);
+                }
+                // Quiet hours, or a pause: the message is counted and
+                // nothing is shown.
+                let now = chrono::Local::now();
+                let minute = chrono::Timelike::hour(&now) * 60 + chrono::Timelike::minute(&now);
+                if crate::model::quiet::is_quiet(&this.settings, minute, now.timestamp_millis()) {
+                    return;
+                }
                 let me = notify::my_names(this.state.accounts());
                 let toast = notify::toast_for(
                     &chat_id,
@@ -2069,6 +2086,14 @@ impl Session {
         self.state
             .load_deleted_messages(&Value::from(settings.deleted_messages.clone()));
         self.settings = settings;
+        self.sync_snoozed();
+    }
+
+    /// Tells the list which chats are snoozed, from the settings.
+    fn sync_snoozed(&mut self) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        let snoozed = crate::model::snooze::read(&self.settings.snoozed_until, now);
+        self.state.set_snoozed(snoozed.into_keys().collect())
     }
 
     /// Asks Beeper whether it is there, for the connect screen.
@@ -2570,6 +2595,195 @@ impl Session {
         cx.notify();
     }
 
+    /// Whether a pause of the notifications is running.
+    pub fn notifications_paused(&self) -> bool {
+        crate::model::quiet::paused(&self.settings, chrono::Utc::now().timestamp_millis())
+    }
+
+    /// Pauses the notifications for an hour, or ends the pause, and
+    /// says which.
+    pub fn toggle_notification_pause(&mut self, cx: &mut Context<Self>) {
+        use crate::model::quiet;
+        if self.phase != Phase::Main {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let (until, said) = if quiet::paused(&self.settings, now) {
+            (0, quiet::RESUMED_TEXT)
+        } else {
+            (now + quiet::PAUSE_MS, quiet::PAUSED_TEXT)
+        };
+        self.settings.notify_paused_until = until;
+        let mut patch = serde_json::Map::new();
+        patch.insert(quiet::PAUSE_KEY.to_owned(), Value::from(until));
+        self.save_settings(patch, cx);
+        self.say(said, false, cx);
+        cx.notify();
+    }
+
+    /// The reminders that wait.
+    pub fn reminders(&self) -> Vec<crate::model::reminders::Reminder> {
+        crate::model::reminders::read(&self.settings.reminders)
+    }
+
+    fn keep_reminders(
+        &mut self,
+        list: &[crate::model::reminders::Reminder],
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::reminders;
+        let written = reminders::written(list);
+        self.settings.reminders = written.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert(reminders::KEY.to_owned(), Value::Array(written));
+        self.save_settings(patch, cx);
+        cx.notify();
+    }
+
+    /// Sets a reminder about a message, in place of any it had.
+    pub fn remind(
+        &mut self,
+        chat_id: &str,
+        message: &Message,
+        when: crate::model::reminders::When,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::reminders;
+        if self.phase != Phase::Main || chat_id.is_empty() || message.id.is_empty() {
+            return;
+        }
+        let at = when.at(&chrono::Local::now());
+        let words = bb_core::rich_text::readable_line(message.text.as_deref().unwrap_or_default());
+        let new = reminders::Reminder {
+            chat_id: chat_id.to_owned(),
+            message_id: message.id.clone(),
+            at,
+            chat: self
+                .state
+                .chat(chat_id)
+                .and_then(|chat| chat.title.clone())
+                .unwrap_or_default(),
+            words: bb_core::entities::clip_text(&words, 140),
+        };
+        match reminders::with(&self.reminders(), new) {
+            Some(list) => {
+                self.keep_reminders(&list, cx);
+                self.say(reminders::set_text(at, &chrono::Local), false, cx);
+            }
+            None => self.say(reminders::FULL_TEXT, true, cx),
+        }
+    }
+
+    /// Takes a message's reminder away.
+    pub fn cancel_reminder(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        use crate::model::reminders;
+        let all = self.reminders();
+        if !reminders::has(&all, message_id) {
+            return;
+        }
+        self.keep_reminders(&reminders::without(&all, message_id), cx);
+        self.say(reminders::CANCELLED_TEXT, false, cx);
+    }
+
+    /// Shows the reminders whose time has come. Quiet hours do not hold
+    /// them back: the user asked for each.
+    pub fn fire_reminders(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        use crate::model::reminders;
+        if self.phase != Phase::Main || self.settings.reminders.is_empty() {
+            return;
+        }
+        let (due, rest) = reminders::due(&self.reminders(), now_ms);
+        if due.is_empty() {
+            return;
+        }
+        for reminder in &due {
+            let (title, body) = reminders::notice(reminder);
+            // A click on the notification goes to the message.
+            self.reminded
+                .insert(reminder.chat_id.clone(), reminder.message_id.clone());
+            if let Some(toaster) = self.toaster.clone() {
+                toaster.show(
+                    &crate::model::notify::Toast {
+                        chat_id: reminder.chat_id.clone(),
+                        title: title.clone(),
+                        body: body.clone(),
+                        silent: false,
+                    },
+                    cx,
+                );
+            }
+            self.say(format!("{title}: {body}"), false, cx);
+        }
+        self.keep_reminders(&rest, cx);
+    }
+
+    /// The message a reminder in this chat was about, once: the chat is
+    /// opened at it.
+    pub fn take_reminded(&mut self, chat_id: &str) -> Option<String> {
+        self.reminded.remove(chat_id)
+    }
+
+    /// Keeps a chat out of the list for a while, or until someone
+    /// writes in it.
+    pub fn snooze(
+        &mut self,
+        chat_id: &str,
+        how: crate::model::snooze::For,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::snooze;
+        if self.phase != Phase::Main || chat_id.is_empty() {
+            return;
+        }
+        let until = how.until(&chrono::Local::now());
+        self.keep_snoozed(
+            snooze::with(&self.settings.snoozed_until, chat_id, Some(until)),
+            cx,
+        );
+        self.say(snooze::set_text(until, &chrono::Local), false, cx);
+    }
+
+    /// Brings a snoozed chat back into the list.
+    pub fn wake(&mut self, chat_id: &str, say: bool, cx: &mut Context<Self>) {
+        use crate::model::snooze;
+        if !self.settings.snoozed_until.contains_key(chat_id) {
+            return;
+        }
+        self.keep_snoozed(
+            snooze::with(&self.settings.snoozed_until, chat_id, None),
+            cx,
+        );
+        if say {
+            self.say(snooze::WOKEN_TEXT, false, cx);
+        }
+    }
+
+    /// Brings back the chats whose snooze has run out.
+    pub fn wake_due(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        use crate::model::snooze;
+        if self.phase != Phase::Main {
+            return;
+        }
+        let over = snooze::over(&self.settings.snoozed_until, now_ms);
+        if over.is_empty() {
+            return;
+        }
+        let mut kept = self.settings.snoozed_until.clone();
+        for chat in &over {
+            kept.remove(chat);
+        }
+        self.keep_snoozed(kept, cx);
+    }
+
+    fn keep_snoozed(&mut self, value: serde_json::Map<String, Value>, cx: &mut Context<Self>) {
+        self.settings.snoozed_until = value.clone();
+        self.sync_snoozed();
+        let mut patch = serde_json::Map::new();
+        patch.insert(crate::model::snooze::KEY.to_owned(), Value::Object(value));
+        self.save_settings(patch, cx);
+        cx.notify();
+    }
+
     /// What this chat notifies of.
     pub fn chat_notify(&self, chat_id: &str) -> crate::model::notify::ChatMode {
         crate::model::notify::mode_of(&self.settings.chat_notify, chat_id)
@@ -2880,7 +3094,10 @@ impl Session {
         cx.spawn(async move |this, cx| {
             loop {
                 let alive = this.update(cx, |this, cx| {
-                    this.unmute_due(chrono::Utc::now().timestamp_millis(), cx)
+                    let now = chrono::Utc::now().timestamp_millis();
+                    this.unmute_due(now, cx);
+                    this.wake_due(now, cx);
+                    this.fire_reminders(now, cx);
                 });
                 if alive.is_err() {
                     return;
@@ -3935,6 +4152,115 @@ mod tests {
         session.update(cx, |s, cx| s.toggle_mute("c1", cx));
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
         assert!(session.read_with(cx, |s, _| muted(s)));
+    }
+
+    #[gpui::test]
+    fn a_chat_is_snoozed_until_its_time_or_until_it_is_brought_back(cx: &mut TestAppContext) {
+        use crate::model::snooze::For;
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let snoozed = |s: &Session, id: &str| s.state().is_snoozed(id);
+        session.update(cx, |s, cx| s.snooze("c1", For::ThreeHours, cx));
+        assert!(session.read_with(cx, |s, _| snoozed(s, "c1") && !snoozed(s, "c2")));
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert!(toast.text.starts_with("Snoozed until "), "{}", toast.text);
+        until_true(cx, "the snooze was saved", || {
+            service.settings_get().snoozed_until.contains_key("c1")
+        });
+        // Its time has not come: it stays. Then it has: it is back.
+        let now = chrono::Utc::now().timestamp_millis();
+        session.update(cx, |s, cx| s.wake_due(now, cx));
+        assert!(session.read_with(cx, |s, _| snoozed(s, "c1")));
+        session.update(cx, |s, cx| s.wake_due(now + 4 * 3_600_000, cx));
+        assert!(session.read_with(cx, |s, _| !snoozed(s, "c1")));
+        until_true(cx, "the end was taken out", || {
+            service.settings_get().snoozed_until.is_empty()
+        });
+        // Brought back by hand.
+        session.update(cx, |s, cx| s.snooze("c2", For::AWeek, cx));
+        session.update(cx, |s, cx| s.wake("c2", true, cx));
+        assert!(session.read_with(cx, |s, _| !snoozed(s, "c2")));
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, crate::model::snooze::WOKEN_TEXT);
+    }
+
+    #[gpui::test]
+    fn a_reminder_is_kept_shown_when_due_and_can_be_cancelled(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        struct Shown(RefCell<Vec<crate::model::notify::Toast>>);
+        impl crate::store::notifier::Toaster for Shown {
+            fn show(&self, toast: &crate::model::notify::Toast, _: &mut gpui::App) {
+                self.0.borrow_mut().push(toast.clone());
+            }
+        }
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let shown = Rc::new(Shown(RefCell::new(Vec::new())));
+        session.update(cx, |s, _| s.set_toaster(shown.clone()));
+        let message: Message =
+            serde_json::from_value(json!({"id": "m7", "text": "bring the <b>keys</b>"})).unwrap();
+        session.update(cx, |s, cx| s.remind("c1", &message, When::InAnHour, cx));
+        let kept = session.read_with(cx, |s, _| s.reminders());
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (
+                kept[0].chat_id.as_str(),
+                kept[0].message_id.as_str(),
+                kept[0].words.as_str()
+            ),
+            ("c1", "m7", "bring the keys")
+        );
+        until_true(cx, "the reminder was saved", || {
+            service.settings_get().reminders.len() == 1
+        });
+        // Not due yet: nothing is shown.
+        let now = chrono::Utc::now().timestamp_millis();
+        session.update(cx, |s, cx| s.fire_reminders(now, cx));
+        assert!(shown.0.borrow().is_empty());
+        // Due, in quiet hours too: shown once, and gone from the list.
+        session.update(cx, |s, cx| {
+            s.toggle_notification_pause(cx);
+            s.fire_reminders(now + 2 * 3_600_000, cx);
+            s.fire_reminders(now + 2 * 3_600_000, cx);
+        });
+        assert_eq!(shown.0.borrow().len(), 1);
+        assert_eq!(shown.0.borrow()[0].chat_id, "c1");
+        assert!(shown.0.borrow()[0].title.starts_with("Reminder"));
+        assert_eq!(shown.0.borrow()[0].body, "bring the keys");
+        assert!(session.read_with(cx, |s, _| s.reminders().is_empty()));
+        // A click on it goes to the message, once.
+        assert_eq!(
+            session.update(cx, |s, _| s.take_reminded("c1")),
+            Some("m7".to_owned())
+        );
+        assert_eq!(session.update(cx, |s, _| s.take_reminded("c1")), None);
+        // Set and cancelled.
+        session.update(cx, |s, cx| s.remind("c1", &message, When::Tomorrow, cx));
+        session.update(cx, |s, cx| s.cancel_reminder("m7", cx));
+        assert!(session.read_with(cx, |s, _| s.reminders().is_empty()));
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, crate::model::reminders::CANCELLED_TEXT);
+    }
+
+    #[gpui::test]
+    fn notifications_are_paused_for_an_hour_and_resumed(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        assert!(!session.read_with(cx, |s, _| s.notifications_paused()));
+        session.update(cx, |s, cx| s.toggle_notification_pause(cx));
+        assert!(session.read_with(cx, |s, _| s.notifications_paused()));
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, crate::model::quiet::PAUSED_TEXT);
+        until_true(cx, "the pause was saved", || {
+            service.settings_get().notify_paused_until > chrono::Utc::now().timestamp_millis()
+        });
+        session.update(cx, |s, cx| s.toggle_notification_pause(cx));
+        assert!(!session.read_with(cx, |s, _| s.notifications_paused()));
+        until_true(cx, "the pause was ended", || {
+            service.settings_get().notify_paused_until == 0
+        });
     }
 
     #[gpui::test]

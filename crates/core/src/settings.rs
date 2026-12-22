@@ -62,6 +62,16 @@ fn defaults() -> Map<String, Value> {
         // The reactions given with Alt+1 to Alt+9, in the order of
         // their keys.
         "favoriteReactions": ["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F389}", "\u{1F440}", "\u{1F64F}"],
+        // A part of each day with no notifications, and the end of a
+        // pause asked for by hand.
+        "quietHoursEnabled": false,
+        "quietHoursFrom": "22:00",
+        "quietHoursTo": "07:00",
+        "notifyPausedUntil": 0,
+        // Reminders about messages: the chat, the message and when.
+        "reminders": [],
+        // Chats kept out of the list until a time: chat id to its end.
+        "snoozedUntil": {},
         // Start the app when the user signs in to Windows.
         "startWithWindows": false,
         // Scrolling a list by holding the right mouse button and dragging.
@@ -119,6 +129,12 @@ pub struct Settings {
     pub chat_notify: Map<String, Value>,
     pub export_pictures_inline: bool,
     pub favorite_reactions: Vec<String>,
+    pub quiet_hours_enabled: bool,
+    pub quiet_hours_from: String,
+    pub quiet_hours_to: String,
+    pub notify_paused_until: i64,
+    pub reminders: Vec<Value>,
+    pub snoozed_until: Map<String, Value>,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -176,6 +192,12 @@ impl Settings {
             chat_notify: pick(take("chatNotify")),
             export_pictures_inline: pick(take("exportPicturesInline")),
             favorite_reactions: pick(take("favoriteReactions")),
+            quiet_hours_enabled: pick(take("quietHoursEnabled")),
+            quiet_hours_from: pick(take("quietHoursFrom")),
+            quiet_hours_to: pick(take("quietHoursTo")),
+            notify_paused_until: pick(take("notifyPausedUntil")),
+            reminders: pick(take("reminders")),
+            snoozed_until: pick(take("snoozedUntil")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

@@ -197,6 +197,45 @@ fn choices(
         }))
 }
 
+/// A time of day with a button on each side that moves it by half an
+/// hour.
+fn time_steps(
+    id: &'static str,
+    value: &str,
+    t: &Tokens,
+    cx: &mut Context<SettingsDialog>,
+    step: fn(&mut Draft, i32),
+) -> gpui::Div {
+    let knob = |n: usize, label: &'static str, by: i32, cx: &mut Context<SettingsDialog>| {
+        div()
+            .id((id, n))
+            .size(px(t.scaled(24.)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(t.border))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(t.bg_hover)))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| step(this.draft_mut(cx), by)))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(knob(0, "\u{2212}", -30, cx))
+        .child(
+            div()
+                .w(px(t.scaled(48.)))
+                .flex()
+                .justify_center()
+                .child(value.to_owned()),
+        )
+        .child(knob(1, "+", 30, cx))
+}
+
 /// A box that is ticked or not, with its label.
 fn check(
     id: &'static str,
@@ -604,6 +643,30 @@ impl Render for SettingsDialog {
                 |draft| draft.export_inline = !draft.export_inline,
             ))
             .child(hint(crate::model::export::INLINE_HINT, &t))
+            .child(check(
+                "quiet-hours",
+                draft.quiet_enabled,
+                crate::model::quiet::LABEL,
+                false,
+                &t,
+                cx,
+                |draft| draft.quiet_enabled = !draft.quiet_enabled,
+            ))
+            .child(row(
+                crate::model::quiet::FROM_LABEL,
+                time_steps("quiet-from", &draft.quiet_from, &t, cx, |draft, by| {
+                    draft.quiet_from = crate::model::quiet::stepped(&draft.quiet_from, by)
+                }),
+                &t,
+            ))
+            .child(row(
+                crate::model::quiet::TO_LABEL,
+                time_steps("quiet-to", &draft.quiet_to, &t, cx, |draft, by| {
+                    draft.quiet_to = crate::model::quiet::stepped(&draft.quiet_to, by)
+                }),
+                &t,
+            ))
+            .child(hint(crate::model::quiet::HINT, &t))
             .child(heading("Connection", &t))
             .child(hint(connection, &t))
             .child(

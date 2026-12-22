@@ -6,6 +6,8 @@
 pub enum Command {
     NewChat,
     RefreshChats,
+    /// Pauses the notifications for an hour, or ends the pause.
+    PauseNotifications,
     Settings,
     CheckForUpdates,
     Disconnect,
@@ -99,6 +101,11 @@ pub const MENUS: [Menu; 4] = [
             item("Go to Date", "Ctrl+G", Command::GoToDate),
             Entry::Separator,
             item("Check for new chats", "F5", Command::RefreshChats),
+            item(
+                "Pause or Resume Notifications (1 Hour)",
+                "",
+                Command::PauseNotifications,
+            ),
             item("Settings", "Ctrl+,", Command::Settings),
             Entry::Separator,
             item("Disconnect from Beeper", "", Command::Disconnect),
@@ -291,6 +298,7 @@ mod tests {
                 "Go to Date",
                 "-",
                 "Check for new chats",
+                "Pause or Resume Notifications (1 Hour)",
                 "Settings",
                 "-",
                 "Disconnect from Beeper",

@@ -26,6 +26,8 @@ pub enum View {
     Primary,
     /// Chats with text in their message box that was not sent.
     Drafts,
+    /// Chats kept out of the other views until a time.
+    Snoozed,
     Archive,
 }
 
@@ -35,16 +37,23 @@ pub const FILTERS_GLYPH: &str = "\u{2261}";
 
 impl View {
     /// The filter chips, in their order.
-    pub const ALL: [View; 5] = [
+    pub const ALL: [View; 6] = [
         View::Inbox,
         View::Unread,
         View::Primary,
         View::Drafts,
+        View::Snoozed,
         View::Archive,
     ];
 
     /// The entries of the menu on the heading.
-    pub const MENU: [View; 4] = [View::Inbox, View::Unread, View::Drafts, View::Archive];
+    pub const MENU: [View; 5] = [
+        View::Inbox,
+        View::Unread,
+        View::Drafts,
+        View::Snoozed,
+        View::Archive,
+    ];
 
     /// What the filter chip says.
     pub fn label(self) -> &'static str {
@@ -53,6 +62,7 @@ impl View {
             View::Unread => "Unread",
             View::Primary => "Inbox",
             View::Drafts => "Drafts",
+            View::Snoozed => "Snoozed",
             View::Archive => "Archive",
         }
     }
@@ -62,6 +72,7 @@ impl View {
         match self {
             View::Unread => "Unread",
             View::Drafts => "Drafts",
+            View::Snoozed => "Snoozed",
             View::Archive => "Archive",
             View::Inbox | View::Primary => "Inbox",
         }
@@ -188,6 +199,10 @@ pub enum RowAction {
     MarkUnread,
     /// Writes the chat's stored messages to a file.
     Export,
+    /// Keeps the chat out of the list for a while.
+    Snooze(crate::model::snooze::For),
+    /// Brings a snoozed chat back.
+    Wake,
 }
 
 /// The menu of a chat's row, opened with the right button. The words are
@@ -212,8 +227,17 @@ pub fn row_menu(state: &State, chat: &Chat, notify: ChatMode) -> Vec<(&'static s
             RowAction::Archive,
         ),
         (UNREAD_TIP, RowAction::MarkUnread),
-        (crate::model::export::LABEL, RowAction::Export),
     ]);
+    if state.is_snoozed(&chat.id) {
+        menu.push((crate::model::snooze::WAKE_LABEL, RowAction::Wake));
+    } else {
+        menu.extend(
+            crate::model::snooze::For::ALL
+                .iter()
+                .map(|how| (how.label(), RowAction::Snooze(*how))),
+        );
+    }
+    menu.push((crate::model::export::LABEL, RowAction::Export));
     menu
 }
 
@@ -265,8 +289,16 @@ pub fn rows(
         .chat_list()
         .iter()
         .filter(|chat| chat.merged_into_chat_id.as_deref().unwrap_or("").is_empty())
+        // A snoozed chat is in its own view and in no other, the
+        // archive apart.
+        .filter(|chat| match view {
+            View::Snoozed => state.is_snoozed(&chat.id),
+            View::Archive => true,
+            _ => !state.is_snoozed(&chat.id),
+        })
         .filter(|chat| match view {
             View::Inbox => !state.is_archived(chat),
+            View::Snoozed => true,
             View::Unread => chat.unread() > 0,
             View::Primary => {
                 !state.is_archived(chat)
@@ -534,6 +566,42 @@ mod tests {
     }
 
     #[test]
+    fn a_snoozed_chat_is_in_its_own_view_and_no_other() {
+        let mut state = state_with(json!([
+            {"id": "a", "title": "A", "unreadCount": 2, "lastActivity": "2026-12-10T10:00:00Z"},
+            {"id": "b", "title": "B", "lastActivity": "2026-12-10T09:00:00Z"},
+        ]));
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z").unwrap();
+        let ids = |state: &State, view| -> Vec<String> {
+            rows(state, view, None, now)
+                .into_iter()
+                .map(|row| row.id)
+                .collect()
+        };
+        assert!(state.set_snoozed(["a".to_owned()].into()));
+        assert!(!state.set_snoozed(["a".to_owned()].into()));
+        assert_eq!(ids(&state, View::Inbox), ["b"]);
+        assert!(ids(&state, View::Unread).is_empty());
+        assert_eq!(ids(&state, View::Primary), ["b"]);
+        assert_eq!(ids(&state, View::Snoozed), ["a"]);
+        // Its menu brings it back; another chat's offers the snoozes.
+        let labels = |id: &str| -> Vec<&str> {
+            row_menu(&state, state.chat(id).unwrap(), ChatMode::All)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+        assert!(labels("a").contains(&"Bring back from snooze"));
+        assert!(!labels("a").contains(&"Snooze for 3 hours"));
+        assert!(labels("b").contains(&"Snooze for 3 hours"));
+        assert!(labels("b").contains(&"Snooze until tomorrow at 9:00"));
+        assert!(state.set_snoozed(Default::default()));
+        assert_eq!(ids(&state, View::Inbox), ["a", "b"]);
+        assert_eq!(View::Snoozed.label(), "Snoozed");
+        assert!(View::MENU.contains(&View::Snoozed));
+    }
+
+    #[test]
     fn the_menu_of_a_row_says_what_each_entry_will_do() {
         let mut state = state_with(json!([
             {"id": "a", "title": "A"},
@@ -555,6 +623,9 @@ mod tests {
                 "Notify: every message",
                 "Archive chat",
                 "Mark as unread",
+                "Snooze for 3 hours",
+                "Snooze until tomorrow at 9:00",
+                "Snooze for a week",
                 "Export chat\u{2026}"
             ]
         );
@@ -567,6 +638,9 @@ mod tests {
                 "Notify: every message",
                 "Move back to inbox",
                 "Mark as unread",
+                "Snooze for 3 hours",
+                "Snooze until tomorrow at 9:00",
+                "Snooze for a week",
                 "Export chat\u{2026}"
             ]
         );
@@ -583,6 +657,9 @@ mod tests {
                 RowAction::Notify,
                 RowAction::Archive,
                 RowAction::MarkUnread,
+                RowAction::Snooze(crate::model::snooze::For::ThreeHours),
+                RowAction::Snooze(crate::model::snooze::For::Tomorrow),
+                RowAction::Snooze(crate::model::snooze::For::AWeek),
                 RowAction::Export
             ]
         );
@@ -755,15 +832,21 @@ mod tests {
     #[test]
     fn the_filters_and_what_the_heading_says_for_each() {
         let labels: Vec<&str> = View::ALL.iter().map(|view| view.label()).collect();
-        assert_eq!(labels, ["All", "Unread", "Inbox", "Drafts", "Archive"]);
+        assert_eq!(
+            labels,
+            ["All", "Unread", "Inbox", "Drafts", "Snoozed", "Archive"]
+        );
         let headings: Vec<&str> = View::ALL.iter().map(|view| view.heading()).collect();
-        assert_eq!(headings, ["Inbox", "Unread", "Inbox", "Drafts", "Archive"]);
+        assert_eq!(
+            headings,
+            ["Inbox", "Unread", "Inbox", "Drafts", "Snoozed", "Archive"]
+        );
         let menu: Vec<&str> = View::MENU.iter().map(|view| view.heading()).collect();
-        assert_eq!(menu, ["Inbox", "Unread", "Drafts", "Archive"]);
+        assert_eq!(menu, ["Inbox", "Unread", "Drafts", "Snoozed", "Archive"]);
         // The filter button goes round them.
         let mut view = View::Inbox;
         let mut round = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..7 {
             view = view.next();
             round.push(view);
         }
@@ -773,6 +856,7 @@ mod tests {
                 View::Unread,
                 View::Primary,
                 View::Drafts,
+                View::Snoozed,
                 View::Archive,
                 View::Inbox,
                 View::Unread

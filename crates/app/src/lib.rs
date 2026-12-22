@@ -308,6 +308,9 @@ pub fn run_with(
                                     Event::Quit => {
                                         ui::menu_bar::run(&session, model::menu::Command::Quit, cx)
                                     }
+                                    Event::Pause => session.update(cx, |session, cx| {
+                                        session.toggle_notification_pause(cx)
+                                    }),
                                     Event::Hidden => session
                                         .update(cx, |session, cx| session.window_hidden(true, cx)),
                                     Event::Shown => session

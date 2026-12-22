@@ -130,6 +130,8 @@ pub struct State {
     /// Text typed in this app's message box and left there, by chat.
     /// Kept for as long as the app runs.
     local_drafts: HashMap<String, String>,
+    /// Chats kept out of the list for now.
+    snoozed: std::collections::HashSet<String>,
     /// Ids Beeper was seen to list our own reactions under, where they
     /// are none of the ids the accounts and chats give for us. Kept for
     /// as long as the app runs.
@@ -588,6 +590,21 @@ impl State {
         self.local_drafts = drafts;
         self.bump_local();
         true
+    }
+
+    /// Replaces the chats that are snoozed. False when nothing changed.
+    pub fn set_snoozed(&mut self, chats: std::collections::HashSet<String>) -> bool {
+        if chats == self.snoozed {
+            return false;
+        }
+        self.snoozed = chats;
+        self.bump_local();
+        true
+    }
+
+    /// Whether a chat is kept out of the list for now.
+    pub fn is_snoozed(&self, chat_id: &str) -> bool {
+        self.snoozed.contains(chat_id)
     }
 
     /// Notes an id as one of ours. False when it was known or is empty.

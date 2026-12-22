@@ -26,6 +26,10 @@ pub enum Action {
     SelectAll,
     /// Copies the selected text with who wrote each message and when.
     CopyWithNames,
+    /// Sets a reminder about the message.
+    Remind(crate::model::reminders::When),
+    /// Takes the message's reminder away.
+    CancelReminder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +71,25 @@ pub fn menu_items(chat: &Chat, message: &Message, now_ms: i64) -> Vec<Item> {
     }
     items.push(item("Copy message ID", Action::CopyId));
     items
+}
+
+/// The entries about a reminder: the times to choose from, or, for a
+/// message that has one waiting, the way to cancel it.
+pub fn reminder_items(waiting: bool) -> Vec<Item> {
+    use crate::model::reminders::{CANCEL_LABEL, When};
+    let item = |label: &str, action| Item {
+        label: label.to_owned(),
+        action,
+        danger: false,
+    };
+    if waiting {
+        vec![item(CANCEL_LABEL, Action::CancelReminder)]
+    } else {
+        When::ALL
+            .iter()
+            .map(|when| item(when.label(), Action::Remind(*when)))
+            .collect()
+    }
 }
 
 pub const SELECT_ALL_LABEL: &str = "Select all in this chat";
@@ -583,6 +606,27 @@ mod tests {
             our_new_entry(&[], &beside, up, &own),
             Some("@secret-self:beeper".to_owned())
         );
+    }
+
+    #[test]
+    fn a_message_offers_reminders_or_the_cancelling_of_the_one_it_has() {
+        let labels = |waiting| -> Vec<String> {
+            reminder_items(waiting)
+                .into_iter()
+                .map(|item| item.label)
+                .collect()
+        };
+        assert_eq!(
+            labels(false),
+            [
+                "Remind me in 1 hour",
+                "Remind me in 3 hours",
+                "Remind me tomorrow at 9:00",
+                "Remind me next Monday at 9:00"
+            ]
+        );
+        assert_eq!(labels(true), ["Cancel reminder"]);
+        assert_eq!(reminder_items(true)[0].action, Action::CancelReminder);
     }
 
     #[test]

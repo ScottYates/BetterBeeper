@@ -72,6 +72,9 @@ pub struct Draft {
     pub tray: bool,
     pub autostart: bool,
     pub export_inline: bool,
+    pub quiet_enabled: bool,
+    pub quiet_from: String,
+    pub quiet_to: String,
 }
 
 impl Draft {
@@ -104,6 +107,12 @@ impl Draft {
             tray: settings.minimize_to_tray,
             autostart: settings.start_with_windows,
             export_inline: settings.export_pictures_inline,
+            quiet_enabled: settings.quiet_hours_enabled,
+            // Hours that cannot be read are shown as the usual ones.
+            quiet_from: crate::model::quiet::minutes(&settings.quiet_hours_from)
+                .map_or_else(|| "22:00".to_owned(), crate::model::quiet::clock),
+            quiet_to: crate::model::quiet::minutes(&settings.quiet_hours_to)
+                .map_or_else(|| "07:00".to_owned(), crate::model::quiet::clock),
         }
     }
 
@@ -146,6 +155,18 @@ impl Draft {
         patch.insert(
             crate::model::export::INLINE_KEY.into(),
             Value::from(self.export_inline),
+        );
+        patch.insert(
+            crate::model::quiet::ENABLED_KEY.into(),
+            Value::from(self.quiet_enabled),
+        );
+        patch.insert(
+            crate::model::quiet::FROM_KEY.into(),
+            Value::from(self.quiet_from.clone()),
+        );
+        patch.insert(
+            crate::model::quiet::TO_KEY.into(),
+            Value::from(self.quiet_to.clone()),
         );
         patch
     }
@@ -312,6 +333,23 @@ mod tests {
         draft.export_inline = false;
         assert_eq!(draft.patch_since(&opened)["exportPicturesInline"], false);
         assert!(!Draft::from_settings(&Settings::default()).export_inline);
+        // Quiet hours: turned on and moved.
+        let opened = Draft::from_settings(&Settings::default());
+        assert_eq!(
+            (
+                opened.quiet_enabled,
+                opened.quiet_from.as_str(),
+                opened.quiet_to.as_str()
+            ),
+            (false, "22:00", "07:00")
+        );
+        let mut draft = opened.clone();
+        draft.quiet_enabled = true;
+        draft.quiet_from = crate::model::quiet::stepped(&draft.quiet_from, 30);
+        let patch = draft.patch_since(&opened);
+        assert_eq!(patch["quietHoursEnabled"], true);
+        assert_eq!(patch["quietHoursFrom"], "22:30");
+        assert!(!patch.contains_key("quietHoursTo"));
     }
 
     #[test]
@@ -370,6 +408,9 @@ mod tests {
                 "notifyPreview",
                 "notifySound",
                 "notifyWhenFocused",
+                "quietHoursEnabled",
+                "quietHoursFrom",
+                "quietHoursTo",
                 "sendOnEnter",
                 "startWithWindows",
                 "textScale",

@@ -55,6 +55,11 @@ pub fn clicked(
         return;
     }
     thread.update(cx, |thread, cx| thread.open(chat_id, cx));
+    // A reminder's notification goes to the message it is about.
+    let reminded = session.update(cx, |session, _| session.take_reminded(chat_id));
+    if let Some(message_id) = reminded {
+        thread.update(cx, |thread, cx| thread.go_to(&message_id, cx));
+    }
     session.update(cx, |session, cx| session.ask_composer_focus(cx));
 }
 
@@ -142,6 +147,38 @@ mod tests {
                 silent: false,
             }]
         );
+    }
+
+    #[gpui::test]
+    fn nothing_is_shown_during_a_pause_and_a_snoozed_chat_comes_back(cx: &mut TestAppContext) {
+        let (_f, session, thread) = opened_app(cx);
+        let shown = with_toaster(&session, cx);
+        let arrive = |cx: &mut TestAppContext, id: &str| {
+            cx.update(|cx| {
+                let event = ServiceEvent::Events(Event::Frame {
+                    kind: "message.upserted".into(),
+                    frame: frame("c1", json!({"id": id, "senderName": "Sam", "text": "hi"})),
+                });
+                live::apply(event, &session, &thread, cx);
+            });
+        };
+        session.update(cx, |s, cx| {
+            s.set_window_active(false, cx);
+            s.toggle_notification_pause(cx);
+            s.snooze("c1", crate::model::snooze::For::AWeek, cx);
+        });
+        assert!(session.read_with(cx, |s, _| s.state().is_snoozed("c1")));
+        arrive(cx, "p1");
+        // The message brings the chat back, and is not shown.
+        crate::store::testing::until(cx, &session, |s| !s.state().is_snoozed("c1"));
+        crate::store::testing::settle(cx, std::time::Duration::from_millis(150));
+        assert!(shown.0.borrow().is_empty());
+        // The pause ended: the next one is shown.
+        session.update(cx, |s, cx| s.toggle_notification_pause(cx));
+        arrive(cx, "p2");
+        until_true(cx, "the notification shown", || {
+            !shown.0.borrow().is_empty()
+        });
     }
 
     #[test]
