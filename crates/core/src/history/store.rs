@@ -647,6 +647,37 @@ impl Store {
             .optional()?)
     }
 
+    /// The stored messages that carry files, the newest first, with the
+    /// chat each is in: of one chat, or of all. `before` holds the list
+    /// to those older than a moment, for the page after the one that
+    /// ended there.
+    pub fn with_files(
+        &self,
+        chat_id: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(String, Message)>> {
+        let db = self.db();
+        let rows = db
+            .prepare_cached(
+                "SELECT chatID, payload FROM messages
+                  WHERE gone = 0
+                    AND (?1 IS NULL OR chatID = ?1)
+                    AND (?2 IS NULL OR ts < ?2)
+                    AND json_array_length(payload, '$.attachments') > 0
+                  ORDER BY ts DESC, id DESC
+                  LIMIT ?3",
+            )?
+            .query_map(rusqlite::params![chat_id, before, limit as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(chat, payload)| (chat, parse_payload(&payload)))
+            .collect())
+    }
+
     /// The short one-line texts we sent most often, in every chat, with
     /// how often: those sent at least `least` times, the most frequent
     /// first and the most recent first among equals. Spaces at the ends

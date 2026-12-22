@@ -203,6 +203,8 @@ pub enum RowAction {
     Snooze(crate::model::snooze::For),
     /// Brings a snoozed chat back.
     Wake,
+    /// Opens the chat's pictures and videos.
+    Gallery,
 }
 
 /// The menu of a chat's row, opened with the right button. The words are
@@ -237,6 +239,7 @@ pub fn row_menu(state: &State, chat: &Chat, notify: ChatMode) -> Vec<(&'static s
                 .map(|how| (how.label(), RowAction::Snooze(*how))),
         );
     }
+    menu.push((crate::model::gallery::MENU_LABEL, RowAction::Gallery));
     menu.push((crate::model::export::LABEL, RowAction::Export));
     menu
 }
@@ -626,6 +629,7 @@ mod tests {
                 "Snooze for 3 hours",
                 "Snooze until tomorrow at 9:00",
                 "Snooze for a week",
+                "Pictures and videos",
                 "Export chat\u{2026}"
             ]
         );
@@ -641,6 +645,7 @@ mod tests {
                 "Snooze for 3 hours",
                 "Snooze until tomorrow at 9:00",
                 "Snooze for a week",
+                "Pictures and videos",
                 "Export chat\u{2026}"
             ]
         );
@@ -660,6 +665,7 @@ mod tests {
                 RowAction::Snooze(crate::model::snooze::For::ThreeHours),
                 RowAction::Snooze(crate::model::snooze::For::Tomorrow),
                 RowAction::Snooze(crate::model::snooze::For::AWeek),
+                RowAction::Gallery,
                 RowAction::Export
             ]
         );

@@ -667,6 +667,104 @@ impl Render for SettingsDialog {
                 &t,
             ))
             .child(hint(crate::model::quiet::HINT, &t))
+            .child(heading(crate::model::quick_reactions::EDITOR_HEADING, &t))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .debug_selector(|| "favourite-reactions".to_owned())
+                    .children(draft.favourites.iter().enumerate().map(|(n, emoji)| {
+                        let gone = emoji.clone();
+                        div()
+                            .id(("favourite", n))
+                            .debug_selector(move || format!("favourite-{n}"))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(color(t.border))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(t.bg_hover)))
+                            .child(
+                                div()
+                                    .text_size(px(t.scaled(11.)))
+                                    .text_color(color(t.accent))
+                                    .child(format!("Alt+{}", n + 1)),
+                            )
+                            .child(div().text_size(px(t.scaled(17.))).child(emoji.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let draft = this.draft_mut(cx);
+                                draft.favourites = crate::model::quick_reactions::removed(
+                                    &draft.favourites,
+                                    &gone,
+                                );
+                            }))
+                    })),
+            )
+            .child(hint(crate::model::quick_reactions::EDITOR_HINT, &t))
+            .child(
+                div()
+                    .id("favourite-choices")
+                    .max_h(px(t.scaled(132.)))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_wrap()
+                    .children(
+                        crate::model::emoji_catalog::CATALOG
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (emoji, _))| !draft.favourites.iter().any(|f| f == emoji))
+                            .map(|(n, (emoji, _))| {
+                                div()
+                                    .id(("favourite-add", n))
+                                    .size(px(t.scaled(30.)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .text_size(px(t.scaled(17.)))
+                                    .hover(|style| style.bg(color(t.bg_hover)))
+                                    .child(*emoji)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let draft = this.draft_mut(cx);
+                                        if let Some(list) = crate::model::quick_reactions::added(
+                                            &draft.favourites,
+                                            emoji,
+                                        ) {
+                                            draft.favourites = list;
+                                        }
+                                    }))
+                            }),
+                    ),
+            )
+            .child(
+                div().flex().child(
+                    button(
+                        "favourite-paste",
+                        crate::model::quick_reactions::PASTE_LABEL,
+                        Kind::Ghost,
+                        false,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let pasted = cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .unwrap_or_default();
+                        let draft = this.draft_mut(cx);
+                        if let Some(list) =
+                            crate::model::quick_reactions::added(&draft.favourites, &pasted)
+                        {
+                            draft.favourites = list;
+                        }
+                    })),
+                ),
+            )
             .child(heading("Connection", &t))
             .child(hint(connection, &t))
             .child(

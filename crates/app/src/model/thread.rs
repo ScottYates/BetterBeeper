@@ -367,6 +367,8 @@ pub struct MessageRow {
     pub full_time: String,
     pub reactions: Vec<ReactionChip>,
     pub meta: Vec<MetaBit>,
+    /// The user starred it.
+    pub starred: bool,
     /// Changes when anything the row draws changes.
     pub signature: u64,
 }
@@ -701,6 +703,32 @@ pub fn own_ids(state: &State, chat: &Chat, account_id: Option<&str>) -> Vec<Stri
     ids
 }
 
+/// An attachment as the thread and the gallery show it.
+pub fn attachment_row(a: &Attachment) -> AttachmentRow {
+    let side = |name: &str| {
+        a.extra
+            .get("size")
+            .and_then(|size| size.get(name))
+            .and_then(Value::as_f64)
+            .filter(|n| *n >= 1.0)
+            .map(|n| n as u32)
+    };
+    let kind = media_kind(a);
+    let name = attachment_name(a).unwrap_or("Attachment").to_owned();
+    AttachmentRow {
+        open: open_action(
+            kind,
+            a.mime_type.as_deref().unwrap_or(""),
+            attachment_name(a).unwrap_or(""),
+        ),
+        kind,
+        name,
+        size: file_size(a.file_size),
+        source: serde_json::to_string(a).unwrap_or_default(),
+        pixels: side("width").zip(side("height")),
+    }
+}
+
 pub fn items(
     chat: &Chat,
     messages: &[Message],
@@ -759,34 +787,7 @@ pub fn items(
             attachments: if hidden {
                 Vec::new()
             } else {
-                message
-                    .attachments
-                    .iter()
-                    .map(|a| {
-                        let side = |name: &str| {
-                            a.extra
-                                .get("size")
-                                .and_then(|size| size.get(name))
-                                .and_then(Value::as_f64)
-                                .filter(|n| *n >= 1.0)
-                                .map(|n| n as u32)
-                        };
-                        let kind = media_kind(a);
-                        let name = attachment_name(a).unwrap_or("Attachment").to_owned();
-                        AttachmentRow {
-                            open: open_action(
-                                kind,
-                                a.mime_type.as_deref().unwrap_or(""),
-                                attachment_name(a).unwrap_or(""),
-                            ),
-                            kind,
-                            name,
-                            size: file_size(a.file_size),
-                            source: serde_json::to_string(a).unwrap_or_default(),
-                            pixels: side("width").zip(side("height")),
-                        }
-                    })
-                    .collect()
+                message.attachments.iter().map(attachment_row).collect()
             },
             time: if hidden {
                 String::new()
@@ -811,6 +812,7 @@ pub fn items(
             } else {
                 meta_of(message, chat, zone)
             },
+            starred: state.is_starred(&message.id),
             signature: 0,
         };
         row.signature = signature_of(&row);
@@ -1361,6 +1363,20 @@ mod tests {
         // On another network such a text is a message like any other.
         assert_eq!(rows("Signal").len(), 3);
         assert!(rows("Signal").iter().all(|(_, chips)| chips.is_empty()));
+    }
+
+    #[test]
+    fn a_starred_message_says_so_in_its_row() {
+        let mut state = State::new();
+        assert!(!only_row(json!({"id": "1", "text": "x"}), &state).starred);
+        assert!(state.set_starred(["1".to_owned()].into()));
+        assert!(!state.set_starred(["1".to_owned()].into()));
+        let starred = only_row(json!({"id": "1", "text": "x"}), &state);
+        assert!(starred.starred);
+        assert!(!only_row(json!({"id": "2", "text": "x"}), &state).starred);
+        // The star is part of what the row draws.
+        let plain = only_row(json!({"id": "1", "text": "x"}), &State::new());
+        assert_ne!(plain.signature, starred.signature);
     }
 
     #[test]

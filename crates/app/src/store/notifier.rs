@@ -167,7 +167,13 @@ mod tests {
             s.toggle_notification_pause(cx);
             s.snooze("c1", crate::model::snooze::For::AWeek, cx);
         });
-        assert!(session.read_with(cx, |s, _| s.state().is_snoozed("c1")));
+        assert!(
+            session.read_with(cx, |s, _| s.state().is_snoozed("c1")),
+            "phase {:?}, kept {:?}, paused {}",
+            session.read_with(cx, |s, _| s.phase()),
+            session.read_with(cx, |s, _| s.settings().snoozed_until.clone()),
+            session.read_with(cx, |s, _| s.notifications_paused()),
+        );
         arrive(cx, "p1");
         // The message brings the chat back, and is not shown.
         crate::store::testing::until(cx, &session, |s| !s.state().is_snoozed("c1"));

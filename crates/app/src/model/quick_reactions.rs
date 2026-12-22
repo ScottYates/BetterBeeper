@@ -51,6 +51,43 @@ pub fn toggled(list: &[String], emoji: &str) -> Option<Vec<String>> {
     Some(list)
 }
 
+/// Whether a text can be made a favourite: something short with no
+/// plain letter, digit or space in it.
+pub fn emoji_like(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text.len() <= 32
+        && !text
+            .chars()
+            .any(|c| c.is_ascii() || c.is_whitespace() || c.is_alphabetic())
+}
+
+/// The list with an emoji put at its end, for the editor in Settings.
+/// Nothing when it is there already, the list is full, or the text is
+/// no emoji.
+pub fn added(list: &[String], emoji: &str) -> Option<Vec<String>> {
+    let emoji = emoji.trim();
+    let mut list = cleaned(list);
+    if !emoji_like(emoji) || list.len() >= MOST || list.iter().any(|kept| kept == emoji) {
+        return None;
+    }
+    list.push(emoji.to_owned());
+    Some(list)
+}
+
+/// The list without an emoji.
+pub fn removed(list: &[String], emoji: &str) -> Vec<String> {
+    cleaned(list)
+        .into_iter()
+        .filter(|kept| kept != emoji)
+        .collect()
+}
+
+pub const EDITOR_HEADING: &str = "Favourite reactions";
+pub const EDITOR_HINT: &str = "Alt+1 to Alt+9 give these to the newest message. \
+Click one to take it off. Click an emoji below to add it, up to nine.";
+pub const PASTE_LABEL: &str = "Add the emoji on the clipboard";
+
 /// The number of an emoji's key, from one, when it is a favourite.
 pub fn number_of(list: &[String], emoji: &str) -> Option<usize> {
     cleaned(list)
@@ -133,6 +170,26 @@ mod tests {
         assert_eq!(number_of(&two, "c"), None);
         assert_eq!(changed_text(&two, "b"), "b is a favourite now: Alt+2");
         assert_eq!(changed_text(&two, "c"), "c is no longer a favourite");
+    }
+
+    #[test]
+    fn the_editor_adds_any_emoji_and_nothing_else() {
+        let two = list(&["\u{1F44D}", "\u{2764}\u{FE0F}"]);
+        assert_eq!(
+            added(&two, " \u{1F9E1} "),
+            Some(list(&["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F9E1}"]))
+        );
+        // Already there, words, and a full list.
+        assert_eq!(added(&two, "\u{1F44D}"), None);
+        for no in ["", "ok", "a\u{1F44D}", "1", "\u{1F44D} \u{1F44D}", "\u{e9}"] {
+            assert_eq!(added(&two, no), None, "{no}");
+        }
+        let full: Vec<String> = (0..9)
+            .map(|n| char::from_u32(0x1F600 + n).unwrap().to_string())
+            .collect();
+        assert_eq!(added(&full, "\u{1F9E1}"), None);
+        assert_eq!(removed(&two, "\u{1F44D}"), list(&["\u{2764}\u{FE0F}"]));
+        assert_eq!(removed(&two, "never"), two);
     }
 
     #[test]

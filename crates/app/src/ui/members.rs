@@ -81,6 +81,7 @@ pub fn panel(
     };
     let export = {
         let session = session.clone();
+        let chat_id = chat_id.clone();
         button(
             "members-export",
             crate::model::export::LABEL,
@@ -171,6 +172,23 @@ pub fn panel(
             .text_color(color(t.text_dim))
             .child(text)
     };
+    let pictures = {
+        let session = session.clone();
+        let chat_id = chat_id.clone();
+        button(
+            "members-pictures",
+            crate::model::gallery::MENU_LABEL,
+            Kind::Ghost,
+            false,
+            &t,
+        )
+        .on_click(move |_, _, cx| {
+            session.update(cx, |session, cx| {
+                session.close_members(cx);
+                session.open_gallery(Some(chat_id.clone()), cx);
+            });
+        })
+    };
     let close = {
         let session = session.clone();
         button("members-close", CLOSE, Kind::Ghost, false, &t)
@@ -226,6 +244,7 @@ pub fn panel(
                     .px(px(18.))
                     .py(px(12.))
                     .child(copy_id)
+                    .child(pictures)
                     .child(export)
                     .child(close),
             )

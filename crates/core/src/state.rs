@@ -130,6 +130,8 @@ pub struct State {
     /// Text typed in this app's message box and left there, by chat.
     /// Kept for as long as the app runs.
     local_drafts: HashMap<String, String>,
+    /// Messages the user starred.
+    starred: std::collections::HashSet<String>,
     /// Chats kept out of the list for now.
     snoozed: std::collections::HashSet<String>,
     /// Ids Beeper was seen to list our own reactions under, where they
@@ -590,6 +592,21 @@ impl State {
         self.local_drafts = drafts;
         self.bump_local();
         true
+    }
+
+    /// Replaces the messages that are starred. False when nothing
+    /// changed.
+    pub fn set_starred(&mut self, messages: std::collections::HashSet<String>) -> bool {
+        if messages == self.starred {
+            return false;
+        }
+        self.starred = messages;
+        self.bump_local();
+        true
+    }
+
+    pub fn is_starred(&self, message_id: &str) -> bool {
+        self.starred.contains(message_id)
     }
 
     /// Replaces the chats that are snoozed. False when nothing changed.

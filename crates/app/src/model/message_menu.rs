@@ -30,6 +30,10 @@ pub enum Action {
     Remind(crate::model::reminders::When),
     /// Takes the message's reminder away.
     CancelReminder,
+    /// Stars the message, or takes its star away.
+    Star,
+    /// Starts picking several messages, with this one.
+    Pick,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +75,20 @@ pub fn menu_items(chat: &Chat, message: &Message, now_ms: i64) -> Vec<Item> {
     }
     items.push(item("Copy message ID", Action::CopyId));
     items
+}
+
+/// The entry that stars a message, or takes its star away.
+pub fn star_item(starred: bool) -> Item {
+    Item {
+        label: if starred {
+            crate::model::stars::UNSTAR_LABEL
+        } else {
+            crate::model::stars::STAR_LABEL
+        }
+        .to_owned(),
+        action: Action::Star,
+        danger: false,
+    }
 }
 
 /// The entries about a reminder: the times to choose from, or, for a

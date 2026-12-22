@@ -782,6 +782,44 @@ fn the_first_message_at_or_after_a_moment_is_found() {
 }
 
 #[test]
+fn the_messages_with_files_are_found_newest_first_in_one_chat_or_all() {
+    let (_dir, store) = open();
+    let with_file = |id: &str, ts: i64| {
+        let mut m = msg(id, ts, "");
+        m["attachments"] = json!([{"id": format!("f-{id}"), "type": "img", "fileName": "p.jpg"}]);
+        m
+    };
+    store
+        .upsert_messages(
+            "a",
+            &[
+                with_file("a1", 100),
+                msg("a2", 200, "words only"),
+                with_file("a3", 300),
+            ],
+            None,
+        )
+        .unwrap();
+    store
+        .upsert_messages("b", &[with_file("b1", 250), with_file("b2", 50)], None)
+        .unwrap();
+    let ids = |chat: Option<&str>, before: Option<i64>, limit: usize| -> Vec<String> {
+        store
+            .with_files(chat, before, limit)
+            .unwrap()
+            .into_iter()
+            .map(|(chat, message)| format!("{chat}/{}", message.id))
+            .collect()
+    };
+    assert_eq!(ids(None, None, 10), ["a/a3", "b/b1", "a/a1", "b/b2"]);
+    assert_eq!(ids(Some("a"), None, 10), ["a/a3", "a/a1"]);
+    assert_eq!(ids(None, None, 2), ["a/a3", "b/b1"]);
+    // The next page: those older than the last one seen.
+    assert_eq!(ids(None, Some(250), 10), ["a/a1", "b/b2"]);
+    assert!(ids(Some("nobody"), None, 10).is_empty());
+}
+
+#[test]
 fn the_short_texts_we_send_most_often_are_found() {
     let (_dir, store) = open();
     let mine = |id: &str, ts: i64, text: &str| {

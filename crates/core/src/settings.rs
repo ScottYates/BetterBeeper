@@ -74,6 +74,8 @@ fn defaults() -> Map<String, Value> {
         "savedReplies": [],
         // Messages written now and sent later: the chat, the text, when.
         "scheduledMessages": [],
+        // Messages marked to be found again.
+        "starredMessages": [],
         // Chats kept out of the list until a time: chat id to its end.
         "snoozedUntil": {},
         // Start the app when the user signs in to Windows.
@@ -141,6 +143,7 @@ pub struct Settings {
     pub snoozed_until: Map<String, Value>,
     pub saved_replies: Vec<String>,
     pub scheduled_messages: Vec<Value>,
+    pub starred_messages: Vec<Value>,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -206,6 +209,7 @@ impl Settings {
             snoozed_until: pick(take("snoozedUntil")),
             saved_replies: pick(take("savedReplies")),
             scheduled_messages: pick(take("scheduledMessages")),
+            starred_messages: pick(take("starredMessages")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

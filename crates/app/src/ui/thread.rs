@@ -91,6 +91,9 @@ pub struct ThreadView {
     /// The pointer is over the picker's button. A press there is the
     /// button's to handle, not a press outside the picker.
     emoji_button_hovered: bool,
+    /// The messages picked to be copied, forwarded or exported
+    /// together. Nothing while messages are not being picked.
+    picked: Option<Vec<String>>,
     /// The menu of times to send the text at is open.
     later_open: bool,
     later_button_hovered: bool,
@@ -323,6 +326,7 @@ impl ThreadView {
             popup: None,
             emoji_open: false,
             emoji_button_hovered: false,
+            picked: None,
             later_open: false,
             later_button_hovered: false,
             picture_menu: None,
@@ -426,6 +430,359 @@ impl ThreadView {
         }
         let (range, at) = crate::model::viewer::nearby(pictures.len(), clicked?);
         Some((pictures[range].to_vec(), at))
+    }
+
+    /// The pictures of the open list of pictures and videos that the
+    /// viewer can show and whose files are known, in the list's order,
+    /// and where the one with this source is among them.
+    fn listed_pictures(
+        &self,
+        entries: &[crate::model::gallery::Entry],
+        source: &str,
+        cx: &gpui::App,
+    ) -> Option<(Vec<crate::ui::viewer::Picture>, usize)> {
+        let avatars = self.avatars.read(cx);
+        let gifs = self.gifs.read(cx);
+        let mut clicked = None;
+        let mut pictures = Vec::new();
+        for entry in entries {
+            if entry.file.kind != MediaKind::Image {
+                continue;
+            }
+            let Some(path) = avatars.known(&entry.file.source) else {
+                continue;
+            };
+            let mine = entry.file.source == source;
+            // The clicked one was vetted by the click. The others are
+            // taken by their names: no file is read for them.
+            let showable = mine
+                || ((crate::model::thread::shown_in_viewer(path) || gifs.whole_gif(path))
+                    && gifs.safe_for_viewer(path));
+            if !showable {
+                continue;
+            }
+            if mine {
+                clicked = Some(pictures.len());
+            }
+            pictures.push(crate::ui::viewer::Picture {
+                path: path.to_owned(),
+                name: entry.file.name.clone(),
+                pixels: entry.file.pixels,
+            });
+        }
+        let (range, at) = crate::model::viewer::nearby(pictures.len(), clicked?);
+        Some((pictures[range].to_vec(), at))
+    }
+
+    /// The list of pictures and videos, while the session says it is
+    /// open: of every chat, or of one. The shell draws it over the
+    /// window.
+    pub fn gallery_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::model::gallery;
+        const TILE: f32 = 132.0;
+        let t = tokens(cx);
+        let open = self.session.read(cx).gallery().cloned()?;
+        let title_of = |chat_id: &str, cx: &gpui::App| {
+            self.session
+                .read(cx)
+                .state()
+                .chat(chat_id)
+                .map(bb_core::state::chat_title)
+                .unwrap_or_default()
+        };
+        // The chat the list can be held to: the one it is held to, or
+        // the one that is open.
+        let one_chat = open
+            .chat_id
+            .clone()
+            .or_else(|| self.session.read(cx).active_chat().map(str::to_owned));
+        let chip = |id: &'static str, label: String, active: bool| {
+            let chip = div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(999.))
+                .border_1()
+                .max_w(px(t.scaled(260.)))
+                .truncate()
+                .cursor_pointer()
+                .text_size(px(t.scaled(12.5)))
+                .border_color(color(if active { t.accent } else { t.border }))
+                .text_color(color(if active { t.accent } else { t.text_dim }))
+                .child(label);
+            if active {
+                chip.bg(color(t.accent_soft))
+            } else {
+                chip
+            }
+        };
+        let chips = div()
+            .flex()
+            .gap(px(6.))
+            .child(
+                chip(
+                    "gallery-all",
+                    gallery::ALL_CHATS.to_owned(),
+                    open.chat_id.is_none(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.open_gallery(None, cx));
+                })),
+            )
+            .children(one_chat.map(|chat_id| {
+                let label = match title_of(&chat_id, cx) {
+                    title if title.trim().is_empty() => "This chat".to_owned(),
+                    title => title,
+                };
+                chip("gallery-one", label, open.chat_id.is_some()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let chat_id = chat_id.clone();
+                        this.session
+                            .update(cx, |session, cx| session.open_gallery(Some(chat_id), cx));
+                    },
+                ))
+            }));
+        let tiles: Vec<AnyElement> = open
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(n, entry)| {
+                let caption = gallery::caption(
+                    entry,
+                    open.chat_id
+                        .is_none()
+                        .then(|| title_of(&entry.chat_id, cx))
+                        .as_deref(),
+                    &chrono::Local,
+                );
+                let name = gpui::SharedString::from(entry.file.name.clone());
+                let dim = color(t.text_dim);
+                let named = {
+                    let name = name.clone();
+                    let glyph = if entry.file.kind == MediaKind::Video {
+                        "\u{1F3AC}"
+                    } else {
+                        "\u{1F5BC}"
+                    };
+                    move || {
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.))
+                            .p_2()
+                            .text_color(dim)
+                            .child(glyph)
+                            .child(div().max_w_full().truncate().child(name.clone()))
+                            .into_any_element()
+                    }
+                };
+                // A picture is drawn once its file is known, by the same
+                // rules as in the thread. A video is named.
+                let path = (entry.file.kind == MediaKind::Image)
+                    .then(|| {
+                        self.avatars
+                            .update(cx, |avatars, cx| avatars.attachment(&entry.file.source, cx))
+                    })
+                    .flatten();
+                let drawn = match &path {
+                    None => named(),
+                    Some(path) => {
+                        use crate::ui::gif::State;
+                        match self.gifs.update(cx, |gifs, cx| gifs.get(path, cx)) {
+                            State::Playing { player, .. } => {
+                                crate::ui::gif::element(player, self.gifs.clone(), 8.)
+                                    .into_any_element()
+                            }
+                            State::Single { image, .. } => {
+                                crate::ui::gif::still(image, 8.).into_any_element()
+                            }
+                            State::Loading => div().into_any_element(),
+                            State::Refused => named(),
+                            State::NotGif => {
+                                use crate::ui::stills::Still;
+                                let still = self.stills.update(cx, |stills, cx| {
+                                    stills.get(path, entry.file.pixels, cx)
+                                });
+                                match still {
+                                    Still::Ready(image, _) => {
+                                        crate::ui::gif::still(image, 8.).into_any_element()
+                                    }
+                                    Still::Loading => div().into_any_element(),
+                                    Still::Failed => named(),
+                                    Still::NotOurs => gpui::img(path.clone())
+                                        .w(px(t.scaled(TILE)))
+                                        .h(px(t.scaled(TILE)))
+                                        .object_fit(gpui::ObjectFit::Cover)
+                                        .with_fallback(named)
+                                        .into_any_element(),
+                                }
+                            }
+                        }
+                    }
+                };
+                let click = {
+                    let entries = open.entries.clone();
+                    let (source, action) = (entry.file.source.clone(), entry.file.open);
+                    let path = path.clone();
+                    cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                        // A picture the viewer can show safely opens
+                        // there, with the others of the list. Anything
+                        // else goes the way a click in the thread does.
+                        let shown = path.as_ref().is_some_and(|path| {
+                            let gifs = this.gifs.read(cx);
+                            (crate::ui::viewer::can_show(path) || gifs.whole_gif(path))
+                                && gifs.safe_for_viewer(path)
+                        });
+                        let pictures = shown
+                            .then(|| this.listed_pictures(&entries, &source, cx))
+                            .flatten();
+                        match pictures {
+                            Some((pictures, at)) => {
+                                let display = window.display(cx);
+                                crate::ui::viewer::open_gallery(pictures, at, display, cx)
+                            }
+                            None => this
+                                .avatars
+                                .update(cx, |avatars, cx| avatars.open(&source, action, cx)),
+                        }
+                    })
+                };
+                let go = {
+                    let (chat_id, message_id) = (entry.chat_id.clone(), entry.message_id.clone());
+                    cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        this.session.update(cx, |session, cx| {
+                            session.go_to_message(&chat_id, &message_id, cx)
+                        });
+                    })
+                };
+                div()
+                    .w(px(t.scaled(TILE)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id(("gallery-tile", n))
+                            .debug_selector(move || format!("gallery-tile-{n}"))
+                            .w(px(t.scaled(TILE)))
+                            .h(px(t.scaled(TILE)))
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .bg(color(t.bg_hover))
+                            .text_size(px(t.scaled(11.5)))
+                            .child(drawn)
+                            .on_click(click),
+                    )
+                    .child(
+                        div()
+                            .id(("gallery-go", n))
+                            .truncate()
+                            .cursor_pointer()
+                            .text_size(px(t.scaled(11.)))
+                            .text_color(color(t.text_dim))
+                            .hover(|style| style.text_color(color(t.accent)))
+                            .child(caption)
+                            .on_click(go),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let note = |text: &'static str| {
+            div()
+                .py(px(10.))
+                .text_size(px(t.scaled(12.5)))
+                .text_color(color(t.text_dim))
+                .child(text)
+        };
+        let nothing = open.entries.is_empty();
+        Some(
+            div()
+                .debug_selector(|| "gallery".to_owned())
+                .w(px(t.scaled(900.)))
+                .max_w(gpui::relative(0.94))
+                .h(gpui::relative(0.88))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(18.))
+                .rounded(px(t.radius_lg))
+                .bg(color(t.bg_elev))
+                .border_1()
+                .border_color(color(t.border))
+                .text_color(color(t.text))
+                .text_size(px(t.scaled(13.5)))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(t.scaled(15.)))
+                        .child(gallery::heading(
+                            open.chat_id
+                                .as_deref()
+                                .map(|id| title_of(id, cx))
+                                .as_deref(),
+                        )),
+                )
+                .child(chips)
+                .child(
+                    div()
+                        .id("gallery-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(div().flex().flex_wrap().gap(px(10.)).children(tiles))
+                        .children((nothing && open.loading).then(|| note(gallery::LOADING)))
+                        .children((nothing && !open.loading).then(|| note(gallery::NONE)))
+                        .children((open.more && !nothing).then(|| {
+                            div().py(px(10.)).flex().child(
+                                button(
+                                    "gallery-more",
+                                    if open.loading {
+                                        gallery::LOADING
+                                    } else {
+                                        gallery::MORE
+                                    },
+                                    Kind::Ghost,
+                                    open.loading,
+                                    &t,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.session
+                                            .update(cx, |session, cx| session.gallery_more(cx));
+                                    },
+                                )),
+                            )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(t.scaled(12.)))
+                                .text_color(color(t.text_dim))
+                                .child(gallery::HINT),
+                        )
+                        .child(
+                            button("gallery-close", gallery::CLOSE, Kind::Ghost, false, &t)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.session
+                                        .update(cx, |session, cx| session.close_gallery(cx));
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A right click on a picture: its own menu, in place of the message's.
@@ -559,6 +916,15 @@ impl ThreadView {
             Action::CancelReminder => self
                 .session
                 .update(cx, |session, cx| session.cancel_reminder(&id, cx)),
+            Action::Pick => self.pick(&id, cx),
+            Action::Star => {
+                let store = self.store.read(cx);
+                if let (Some(message), Some(chat)) = (store.message(&id, cx), store.chat(cx)) {
+                    self.session.update(cx, |session, cx| {
+                        session.toggle_star(&chat.id, &message, cx)
+                    });
+                }
+            }
             Action::SelectAll => {
                 // A chat with no text has nothing to select.
                 let any = self.store.read(cx).items().iter().any(|item| {
@@ -678,6 +1044,10 @@ impl ThreadView {
             cx.notify();
             return true;
         }
+        if self.picked.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.asking_delete.is_some() {
             self.answer_delete(false, cx);
             return true;
@@ -775,6 +1145,93 @@ impl ThreadView {
         if self.emoji_open {
             self.popup = None;
             self.picture_menu = None;
+        }
+        cx.notify();
+    }
+
+    /// The messages that are picked, while messages are being picked.
+    pub fn picked(&self) -> Option<&[String]> {
+        self.picked.as_deref()
+    }
+
+    /// Starts picking messages, with this one, or picks or unpicks one
+    /// more.
+    pub fn pick(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let now = self.picked.take().unwrap_or_default();
+        self.picked = Some(crate::model::picked::toggled(&now, message_id));
+        cx.notify();
+    }
+
+    /// Stops picking.
+    pub fn stop_picking(&mut self, cx: &mut Context<Self>) {
+        if self.picked.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The picked messages as they are stored, in the chat's order.
+    fn picked_messages(&self, cx: &gpui::App) -> Vec<bb_core::model::Message> {
+        let Some(picked) = self.picked.as_deref() else {
+            return Vec::new();
+        };
+        let Some(chat) = self.store.read(cx).chat(cx) else {
+            return Vec::new();
+        };
+        crate::model::picked::in_order(self.session.read(cx).state().messages(&chat.id), picked)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Copies the picked messages, with who wrote each and when.
+    pub fn copy_picked(&mut self, cx: &mut Context<Self>) {
+        let messages = self.picked_messages(cx);
+        if messages.is_empty() {
+            return;
+        }
+        let text =
+            crate::model::picked::copy_text(&messages.iter().collect::<Vec<_>>(), &chrono::Local);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.picked = None;
+        self.session.update(cx, |session, cx| {
+            session.say(crate::model::picked::COPIED_TEXT, false, cx)
+        });
+        cx.notify();
+    }
+
+    /// Opens the share dialog on the picked messages' texts, as one
+    /// message.
+    pub fn forward_picked(&mut self, cx: &mut Context<Self>) {
+        let messages = self.picked_messages(cx);
+        let text = crate::model::picked::forward_text(&messages.iter().collect::<Vec<_>>());
+        let Some(text) = text else {
+            self.session.update(cx, |session, cx| {
+                session.say(crate::model::picked::NOTHING_TO_FORWARD, true, cx)
+            });
+            return;
+        };
+        let source = self.store.read(cx).chat(cx);
+        let together = bb_core::model::Message {
+            text: Some(text),
+            ..bb_core::model::Message::default()
+        };
+        self.picked = None;
+        self.session.update(cx, |session, cx| {
+            session.open_share(together, source, cx);
+            session.say(crate::model::picked::FORWARD_NOTE, false, cx);
+        });
+        cx.notify();
+    }
+
+    /// Exports the picked messages to a file.
+    pub fn export_picked(&mut self, cx: &mut Context<Self>) {
+        let Some(picked) = self.picked.take().filter(|picked| !picked.is_empty()) else {
+            return;
+        };
+        if let Some(chat) = self.store.read(cx).chat(cx) {
+            self.session.update(cx, |session, cx| {
+                session.export_messages(&chat.id, picked, cx)
+            });
         }
         cx.notify();
     }
@@ -1953,7 +2410,11 @@ impl ThreadView {
                                 .flex_none()
                                 .text_size(px(t.scaled(10.5)))
                                 .text_color(time_color)
-                                .child(row.time.clone()),
+                                .child(if row.starred {
+                                    format!("{} {}", crate::model::stars::GLYPH, row.time)
+                                } else {
+                                    row.time.clone()
+                                }),
                         ),
                 )
                 .children(reactions)
@@ -2101,6 +2562,35 @@ impl ThreadView {
             .when(self.store.read(cx).lit() == Some(row.id.as_str()), |line| {
                 line.bg(color(t.accent_soft))
             });
+        // While messages are picked, each row has a box to tick, and a
+        // picked one is tinted.
+        if let Some(picked) = self.picked.as_deref() {
+            let on = picked.contains(&row.id);
+            let id = row.id.clone();
+            line = line.when(on, |line| line.bg(color(t.accent_soft))).child(
+                div()
+                    .id(gpui::SharedString::from(format!("pick-{}", row.id)))
+                    .debug_selector({
+                        let id = row.id.clone();
+                        move || format!("pick-{id}")
+                    })
+                    .flex_none()
+                    .size(px(t.scaled(18.)))
+                    .mb(px(6.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(color(if on { t.accent } else { t.border }))
+                    .bg(color(if on { t.accent } else { t.bg_elev_2 }))
+                    .text_color(gpui::white())
+                    .text_size(px(t.scaled(12.)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(if on { "\u{2713}" } else { "" })
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx))),
+            );
+        }
         if out {
             line = line.justify_end();
         } else if row.first_of_run {
@@ -2710,6 +3200,14 @@ impl Render for ThreadView {
                 panel.min_w(px(t.scaled(190.))).children(
                     menu_items(&chat, &message, now)
                         .into_iter()
+                        .chain([Item {
+                            label: crate::model::picked::MENU_LABEL.to_owned(),
+                            action: Action::Pick,
+                            danger: false,
+                        }])
+                        .chain([crate::model::message_menu::star_item(
+                            self.session.read(cx).state().is_starred(&message.id),
+                        )])
                         .chain(crate::model::message_menu::reminder_items(
                             crate::model::reminders::has(
                                 &self.session.read(cx).reminders(),
@@ -3096,6 +3594,63 @@ impl Render for ThreadView {
                             )
                     }))
             });
+        // What can be done with the picked messages, above the box.
+        let picked_bar = self.picked.as_ref().map(|picked| {
+            let count = picked.len();
+            let act = |id: &'static str, label: &'static str, off: bool| {
+                let act = div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .text_color(color(if off { t.text_faint } else { t.accent }))
+                    .child(label);
+                if off {
+                    act
+                } else {
+                    act.cursor_pointer()
+                        .hover(|style| style.bg(color(t.bg_hover)))
+                }
+            };
+            let none = count == 0;
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(14.))
+                .py(px(6.))
+                .bg(color(t.bg_elev))
+                .border_t_1()
+                .border_color(color(t.border_soft))
+                .text_size(px(t.scaled(12.5)))
+                .debug_selector(|| "picked-bar".to_owned())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(color(t.text_dim))
+                        .child(crate::model::picked::count_text(count)),
+                )
+                .child(
+                    act("picked-copy", crate::model::picked::COPY, none)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_picked(cx))),
+                )
+                .child(
+                    act("picked-forward", crate::model::picked::FORWARD, none)
+                        .on_click(cx.listener(|this, _, _, cx| this.forward_picked(cx))),
+                )
+                .child(
+                    act("picked-export", crate::model::picked::EXPORT, none)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_picked(cx))),
+                )
+                .child(
+                    act("picked-cancel", crate::model::picked::CANCEL, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_picking(cx))),
+                )
+        });
         let send_tip = if editing.is_some() {
             crate::model::composer::SAVE_TIP
         } else {
@@ -3318,6 +3873,7 @@ impl Render for ThreadView {
             .children(pending_bar)
             .children(chips)
             .children(waiting_bar)
+            .children(picked_bar)
             .children(composer)
             .children(popup)
             .children(picture_popup)
@@ -4296,6 +4852,91 @@ mod tests {
         vcx.simulate_input("x");
         vcx.run_until_parked();
         crate::store::testing::until_true(&mut vcx, "marked read on typing", || asked(&f) > before);
+    }
+
+    #[gpui::test]
+    fn several_messages_are_picked_and_copied_forwarded_or_dropped(cx: &mut TestAppContext) {
+        let (_f, session, _thread, window) = view_with_own(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("picked-bar").is_none());
+        let ids: Vec<String> = session.read_with(&vcx, |s, _| {
+            s.state()
+                .messages("c2")
+                .iter()
+                .map(|m| m.id.clone())
+                .collect()
+        });
+        let (first, last) = (ids[0].clone(), ids.last().unwrap().clone());
+        // Picking starts with one message; the bar and the boxes show.
+        window
+            .update(&mut vcx, |view, _, cx| view.pick(&last, cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("picked-bar").is_some());
+        assert!(
+            vcx.debug_bounds(Box::leak(format!("pick-{last}").into_boxed_str()))
+                .is_some()
+        );
+        // A click on another row's box picks it too.
+        let other = vcx
+            .debug_bounds(Box::leak(format!("pick-{first}").into_boxed_str()))
+            .expect("the first message's box")
+            .center();
+        vcx.simulate_click(other, gpui::Modifiers::none());
+        draw(&mut vcx);
+        assert_eq!(
+            window
+                .read_with(&vcx, |view, _| view.picked().map(<[String]>::len))
+                .unwrap(),
+            Some(2)
+        );
+        // Copied in the chat's order, with names; picking ends.
+        window
+            .update(&mut vcx, |view, _, cx| view.copy_picked(cx))
+            .unwrap();
+        let copied = vcx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        let lines: Vec<&str> = copied.lines().collect();
+        assert_eq!(lines.len(), 2, "{copied}");
+        assert!(lines[1].contains("Me: Tom & I are late"), "{copied}");
+        assert!(
+            window
+                .read_with(&vcx, |view, _| view.picked().is_none())
+                .unwrap()
+        );
+        // Forwarded as one message through the share dialog.
+        window
+            .update(&mut vcx, |view, _, cx| {
+                view.pick(&first, cx);
+                view.pick(&last, cx);
+                view.forward_picked(cx);
+            })
+            .unwrap();
+        let shared = session.read_with(&vcx, |s, _| s.share().map(|(m, _)| m.text.clone()));
+        let text = shared.flatten().expect("a message to share");
+        assert!(text.ends_with("\n\nTom & I are late"), "{text}");
+        session.update(&mut vcx, |s, cx| s.close_share(cx));
+        // Escape drops the picking.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.pick(&first, cx);
+                assert!(view.escape(window, cx));
+            })
+            .unwrap();
+        assert!(
+            window
+                .read_with(&vcx, |view, _| view.picked().is_none())
+                .unwrap()
+        );
     }
 
     #[gpui::test]

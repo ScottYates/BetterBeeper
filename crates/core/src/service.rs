@@ -1043,6 +1043,16 @@ impl Service {
         self.inner.history.newer_than(chat_id, message_id)
     }
 
+    /// The stored messages that carry files, the newest first.
+    pub fn history_with_files(
+        &self,
+        chat_id: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(String, Message)>> {
+        self.inner.history.with_files(chat_id, before, limit)
+    }
+
     /// The short texts we sent most often, with how often.
     pub fn history_frequent_replies(&self, limit: usize, least: u64) -> Result<Vec<(String, u64)>> {
         self.inner.history.frequent_own_texts(limit, least)

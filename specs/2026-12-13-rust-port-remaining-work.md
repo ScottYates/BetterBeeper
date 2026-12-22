@@ -113,6 +113,7 @@ publish; their tags stay.
 | rc.70 | Quiet hours and a pause; reminders about messages; snoozed chats |
 | rc.71 | Chat details in the members dialog |
 | rc.72 | Quick replies with the texts sent most often; emoji found by name; send later |
+| rc.73 | Starred messages; pictures and videos of all chats; several messages picked at once; an editor for favourite reactions |
 
 ## Stage 3: composer
 
@@ -2044,3 +2045,48 @@ rc.72, round H.
   - Text only: attached files are not kept for later, and a reply's
     link to its message is not kept.
   - A hundred waiting messages at most, kept in the settings.
+
+rc.73, round I.
+
+- Starred messages. A message's menu stars it or takes the star away.
+  A starred message shows a star by its time. "Starred Messages" in
+  the Chat menu lists them from every chat, the last starred first,
+  narrowed by typing; a click or Enter opens the chat at the message,
+  and each can be removed. 500 at most, kept in the settings with the
+  chat's name, the sender and the first 200 characters, so the list
+  shows before a chat is loaded.
+  - A star on a message that has since been deleted stays in the list
+    and leads to its chat only.
+- Pictures and videos. One list of the pictures and videos stored on
+  this device, the newest first, 60 messages at a time with "Show
+  older ones". It is of all chats, or held to one chat by the chips
+  at its top: "All chats", and the chat that is open or that it was
+  opened for. It opens from the Chat menu (all chats), from a chat's
+  menu in the list, and from the chat details.
+  - A click on a picture opens it in the viewer, with the other
+    pictures of the list to step through. A click on a video plays it.
+    The line under each goes to its message.
+  - Pictures are drawn by the rules of the thread: a GIF within the
+    app's limits, HEIC and AVIF through libmpv, others by the window.
+    A file that is not on this device yet is fetched when its tile is
+    drawn.
+  - Only messages in the history kept on this device are listed. The
+    read looks at every stored message; not timed on a large history.
+  - Not seen on a real desktop: how the tiles look, and how fast a
+    page of sixty pictures comes in.
+- Several messages at once. "Select messages" in a message's menu
+  starts it: each row gets a box to tick, and a bar above the message
+  box copies, forwards or exports what is picked. Escape or Cancel
+  ends it.
+  - Copy: each message on a line with when and who, files named.
+  - Forward: the texts go out as one message through "Share with";
+    files are not carried, and that is said.
+  - Export: the same file as a chat's export, of those messages only.
+- Favourite reactions in Settings. The favourites are listed with
+  their keys; a click takes one off. Below, about 190 emoji can be
+  clicked to add one, and a button adds an emoji from the clipboard,
+  for any that is not among them. Saved with the other settings.
+- One test failed once in a full run of this round and passed in 34
+  runs after: right after a chat was snoozed and the notifications
+  paused in one step, the chat was not snoozed. The cause was not
+  found. The assertion now prints what the session held.

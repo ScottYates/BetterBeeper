@@ -148,6 +148,7 @@ fn every_default_is_written_out_by_name() {
             "reminders",
             "savedReplies",
             "scheduledMessages",
+            "starredMessages",
             "snoozedUntil",
             "startWithWindows",
             "dragScrollReversed",

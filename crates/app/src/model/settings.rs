@@ -75,6 +75,7 @@ pub struct Draft {
     pub quiet_enabled: bool,
     pub quiet_from: String,
     pub quiet_to: String,
+    pub favourites: Vec<String>,
 }
 
 impl Draft {
@@ -113,6 +114,7 @@ impl Draft {
                 .map_or_else(|| "22:00".to_owned(), crate::model::quiet::clock),
             quiet_to: crate::model::quiet::minutes(&settings.quiet_hours_to)
                 .map_or_else(|| "07:00".to_owned(), crate::model::quiet::clock),
+            favourites: crate::model::quick_reactions::cleaned(&settings.favorite_reactions),
         }
     }
 
@@ -167,6 +169,10 @@ impl Draft {
         patch.insert(
             crate::model::quiet::TO_KEY.into(),
             Value::from(self.quiet_to.clone()),
+        );
+        patch.insert(
+            crate::model::quick_reactions::KEY.into(),
+            Value::from(self.favourites.clone()),
         );
         patch
     }
@@ -350,6 +356,15 @@ mod tests {
         assert_eq!(patch["quietHoursEnabled"], true);
         assert_eq!(patch["quietHoursFrom"], "22:30");
         assert!(!patch.contains_key("quietHoursTo"));
+        // The favourite reactions: one taken off and one put on.
+        assert_eq!(opened.favourites.len(), 6);
+        let mut draft = opened.clone();
+        draft.favourites = crate::model::quick_reactions::removed(&draft.favourites, "\u{1F44D}");
+        draft.favourites =
+            crate::model::quick_reactions::added(&draft.favourites, "\u{1F9E1}").unwrap();
+        let patch = draft.patch_since(&opened);
+        assert_eq!(patch["favoriteReactions"].as_array().unwrap().len(), 6);
+        assert_eq!(patch["favoriteReactions"][5], "\u{1F9E1}");
     }
 
     #[test]
@@ -401,6 +416,7 @@ mod tests {
                 "dragScrollReversed",
                 "dragScrollSpeed",
                 "exportPicturesInline",
+                "favoriteReactions",
                 "markReadOnOpen",
                 "minimizeToTray",
                 "notifyEnabled",

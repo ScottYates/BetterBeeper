@@ -111,6 +111,21 @@ pub struct ToolsList {
     pub rows: Vec<crate::model::mcp_tools::Row>,
 }
 
+/// The list of pictures and videos, while it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gallery {
+    /// The chat it is held to. Nothing for all chats.
+    pub chat_id: Option<String>,
+    /// Which reading this is. An answer to an earlier one is not taken.
+    pub reading: u64,
+    pub entries: Vec<crate::model::gallery::Entry>,
+    /// Whether more are stored than are listed.
+    pub more: bool,
+    pub loading: bool,
+    /// The time the next page is read before.
+    pub before: Option<i64>,
+}
+
 /// What the dialog over the message box offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertKind {
@@ -213,6 +228,7 @@ pub struct Session {
     /// How many messages were set for later in this run, to tell them
     /// apart.
     later_made: u64,
+    gallery_readings: u64,
     /// Installs a newer build. Without one, updates are only announced.
     updater: Option<std::rc::Rc<dyn crate::store::updater::Updater>>,
     /// Addresses release files may come from.
@@ -277,6 +293,12 @@ pub struct Session {
     date_open: bool,
     /// The dialog that puts something in the message box, while open.
     insert_open: Option<InsertKind>,
+    /// The list of starred messages is open.
+    starred_open: bool,
+    /// A chat and message a list asked to have opened.
+    pending_jump: Option<(String, String)>,
+    /// The pictures and videos of the chats, while their list is open.
+    gallery: Option<Gallery>,
     /// Text a dialog asked to have put in the message box.
     pending_insert: Option<String>,
     /// The short texts sent most often, once they have been read.
@@ -389,7 +411,10 @@ impl Session {
             new_chat_open: false,
             date_open: false,
             insert_open: None,
+            starred_open: false,
             pending_insert: None,
+            pending_jump: None,
+            gallery: None,
             frequent_replies: None,
             sending_later: HashSet::new(),
             tools: None,
@@ -436,6 +461,7 @@ impl Session {
             toaster: None,
             reminded: HashMap::new(),
             later_made: 0,
+            gallery_readings: 0,
             updater: None,
             update_downloads: bb_core::update::DOWNLOADS.to_owned(),
             update_progress: Default::default(),
@@ -747,6 +773,8 @@ impl Session {
             || self.new_chat_open
             || self.date_open
             || self.insert_open.is_some()
+            || self.starred_open
+            || self.gallery.is_some()
             || self.tools.is_some()
     }
 
@@ -1262,6 +1290,177 @@ impl Session {
         if std::mem::take(&mut self.date_open) {
             cx.notify();
         }
+    }
+
+    /// The starred messages.
+    pub fn stars(&self) -> Vec<crate::model::stars::Star> {
+        crate::model::stars::read(&self.settings.starred_messages)
+    }
+
+    fn keep_stars(&mut self, list: &[crate::model::stars::Star], cx: &mut Context<Self>) {
+        let written = crate::model::stars::written(list);
+        self.settings.starred_messages = written.clone();
+        self.sync_starred();
+        let mut patch = serde_json::Map::new();
+        patch.insert(crate::model::stars::KEY.to_owned(), Value::Array(written));
+        self.save_settings(patch, cx);
+        cx.notify();
+    }
+
+    /// Stars a message, or takes its star away.
+    pub fn toggle_star(&mut self, chat_id: &str, message: &Message, cx: &mut Context<Self>) {
+        use crate::model::stars;
+        if self.phase != Phase::Main || chat_id.is_empty() || message.id.is_empty() {
+            return;
+        }
+        let all = self.stars();
+        if stars::has(&all, &message.id) {
+            self.keep_stars(&stars::without(&all, &message.id), cx);
+            return;
+        }
+        let words = bb_core::rich_text::readable_line(message.text.as_deref().unwrap_or_default());
+        let words = if words.trim().is_empty() {
+            crate::model::message_menu::reply_preview(message)
+        } else {
+            bb_core::entities::clip_text(&words, 200)
+        };
+        let new = stars::Star {
+            chat_id: chat_id.to_owned(),
+            message_id: message.id.clone(),
+            sent: message.ts(),
+            starred: chrono::Utc::now().timestamp_millis(),
+            chat: self
+                .state
+                .chat(chat_id)
+                .map(bb_core::state::chat_title)
+                .unwrap_or_default(),
+            who: if message.is_sender {
+                "Me".to_owned()
+            } else {
+                message.sender_name.clone().unwrap_or_default()
+            },
+            words,
+        };
+        match stars::with(&all, new) {
+            Some(list) => self.keep_stars(&list, cx),
+            None => self.say(stars::FULL_TEXT, true, cx),
+        }
+    }
+
+    /// Takes the star off a message, from the list.
+    pub fn unstar(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let all = self.stars();
+        if crate::model::stars::has(&all, message_id) {
+            self.keep_stars(&crate::model::stars::without(&all, message_id), cx);
+        }
+    }
+
+    pub fn starred_open(&self) -> bool {
+        self.starred_open
+    }
+
+    /// Opens the list of starred messages, unless another dialog is
+    /// open.
+    pub fn open_starred(&mut self, cx: &mut Context<Self>) {
+        if self.phase == Phase::Main && !self.dialog_open() {
+            self.starred_open = true;
+            cx.notify();
+        }
+    }
+
+    pub fn close_starred(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.starred_open) {
+            cx.notify();
+        }
+    }
+
+    /// The list of pictures and videos, while it is open.
+    pub fn gallery(&self) -> Option<&Gallery> {
+        self.gallery.as_ref()
+    }
+
+    /// Opens the list of pictures and videos: of one chat, or of all.
+    /// With the list open already, it is held to that chat anew.
+    pub fn open_gallery(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main || (self.gallery.is_none() && self.dialog_open()) {
+            return;
+        }
+        self.gallery_readings += 1;
+        self.gallery = Some(Gallery {
+            chat_id,
+            reading: self.gallery_readings,
+            entries: Vec::new(),
+            more: false,
+            loading: false,
+            before: None,
+        });
+        cx.notify();
+        self.read_gallery(cx);
+    }
+
+    pub fn close_gallery(&mut self, cx: &mut Context<Self>) {
+        if self.gallery.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Reads the next older page of the list.
+    pub fn gallery_more(&mut self, cx: &mut Context<Self>) {
+        if self.gallery.as_ref().is_some_and(|g| g.more && !g.loading) {
+            self.read_gallery(cx);
+        }
+    }
+
+    fn read_gallery(&mut self, cx: &mut Context<Self>) {
+        use crate::model::gallery;
+        let Some(open) = self.gallery.as_mut() else {
+            return;
+        };
+        open.loading = true;
+        let (reading, chat_id, before) = (open.reading, open.chat_id.clone(), open.before);
+        let work = self.backend.run(move |service| async move {
+            service.history_with_files(chat_id.as_deref(), before, gallery::PAGE)
+        });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            this.update(cx, |this, cx| {
+                let entries = match &found {
+                    Some(Ok(found)) => {
+                        gallery::entries(found, |id| this.state.is_message_deleted(id))
+                    }
+                    _ => Vec::new(),
+                };
+                let Some(open) = this.gallery.as_mut().filter(|g| g.reading == reading) else {
+                    return;
+                };
+                open.loading = false;
+                match found {
+                    Some(Ok(found)) => {
+                        open.more = found.len() >= gallery::PAGE;
+                        open.before = gallery::next_before(&found).or(open.before);
+                        open.entries.extend(entries);
+                    }
+                    _ => open.more = false,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Closes the lists that lead to a message and asks for the chat to
+    /// be opened at it.
+    pub fn go_to_message(&mut self, chat_id: &str, message_id: &str, cx: &mut Context<Self>) {
+        self.starred_open = false;
+        self.gallery = None;
+        self.pending_jump = Some((chat_id.to_owned(), message_id.to_owned()));
+        cx.notify();
+    }
+
+    /// The chat and message that were asked to be gone to, once.
+    pub fn take_jump(&mut self) -> Option<(String, String)> {
+        self.pending_jump.take()
     }
 
     /// The dialog that puts something in the message box, if open.
@@ -2403,6 +2602,14 @@ impl Session {
             .load_deleted_messages(&Value::from(settings.deleted_messages.clone()));
         self.settings = settings;
         self.sync_snoozed();
+        self.sync_starred();
+    }
+
+    /// Tells the thread which messages are starred, from the settings.
+    fn sync_starred(&mut self) -> bool {
+        let starred = crate::model::stars::read(&self.settings.starred_messages);
+        self.state
+            .set_starred(starred.into_iter().map(|star| star.message_id).collect())
     }
 
     /// Tells the list which chats are snoozed, from the settings.
@@ -3129,6 +3336,15 @@ impl Session {
     /// go in a folder beside the file, named after it. A dialog that
     /// is cancelled writes nothing and says nothing.
     pub fn export_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.export_part(chat_id, None, cx);
+    }
+
+    /// `export_chat`, of these messages only.
+    pub fn export_messages(&mut self, chat_id: &str, only: Vec<String>, cx: &mut Context<Self>) {
+        self.export_part(chat_id, Some(only), cx);
+    }
+
+    fn export_part(&mut self, chat_id: &str, only: Option<Vec<String>>, cx: &mut Context<Self>) {
         use crate::model::export;
         if self.phase != Phase::Main || chat_id.is_empty() {
             return;
@@ -3147,7 +3363,7 @@ impl Session {
             .backend
             .run(move |service| async move { service.history_all(&asked) });
         cx.spawn(async move |this, cx| {
-            let messages = match read.await {
+            let mut messages = match read.await {
                 Some(Ok(messages)) => messages,
                 _ => {
                     this.update(cx, |this, cx| this.say(export::FAILED, true, cx))
@@ -3155,6 +3371,9 @@ impl Session {
                     return;
                 }
             };
+            if let Some(only) = &only {
+                messages.retain(|message| only.contains(&message.id));
+            }
             if export::count(&messages, &gone, &chrono::Local) == 0 {
                 this.update(cx, |this, cx| this.say(export::NOTHING, false, cx))
                     .ok();
@@ -4472,6 +4691,101 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_pictures_of_all_chats_or_of_one_are_listed_page_by_page(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let picture = |chat: &str, id: &str, ts: i64| {
+            service
+                .history_upsert(
+                    chat,
+                    &json!({"id": id, "chatID": chat, "timestamp": ts, "senderName": "Sam",
+                            "attachments": [{"id": id, "type": "img", "fileName": format!("{id}.jpg")}]}),
+                )
+                .unwrap();
+        };
+        for n in 0..70 {
+            picture("c1", &format!("p{n:02}"), 1_000_000 + n);
+        }
+        picture("c2", "other", 2_000_000);
+        // Of all chats: the newest first, one page.
+        session.update(cx, |s, cx| s.open_gallery(None, cx));
+        assert!(session.read_with(cx, |s, _| s.covered()));
+        until(cx, &session, |s| s.gallery().is_some_and(|g| !g.loading));
+        let first = session.read_with(cx, |s, _| s.gallery().cloned().unwrap());
+        assert_eq!(first.entries.len(), crate::model::gallery::PAGE);
+        assert_eq!(first.entries[0].message_id, "other");
+        assert_eq!(first.entries[1].message_id, "p69");
+        assert!(first.more);
+        // The older ones follow, with none twice.
+        session.update(cx, |s, cx| s.gallery_more(cx));
+        until(cx, &session, |s| {
+            s.gallery()
+                .is_some_and(|g| !g.loading && g.entries.len() > 60)
+        });
+        let all = session.read_with(cx, |s, _| s.gallery().cloned().unwrap());
+        assert_eq!(all.entries.len(), 71);
+        assert!(!all.more);
+        let ids: std::collections::HashSet<&str> =
+            all.entries.iter().map(|e| e.message_id.as_str()).collect();
+        assert_eq!(ids.len(), 71);
+        // Held to one chat.
+        session.update(cx, |s, cx| s.open_gallery(Some("c2".into()), cx));
+        until(cx, &session, |s| s.gallery().is_some_and(|g| !g.loading));
+        let one = session.read_with(cx, |s, _| s.gallery().cloned().unwrap());
+        assert_eq!(one.chat_id.as_deref(), Some("c2"));
+        assert_eq!(one.entries.len(), 1);
+        // Going to a picture's message closes the list.
+        session.update(cx, |s, cx| s.go_to_message("c2", "other", cx));
+        assert!(session.read_with(cx, |s, _| s.gallery().is_none()));
+        assert_eq!(
+            session.update(cx, |s, _| s.take_jump()),
+            Some(("c2".to_owned(), "other".to_owned()))
+        );
+    }
+
+    #[gpui::test]
+    fn a_message_is_starred_listed_and_gone_to(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        let message: Message = serde_json::from_value(
+            json!({"id": "m7", "text": "the <b>wifi</b> password is hunter2", "senderName": "Sam",
+                   "timestamp": 1_796_116_500_000i64}),
+        )
+        .unwrap();
+        session.update(cx, |s, cx| s.toggle_star("c1", &message, cx));
+        let stars = session.read_with(cx, |s, _| s.stars());
+        assert_eq!(stars.len(), 1);
+        assert_eq!(
+            (
+                stars[0].who.as_str(),
+                stars[0].words.as_str(),
+                stars[0].sent
+            ),
+            ("Sam", "the wifi password is hunter2", 1_796_116_500_000)
+        );
+        assert!(!stars[0].chat.is_empty());
+        assert!(session.read_with(cx, |s, _| s.state().is_starred("m7")));
+        until_true(cx, "the star was saved", || {
+            service.settings_get().starred_messages.len() == 1
+        });
+        // The list opens, and choosing a star closes it and asks for
+        // the chat at the message, once.
+        session.update(cx, |s, cx| s.open_starred(cx));
+        assert!(session.read_with(cx, |s, _| s.starred_open() && s.covered()));
+        session.update(cx, |s, cx| s.go_to_message("c1", "m7", cx));
+        assert!(!session.read_with(cx, |s, _| s.starred_open()));
+        assert_eq!(
+            session.update(cx, |s, _| s.take_jump()),
+            Some(("c1".to_owned(), "m7".to_owned()))
+        );
+        assert_eq!(session.update(cx, |s, _| s.take_jump()), None);
+        // The same entry again takes the star away.
+        session.update(cx, |s, cx| s.toggle_star("c1", &message, cx));
+        assert!(session.read_with(cx, |s, _| s.stars().is_empty()));
+        assert!(!session.read_with(cx, |s, _| s.state().is_starred("m7")));
+    }
+
+    #[gpui::test]
     fn quick_replies_are_saved_removed_and_joined_by_the_texts_sent_most(cx: &mut TestAppContext) {
         let (f, session) = with_chats(cx);
         let service = f.backend.service().clone();
@@ -4942,6 +5256,23 @@ mod tests {
         std::fs::remove_file(out.join("whole.html")).unwrap();
         std::fs::remove_file(out.join("plain.txt")).unwrap();
         std::fs::remove_dir_all(out.join("plain_files")).unwrap();
+        // A part of the chat: only the messages named.
+        session.update(cx, |s, cx| {
+            s.dismiss_toast(cx);
+            let to = out.join("part.txt");
+            s.set_save_chooser(move |_, _, _| gpui::Task::ready(Some(to.clone())));
+            s.export_messages("c1", vec!["x1".to_owned()], cx);
+        });
+        until(cx, &session, |s| {
+            s.toast().is_some_and(|t| t.text.starts_with("Exported"))
+        });
+        let part = std::fs::read_to_string(out.join("part.txt")).unwrap();
+        assert!(
+            part.contains("Sam: first words") && !part.contains("1 < 2"),
+            "{part}"
+        );
+        assert!(part.contains("1 message stored"));
+        std::fs::remove_file(out.join("part.txt")).unwrap();
         // A dialog that is cancelled writes nothing and says nothing.
         choose(&session, cx, None);
         until(cx, &session, |_| asked.borrow().len() == 5);

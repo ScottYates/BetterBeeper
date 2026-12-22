@@ -629,6 +629,7 @@ impl Sidebar {
             RowAction::Export => session.export_chat(&id, cx),
             RowAction::Snooze(how) => session.snooze(&id, how, cx),
             RowAction::Wake => session.wake(&id, true, cx),
+            RowAction::Gallery => session.open_gallery(Some(id.clone()), cx),
         });
     }
 

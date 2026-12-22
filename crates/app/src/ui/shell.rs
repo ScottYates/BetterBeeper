@@ -49,6 +49,7 @@ pub struct Shell {
     new_chat: Option<Entity<crate::ui::new_chat::NewChatDialog>>,
     go_to_date: Option<Entity<crate::ui::go_to_date::GoToDateDialog>>,
     insert: Option<Entity<crate::ui::insert::InsertDialog>>,
+    starred: Option<Entity<crate::ui::starred::StarredDialog>>,
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
     thread_view: Entity<ThreadView>,
@@ -116,6 +117,30 @@ impl Shell {
                         .update(cx, |view, cx| view.focus_box(window, cx));
                 }
                 _ => {}
+            }
+            // So does the list of starred messages.
+            match (session.read(cx).starred_open(), this.starred.is_some()) {
+                (true, false) => {
+                    let session = session.clone();
+                    this.starred = Some(
+                        cx.new(|cx| crate::ui::starred::StarredDialog::new(session, window, cx)),
+                    );
+                }
+                (false, true) => {
+                    this.starred = None;
+                    this.thread_view
+                        .update(cx, |view, cx| view.focus_box(window, cx));
+                }
+                _ => {}
+            }
+            // A list asked for a chat to be opened at a message.
+            if let Some((chat_id, message_id)) =
+                session.update(cx, |session, _| session.take_jump())
+            {
+                this.thread.update(cx, |thread, cx| {
+                    thread.open(&chat_id, cx);
+                    thread.go_to(&message_id, cx);
+                });
             }
             // So does the dialog that puts something in the message box.
             match (session.read(cx).insert_open(), this.insert.is_some()) {
@@ -271,6 +296,7 @@ impl Shell {
             new_chat: None,
             go_to_date: None,
             insert: None,
+            starred: None,
             tools_scroll: crate::ui::scroll::Scrolled::default(),
             members_scroll: crate::ui::scroll::Scrolled::default(),
             shortcuts_scroll: crate::ui::scroll::Scrolled::default(),
@@ -287,6 +313,10 @@ impl Shell {
 
     pub fn menu(&self) -> &Entity<MenuBar> {
         &self.menu
+    }
+
+    pub fn starred_dialog(&self) -> Option<&Entity<crate::ui::starred::StarredDialog>> {
+        self.starred.as_ref()
     }
 
     pub fn insert_dialog(&self) -> Option<&Entity<crate::ui::insert::InsertDialog>> {
@@ -345,6 +375,16 @@ impl Shell {
             if self.session.read(cx).insert_open().is_some() {
                 self.session
                     .update(cx, |session, cx| session.close_insert(cx));
+                return true;
+            }
+            if self.session.read(cx).starred_open() {
+                self.session
+                    .update(cx, |session, cx| session.close_starred(cx));
+                return true;
+            }
+            if self.session.read(cx).gallery().is_some() {
+                self.session
+                    .update(cx, |session, cx| session.close_gallery(cx));
                 return true;
             }
             if self.session.read(cx).members().is_some() {
@@ -479,6 +519,12 @@ impl Shell {
             Command::FindEmoji => self.session.update(cx, |session, cx| {
                 session.open_insert(crate::store::session::InsertKind::Emoji, cx)
             }),
+            Command::Starred => self
+                .session
+                .update(cx, |session, cx| session.open_starred(cx)),
+            Command::Gallery => self
+                .session
+                .update(cx, |session, cx| session.open_gallery(None, cx)),
             // To the box the keyboard is in. With the keyboard anywhere
             // else these do nothing, as in any other app.
             Command::Undo => window.dispatch_action(Box::new(text::Undo), cx),
@@ -780,6 +826,63 @@ impl Render for Shell {
                         cx.listener(|this, _, _, cx| {
                             this.session
                                 .update(cx, |session, cx| session.close_new_chat(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(dialog),
+                    ),
+            )
+            .with_priority(1)
+        }));
+        let gallery = self
+            .thread_view
+            .update(cx, |view, cx| view.gallery_panel(cx));
+        let root = root.children(gallery.map(|panel| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_gallery(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(panel),
+                    ),
+            )
+            .with_priority(1)
+        }));
+        let root = root.children(self.starred.clone().map(|dialog| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_starred(cx));
                         }),
                     )
                     .child(
@@ -2104,6 +2207,85 @@ mod tests {
         draw(&mut vcx);
         assert!(session.read_with(&vcx, |s, _| s.insert_open().is_none()));
         assert_eq!(box_text(&mut vcx), "\u{1F389}Running late, sorry");
+    }
+
+    #[gpui::test]
+    fn the_starred_list_and_the_pictures_open_over_the_window(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window = cx.add_window({
+            let (session, thread) = (session.clone(), thread.clone());
+            move |window, cx| Shell::new(session, thread, window, cx)
+        });
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        f.backend
+            .service()
+            .history_upsert(
+                "c2",
+                &serde_json::json!({"id": "pic", "chatID": "c2", "timestamp": 5000,
+                    "attachments": [{"id": "pic", "type": "img", "fileName": "cat.jpg"}]}),
+            )
+            .unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        // A starred message is listed, and Enter goes to it in its chat.
+        let message: bb_core::model::Message =
+            serde_json::from_value(serde_json::json!({"id": "m1", "text": "the wifi password"}))
+                .unwrap();
+        session.update(&mut vcx, |s, cx| {
+            s.toggle_star("c2", &message, cx);
+            s.open_starred(cx);
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("starred-dialog").is_some());
+        assert!(vcx.debug_bounds("starred-0").is_some());
+        let dialog = window
+            .read_with(&vcx, |shell, _| shell.starred_dialog().cloned())
+            .unwrap()
+            .expect("the dialog");
+        dialog.update_in(&mut vcx, |dialog, window, cx| {
+            dialog.set_text("nothing like it", window, cx);
+            assert!(dialog.listed(cx).is_empty());
+            dialog.set_text("wifi", window, cx);
+            assert_eq!(dialog.listed(cx).len(), 1);
+            dialog.go(cx);
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("starred-dialog").is_none());
+        until(&mut vcx, &thread, |t| t.chat_id() == Some("c2"));
+        // The pictures of all chats, then held to the open one.
+        session.update(&mut vcx, |s, cx| s.open_gallery(None, cx));
+        until(&mut vcx, &session, |s| {
+            s.gallery()
+                .is_some_and(|g| !g.loading && !g.entries.is_empty())
+        });
+        draw(&mut vcx);
+        for name in ["gallery", "gallery-all", "gallery-one", "gallery-tile-0"] {
+            assert!(vcx.debug_bounds(name).is_some(), "no {name}");
+        }
+        let one = vcx.debug_bounds("gallery-one").unwrap().center();
+        vcx.simulate_click(one, gpui::Modifiers::none());
+        until(&mut vcx, &session, |s| {
+            s.gallery()
+                .is_some_and(|g| g.chat_id.as_deref() == Some("c2") && !g.loading)
+        });
+        // Escape closes it.
+        window
+            .update(&mut vcx, |shell, _, cx| {
+                shell.key("escape", Mods::default(), cx)
+            })
+            .unwrap();
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.gallery().is_none()));
+        assert!(vcx.debug_bounds("gallery").is_none());
     }
 
     #[gpui::test]

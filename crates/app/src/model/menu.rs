@@ -31,6 +31,10 @@ pub enum Command {
     QuickReplies,
     /// Opens the search for an emoji by its name.
     FindEmoji,
+    /// Opens the list of starred messages.
+    Starred,
+    /// Opens the pictures and videos of all chats.
+    Gallery,
     FullScreen,
     Undo,
     Redo,
@@ -67,6 +71,8 @@ impl Command {
                     | Command::GoToDate
                     | Command::QuickReplies
                     | Command::FindEmoji
+                    | Command::Starred
+                    | Command::Gallery
             )
     }
 }
@@ -107,6 +113,8 @@ pub const MENUS: [Menu; 4] = [
             item("Go to Date", "Ctrl+G", Command::GoToDate),
             item("Quick Replies", "Ctrl+;", Command::QuickReplies),
             item("Find an Emoji", "Ctrl+E", Command::FindEmoji),
+            item("Starred Messages", "", Command::Starred),
+            item("Pictures and Videos", "", Command::Gallery),
             Entry::Separator,
             item("Check for new chats", "F5", Command::RefreshChats),
             item(
@@ -313,6 +321,8 @@ mod tests {
                 "Go to Date",
                 "Quick Replies",
                 "Find an Emoji",
+                "Starred Messages",
+                "Pictures and Videos",
                 "-",
                 "Check for new chats",
                 "Pause or Resume Notifications (1 Hour)",
