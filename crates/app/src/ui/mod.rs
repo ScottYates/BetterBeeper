@@ -5,6 +5,7 @@ pub mod button;
 pub mod connect;
 pub mod gif;
 pub mod go_to_date;
+pub mod insert;
 pub mod main_layout;
 pub mod mcp_tools;
 pub mod members;

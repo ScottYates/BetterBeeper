@@ -42,6 +42,16 @@ impl When {
         }
     }
 
+    /// The time alone, for a menu whose heading says what happens then.
+    pub fn short(self) -> &'static str {
+        match self {
+            When::InAnHour => "In 1 hour",
+            When::InThreeHours => "In 3 hours",
+            When::Tomorrow => "Tomorrow at 9:00",
+            When::NextWeek => "Next Monday at 9:00",
+        }
+    }
+
     /// The moment, counted from `now` in the user's own time.
     pub fn at<Tz: TimeZone>(self, now: &DateTime<Tz>) -> i64 {
         let morning_in = |days: i64| {

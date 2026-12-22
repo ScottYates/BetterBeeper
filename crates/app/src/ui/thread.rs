@@ -91,6 +91,9 @@ pub struct ThreadView {
     /// The pointer is over the picker's button. A press there is the
     /// button's to handle, not a press outside the picker.
     emoji_button_hovered: bool,
+    /// The menu of times to send the text at is open.
+    later_open: bool,
+    later_button_hovered: bool,
     picture_menu: Option<PictureMenu>,
     gifs: Entity<crate::ui::gif::GifPlayers>,
     /// Pictures of kinds the app has no decoder for, read through
@@ -320,6 +323,8 @@ impl ThreadView {
             popup: None,
             emoji_open: false,
             emoji_button_hovered: false,
+            later_open: false,
+            later_button_hovered: false,
             picture_menu: None,
             gifs,
             stills,
@@ -772,6 +777,46 @@ impl ThreadView {
             self.picture_menu = None;
         }
         cx.notify();
+    }
+
+    /// The send-later button was pressed: its menu opens, or closes.
+    fn toggle_later(&mut self, cx: &mut Context<Self>) {
+        self.later_open = !self.later_open;
+        if self.later_open {
+            self.emoji_open = false;
+            self.popup = None;
+            self.picture_menu = None;
+        }
+        cx.notify();
+    }
+
+    /// Sets what is in the message box to be sent at a later time, and
+    /// empties the box when it was taken.
+    pub fn send_later(
+        &mut self,
+        when: crate::model::reminders::When,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.later_open = false;
+        cx.notify();
+        let store = self.store.read(cx);
+        // An edit is not a new message, and files are not kept to be
+        // sent later.
+        if store.editing().is_some() {
+            return;
+        }
+        let Some(chat) = store.chat(cx) else {
+            return;
+        };
+        let text = self.composer_text(cx);
+        let taken = self.session.update(cx, |session, cx| {
+            session.send_later(&chat.id, &text, when, cx)
+        });
+        if taken {
+            self.set_composer_text("", window, cx);
+            self.focus_box(window, cx);
+        }
     }
 
     /// Closes the emoji picker if it is open.
@@ -2934,6 +2979,123 @@ impl Render for ThreadView {
             )
             .with_priority(1)
         });
+        // The times a text can be set to be sent at, above their button.
+        let later_menu = (self.later_open && !covered).then(|| {
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .right_0()
+                    .mb(px(6.))
+                    .w(px(t.scaled(210.)))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .bg(color(t.bg_elev))
+                    .border_1()
+                    .border_color(color(t.border))
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if !this.later_button_hovered && std::mem::take(&mut this.later_open) {
+                            cx.notify();
+                        }
+                    }))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .text_size(px(t.scaled(11.5)))
+                            .text_color(color(t.text_dim))
+                            .child("Send what is in the box"),
+                    )
+                    .children(crate::model::reminders::When::ALL.iter().enumerate().map(
+                        |(n, when)| {
+                            let when = *when;
+                            div()
+                                .id(("send-later", n))
+                                .debug_selector(move || format!("send-later-{n}"))
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_size(px(t.scaled(13.)))
+                                .hover(|style| style.bg(color(t.bg_hover)))
+                                .child(when.short())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.send_later(when, window, cx)
+                                }))
+                        },
+                    )),
+            )
+            .with_priority(1)
+        });
+        // The messages of this chat that wait to be sent, above the box.
+        let waiting: Vec<_> = self
+            .store
+            .read(cx)
+            .chat(cx)
+            .map(|chat| {
+                crate::model::send_later::of_chat(&self.session.read(cx).scheduled(), &chat.id)
+            })
+            .unwrap_or_default();
+        let waiting_bar =
+            (!waiting.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .px(px(14.))
+                    .py(px(4.))
+                    .bg(color(t.bg_elev))
+                    .border_t_1()
+                    .border_color(color(t.border_soft))
+                    .debug_selector(|| "send-later-waiting".to_owned())
+                    .children(waiting.into_iter().enumerate().map(|(n, one)| {
+                        let small = |id: (&'static str, usize), label: &'static str| {
+                            div()
+                                .id(id)
+                                .flex_none()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_color(color(t.accent))
+                                .hover(|style| style.bg(color(t.bg_hover)))
+                                .child(label)
+                        };
+                        let (send_id, drop_id) = (one.id.clone(), one.id.clone());
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .py(px(2.))
+                            .text_size(px(t.scaled(12.5)))
+                            .text_color(color(if one.held { t.danger } else { t.text_dim }))
+                            .child(div().flex_1().min_w_0().truncate().child(
+                                crate::model::send_later::waiting_text(&one, &chrono::Local),
+                            ))
+                            .child(
+                                small(("later-now", n), crate::model::send_later::SEND_NOW)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.session.update(cx, |session, cx| {
+                                            session.send_scheduled_now(&send_id, cx)
+                                        });
+                                    })),
+                            )
+                            .child(
+                                small(("later-drop", n), crate::model::send_later::DISCARD)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.session.update(cx, |session, cx| {
+                                            session.discard_scheduled(&drop_id, cx)
+                                        });
+                                    })),
+                            )
+                    }))
+            });
         let send_tip = if editing.is_some() {
             crate::model::composer::SAVE_TIP
         } else {
@@ -2998,6 +3160,24 @@ impl Render for ThreadView {
                     .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
+                // A new message can be set to go out later. Not an edit.
+                .children(editing.is_none().then(|| {
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            tool(
+                                "send-later",
+                                crate::model::send_later::GLYPH,
+                                crate::model::send_later::MENU_TIP,
+                            )
+                            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                                this.later_button_hovered = *hovered;
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_later(cx))),
+                        )
+                        .children(later_menu)
+                }))
         });
 
         div()
@@ -3137,6 +3317,7 @@ impl Render for ThreadView {
             }))
             .children(pending_bar)
             .children(chips)
+            .children(waiting_bar)
             .children(composer)
             .children(popup)
             .children(picture_popup)
@@ -4115,6 +4296,60 @@ mod tests {
         vcx.simulate_input("x");
         vcx.run_until_parked();
         crate::store::testing::until_true(&mut vcx, "marked read on typing", || asked(&f) > before);
+    }
+
+    #[gpui::test]
+    fn what_is_in_the_box_can_be_set_to_go_out_later(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (f, session, _thread, window) = view_with_own(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("composer-send-later").is_some());
+        assert!(vcx.debug_bounds("send-later-waiting").is_none());
+        // An empty box sets nothing.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.send_later(When::InAnHour, window, cx)
+            })
+            .unwrap();
+        assert!(session.read_with(&vcx, |s, _| s.scheduled().is_empty()));
+        // The text leaves the box and waits above it. Nothing is sent.
+        window
+            .update(&mut vcx, |view, window, cx| {
+                view.set_composer_text("see you at the game", window, cx);
+                view.send_later(When::Tomorrow, window, cx);
+            })
+            .unwrap();
+        draw(&mut vcx);
+        assert_eq!(
+            window
+                .read_with(&vcx, |view, cx| view.composer_text(cx))
+                .unwrap(),
+            ""
+        );
+        let waiting = session.read_with(&vcx, |s, _| s.scheduled());
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            (waiting[0].chat_id.as_str(), waiting[0].text.as_str()),
+            ("c2", "see you at the game")
+        );
+        assert!(vcx.debug_bounds("send-later-waiting").is_some());
+        assert!(
+            f.fake
+                .requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == "/v1/chats/c2/messages"))
+        );
+        // Dropped: the line goes.
+        session.update(&mut vcx, |s, cx| s.discard_scheduled(&waiting[0].id, cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("send-later-waiting").is_none());
     }
 
     #[gpui::test]

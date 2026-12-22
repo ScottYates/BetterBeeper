@@ -112,6 +112,7 @@ publish; their tags stay.
 | rc.69 | Reactions on Google Voice, sent and read as text messages |
 | rc.70 | Quiet hours and a pause; reminders about messages; snoozed chats |
 | rc.71 | Chat details in the members dialog |
+| rc.72 | Quick replies with the texts sent most often; emoji found by name; send later |
 
 ## Stage 3: composer
 
@@ -2012,3 +2013,34 @@ rc.71, round G.
     it is open.
 - The line at the first unread message was there already (see above),
   so nothing was built for it.
+
+rc.72, round H.
+
+- Quick replies, Ctrl+; or the Chat menu. A dialog lists the saved
+  replies and, under "Often sent", the short texts the user has sent
+  most often, with how often. Typing narrows both lists. A click or
+  Enter puts the reply in the message box at the caret; nothing is
+  sent. A saved reply can be removed and an often-sent one saved. What
+  was in the message box when the dialog opened can be saved.
+  - Often sent: the user's own stored messages of one line and 2 to 60
+    characters that were sent three times or more, in any chat, the
+    most frequent first, twelve at most. Saved ones and texts that
+    only carried a reaction are left out. Read from the history each
+    time the dialog opens; on a very large history this was not timed.
+  - Fifty saved replies at most, kept in the settings.
+- The emoji picker of the message box was there already; listing it as
+  missing was a mistake. What is new: Ctrl+E, or the Chat menu, opens a
+  search over about 190 emoji by name ("heart", "laugh", "popper").
+  Enter puts the first one in the box.
+- Send later. A clock button beside Send opens four times: in 1 hour,
+  in 3 hours, tomorrow at 9:00, next Monday at 9:00. The text leaves
+  the box and waits in a line above it, with "Send now" and "Discard".
+  - The app sends it, so the app has to be running. The times are
+    looked at every half minute.
+  - A message whose time passed more than an hour before the app
+    looked is not sent by itself: its line says so and offers the two
+    buttons.
+  - A send that fails is held the same way and is said.
+  - Text only: attached files are not kept for later, and a reply's
+    link to its message is not kept.
+  - A hundred waiting messages at most, kept in the settings.

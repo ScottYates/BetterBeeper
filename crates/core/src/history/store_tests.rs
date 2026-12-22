@@ -782,6 +782,40 @@ fn the_first_message_at_or_after_a_moment_is_found() {
 }
 
 #[test]
+fn the_short_texts_we_send_most_often_are_found() {
+    let (_dir, store) = open();
+    let mine = |id: &str, ts: i64, text: &str| {
+        let mut m = msg(id, ts, text);
+        m["isSender"] = json!(true);
+        m
+    };
+    let mut rows = Vec::new();
+    for n in 0..5 {
+        rows.push(mine(&format!("a{n}"), 100 + n, "on my way"));
+    }
+    for n in 0..3 {
+        rows.push(mine(&format!("b{n}"), 200 + n, " ok "));
+    }
+    // Twice is not often. Theirs do not count, nor long or many-lined ones.
+    rows.push(mine("c0", 300, "see you"));
+    rows.push(mine("c1", 301, "see you"));
+    for n in 0..4 {
+        rows.push(msg(&format!("d{n}"), 400 + n, "thanks"));
+        rows.push(mine(&format!("e{n}"), 500 + n, "two\nlines"));
+        rows.push(mine(&format!("f{n}"), 600 + n, &"long ".repeat(30)));
+        rows.push(mine(&format!("g{n}"), 700 + n, "k"));
+    }
+    store.upsert_messages("c", &rows[..10], None).unwrap();
+    store.upsert_messages("other", &rows[10..], None).unwrap();
+    assert_eq!(
+        store.frequent_own_texts(10, 3).unwrap(),
+        [("on my way".to_owned(), 5), ("ok".to_owned(), 3)]
+    );
+    assert_eq!(store.frequent_own_texts(1, 3).unwrap().len(), 1);
+    assert_eq!(store.frequent_own_texts(10, 2).unwrap().len(), 3);
+}
+
+#[test]
 fn a_chat_knows_how_many_messages_it_holds_and_from_when_to_when() {
     let (_dir, store) = open();
     assert_eq!(store.span("c").unwrap(), (0, 0, 0));

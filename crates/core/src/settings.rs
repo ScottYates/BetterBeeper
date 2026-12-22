@@ -70,6 +70,10 @@ fn defaults() -> Map<String, Value> {
         "notifyPausedUntil": 0,
         // Reminders about messages: the chat, the message and when.
         "reminders": [],
+        // Short texts kept to be put in the message box.
+        "savedReplies": [],
+        // Messages written now and sent later: the chat, the text, when.
+        "scheduledMessages": [],
         // Chats kept out of the list until a time: chat id to its end.
         "snoozedUntil": {},
         // Start the app when the user signs in to Windows.
@@ -135,6 +139,8 @@ pub struct Settings {
     pub notify_paused_until: i64,
     pub reminders: Vec<Value>,
     pub snoozed_until: Map<String, Value>,
+    pub saved_replies: Vec<String>,
+    pub scheduled_messages: Vec<Value>,
     pub drag_scroll_reversed: bool,
     pub drag_scroll_speed: f64,
     pub compact_density: bool,
@@ -198,6 +204,8 @@ impl Settings {
             notify_paused_until: pick(take("notifyPausedUntil")),
             reminders: pick(take("reminders")),
             snoozed_until: pick(take("snoozedUntil")),
+            saved_replies: pick(take("savedReplies")),
+            scheduled_messages: pick(take("scheduledMessages")),
             drag_scroll_reversed: pick(take("dragScrollReversed")),
             drag_scroll_speed: pick(take("dragScrollSpeed")),
             compact_density: pick(take("compactDensity")),

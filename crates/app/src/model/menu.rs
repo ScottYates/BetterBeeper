@@ -27,6 +27,10 @@ pub enum Command {
     GoToChat,
     /// Go to a day in the open chat.
     GoToDate,
+    /// Opens the saved replies and the texts sent most often.
+    QuickReplies,
+    /// Opens the search for an emoji by its name.
+    FindEmoji,
     FullScreen,
     Undo,
     Redo,
@@ -61,6 +65,8 @@ impl Command {
                     | Command::FullScreen
                     | Command::GoToChat
                     | Command::GoToDate
+                    | Command::QuickReplies
+                    | Command::FindEmoji
             )
     }
 }
@@ -99,6 +105,8 @@ pub const MENUS: [Menu; 4] = [
             item("Search Chats and Messages", "Ctrl+K", Command::Search),
             item("Go to Chat", "Ctrl+T", Command::GoToChat),
             item("Go to Date", "Ctrl+G", Command::GoToDate),
+            item("Quick Replies", "Ctrl+;", Command::QuickReplies),
+            item("Find an Emoji", "Ctrl+E", Command::FindEmoji),
             Entry::Separator,
             item("Check for new chats", "F5", Command::RefreshChats),
             item(
@@ -159,6 +167,8 @@ pub fn command_for_key(key: &str, ctrl: bool) -> Option<Command> {
         (true, "n") => Some(Command::NewChat),
         (true, "t") => Some(Command::GoToChat),
         (true, "g") => Some(Command::GoToDate),
+        (true, ";") => Some(Command::QuickReplies),
+        (true, "e") => Some(Command::FindEmoji),
         (true, ",") => Some(Command::Settings),
         (true, "q") => Some(Command::Quit),
         (true, "0") => Some(Command::TextDefault),
@@ -207,6 +217,11 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
         &[
             ("Ctrl+F", "Search this chat"),
             ("Ctrl+G", "Go to a date"),
+            (
+                "Ctrl+;",
+                "Quick replies: saved ones and those sent most often",
+            ),
+            ("Ctrl+E", "Find an emoji by its name"),
             (
                 "Left, Right",
                 "Previous or next picture, in the picture viewer",
@@ -296,6 +311,8 @@ mod tests {
                 "Search Chats and Messages",
                 "Go to Chat",
                 "Go to Date",
+                "Quick Replies",
+                "Find an Emoji",
                 "-",
                 "Check for new chats",
                 "Pause or Resume Notifications (1 Hour)",
@@ -375,6 +392,9 @@ mod tests {
         assert!(!Command::NewChat.needs_window());
         assert_eq!(command_for_key("t", true), Some(Command::GoToChat));
         assert_eq!(command_for_key("g", true), Some(Command::GoToDate));
+        assert_eq!(command_for_key(";", true), Some(Command::QuickReplies));
+        assert_eq!(command_for_key("e", true), Some(Command::FindEmoji));
+        assert_eq!(command_for_key("e", false), None);
         assert_eq!(command_for_key("t", false), None);
         assert!(Command::GoToChat.needs_window() && Command::GoToDate.needs_window());
         assert_eq!(command_for_key("f5", true), None);

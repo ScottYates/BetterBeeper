@@ -146,6 +146,8 @@ fn every_default_is_written_out_by_name() {
             "quietHoursTo",
             "notifyPausedUntil",
             "reminders",
+            "savedReplies",
+            "scheduledMessages",
             "snoozedUntil",
             "startWithWindows",
             "dragScrollReversed",

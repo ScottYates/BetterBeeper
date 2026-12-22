@@ -647,6 +647,34 @@ impl Store {
             .optional()?)
     }
 
+    /// The short one-line texts we sent most often, in every chat, with
+    /// how often: those sent at least `least` times, the most frequent
+    /// first and the most recent first among equals. Spaces at the ends
+    /// do not tell two texts apart.
+    pub fn frequent_own_texts(&self, limit: usize, least: u64) -> Result<Vec<(String, u64)>> {
+        let db = self.db();
+        let rows = db
+            .prepare_cached(
+                "SELECT trim(text) AS said, COUNT(*) AS times, MAX(ts) AS last
+                   FROM messages
+                  WHERE gone = 0
+                    AND text IS NOT NULL
+                    AND json_extract(payload, '$.isSender') = 1
+                    AND length(trim(text)) BETWEEN 2 AND 60
+                    AND instr(text, char(10)) = 0
+                    AND instr(text, char(13)) = 0
+                  GROUP BY said
+                 HAVING times >= ?1
+                  ORDER BY times DESC, last DESC, said ASC
+                  LIMIT ?2",
+            )?
+            .query_map(rusqlite::params![least as i64, limit as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// How many messages of the chat are stored, and the times of the
     /// oldest and the newest. Noughts for a chat with none.
     pub fn span(&self, chat_id: &str) -> Result<(u64, i64, i64)> {

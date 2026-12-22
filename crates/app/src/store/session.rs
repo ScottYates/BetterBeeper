@@ -111,6 +111,15 @@ pub struct ToolsList {
     pub rows: Vec<crate::model::mcp_tools::Row>,
 }
 
+/// What the dialog over the message box offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertKind {
+    /// Saved replies and the texts sent most often.
+    Replies,
+    /// Emoji, found by name.
+    Emoji,
+}
+
 /// The list of the people in a chat, while it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Members {
@@ -201,6 +210,9 @@ pub struct Session {
     /// The message a reminder shown in a chat was about, until the
     /// notification is clicked.
     reminded: HashMap<String, String>,
+    /// How many messages were set for later in this run, to tell them
+    /// apart.
+    later_made: u64,
     /// Installs a newer build. Without one, updates are only announced.
     updater: Option<std::rc::Rc<dyn crate::store::updater::Updater>>,
     /// Addresses release files may come from.
@@ -263,6 +275,14 @@ pub struct Session {
     new_chat_open: bool,
     /// The dialog that asks for a day to go to in the open chat.
     date_open: bool,
+    /// The dialog that puts something in the message box, while open.
+    insert_open: Option<InsertKind>,
+    /// Text a dialog asked to have put in the message box.
+    pending_insert: Option<String>,
+    /// The short texts sent most often, once they have been read.
+    frequent_replies: Option<Vec<(String, u64)>>,
+    /// Scheduled messages that are being sent right now.
+    sending_later: HashSet<String>,
     tools: Option<ToolsList>,
     /// Counts the openings of the tools list. An answer for an earlier
     /// one is not shown.
@@ -368,6 +388,10 @@ impl Session {
             member_openings: 0,
             new_chat_open: false,
             date_open: false,
+            insert_open: None,
+            pending_insert: None,
+            frequent_replies: None,
+            sending_later: HashSet::new(),
             tools: None,
             tools_asked: 0,
             creating_chat: false,
@@ -411,6 +435,7 @@ impl Session {
             window_active: true,
             toaster: None,
             reminded: HashMap::new(),
+            later_made: 0,
             updater: None,
             update_downloads: bb_core::update::DOWNLOADS.to_owned(),
             update_progress: Default::default(),
@@ -721,6 +746,7 @@ impl Session {
             || self.members().is_some()
             || self.new_chat_open
             || self.date_open
+            || self.insert_open.is_some()
             || self.tools.is_some()
     }
 
@@ -1236,6 +1262,265 @@ impl Session {
         if std::mem::take(&mut self.date_open) {
             cx.notify();
         }
+    }
+
+    /// The dialog that puts something in the message box, if open.
+    pub fn insert_open(&self) -> Option<InsertKind> {
+        self.insert_open
+    }
+
+    /// Opens that dialog, when a chat is open and no other dialog is.
+    /// For the replies, the texts sent most often are read again.
+    pub fn open_insert(&mut self, kind: InsertKind, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main || self.active_chat.is_none() || self.dialog_open() {
+            return;
+        }
+        self.insert_open = Some(kind);
+        cx.notify();
+        if kind == InsertKind::Replies {
+            self.load_frequent_replies(cx);
+        }
+    }
+
+    pub fn close_insert(&mut self, cx: &mut Context<Self>) {
+        if self.insert_open.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Closes the dialog and asks for a text to be put in the message
+    /// box, where the caret is.
+    pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.insert_open = None;
+        if !text.is_empty() {
+            self.pending_insert = Some(text.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// The text that was asked to be put in the message box, once.
+    pub fn take_insert(&mut self) -> Option<String> {
+        self.pending_insert.take()
+    }
+
+    /// The saved replies.
+    pub fn saved_replies(&self) -> Vec<String> {
+        crate::model::replies::cleaned(&self.settings.saved_replies)
+    }
+
+    /// The texts sent most often that are worth offering. Nothing until
+    /// they have been read.
+    pub fn frequent_replies(&self) -> Vec<(String, u64)> {
+        crate::model::replies::frequent(
+            self.frequent_replies.as_deref().unwrap_or_default(),
+            &self.settings.saved_replies,
+        )
+    }
+
+    fn load_frequent_replies(&mut self, cx: &mut Context<Self>) {
+        use crate::model::replies::{FREQUENT_ASKED, FREQUENT_LEAST};
+        let epoch = self.epoch;
+        let work = self.backend.run(|service| async move {
+            service.history_frequent_replies(FREQUENT_ASKED, FREQUENT_LEAST)
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(Ok(found)) = work.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.epoch == epoch {
+                    this.frequent_replies = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn keep_replies(&mut self, list: Vec<String>, cx: &mut Context<Self>) {
+        self.settings.saved_replies = list.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert(crate::model::replies::KEY.to_owned(), Value::from(list));
+        self.save_settings(patch, cx);
+        cx.notify();
+    }
+
+    /// Saves a text as a quick reply, and says how that went.
+    pub fn save_reply(&mut self, text: &str, cx: &mut Context<Self>) {
+        use crate::model::replies::{self, Refused};
+        match replies::added(&self.settings.saved_replies, text) {
+            Ok(list) => {
+                self.keep_replies(list, cx);
+                self.say(replies::SAVED_TEXT, false, cx);
+            }
+            Err(Refused::Known) => {}
+            Err(Refused::Empty) => self.say(replies::EMPTY_TEXT, true, cx),
+            Err(Refused::Full) => self.say(replies::FULL_TEXT, true, cx),
+        }
+    }
+
+    /// Takes a saved reply off the list.
+    pub fn remove_reply(&mut self, text: &str, cx: &mut Context<Self>) {
+        use crate::model::replies;
+        let list = replies::removed(&self.settings.saved_replies, text);
+        if list.len() != self.saved_replies().len() {
+            self.keep_replies(list, cx);
+            self.say(replies::REMOVED_TEXT, false, cx);
+        }
+    }
+
+    /// The messages that wait to be sent later.
+    pub fn scheduled(&self) -> Vec<crate::model::send_later::Scheduled> {
+        crate::model::send_later::read(&self.settings.scheduled_messages)
+    }
+
+    fn keep_scheduled(
+        &mut self,
+        list: &[crate::model::send_later::Scheduled],
+        cx: &mut Context<Self>,
+    ) {
+        let written = crate::model::send_later::written(list);
+        self.settings.scheduled_messages = written.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert(
+            crate::model::send_later::KEY.to_owned(),
+            Value::Array(written),
+        );
+        self.save_settings(patch, cx);
+        cx.notify();
+    }
+
+    /// Sets a text to be sent to a chat later. True when it was taken,
+    /// so that the message box can be emptied.
+    pub fn send_later(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        when: crate::model::reminders::When,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::model::send_later::{self, Scheduled};
+        if self.phase != Phase::Main || chat_id.is_empty() {
+            return false;
+        }
+        if text.trim().is_empty() {
+            self.say(send_later::EMPTY_TEXT, true, cx);
+            return false;
+        }
+        let now = chrono::Local::now();
+        let at = when.at(&now);
+        self.later_made += 1;
+        let new = Scheduled {
+            id: format!("{}-{}", now.timestamp_millis(), self.later_made),
+            chat_id: chat_id.to_owned(),
+            text: text.trim().to_owned(),
+            at,
+            held: false,
+        };
+        match send_later::with(&self.scheduled(), new) {
+            Some(list) => {
+                self.keep_scheduled(&list, cx);
+                self.say(send_later::set_text(at, &chrono::Local), false, cx);
+                true
+            }
+            None => {
+                self.say(send_later::FULL_TEXT, true, cx);
+                false
+            }
+        }
+    }
+
+    /// Drops a message that waits.
+    pub fn discard_scheduled(&mut self, id: &str, cx: &mut Context<Self>) {
+        let all = self.scheduled();
+        let left = crate::model::send_later::without(&all, id);
+        if left.len() != all.len() {
+            self.keep_scheduled(&left, cx);
+            self.say(crate::model::send_later::DISCARDED_TEXT, false, cx);
+        }
+    }
+
+    /// Sends a message that waits, whatever its time.
+    pub fn send_scheduled_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(one) = self.scheduled().into_iter().find(|s| s.id == id) {
+            self.send_scheduled(one, cx);
+        }
+    }
+
+    /// Sends the waiting messages whose time has come. One whose time
+    /// passed long ago, while the app was not running, is held: it is
+    /// sent only when the user says so.
+    pub fn run_scheduled(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        if self.phase != Phase::Main || self.settings.scheduled_messages.is_empty() {
+            return;
+        }
+        let all = self.scheduled();
+        let (send, keep) = crate::model::send_later::due(&all, now_ms);
+        // Those to send stay in the list until Beeper has taken them.
+        let mut list = keep;
+        list.extend(send.iter().cloned());
+        list.sort_by_key(|s| s.at);
+        if list != all {
+            self.keep_scheduled(&list, cx);
+        }
+        for one in send {
+            self.send_scheduled(one, cx);
+        }
+    }
+
+    fn send_scheduled(&mut self, one: crate::model::send_later::Scheduled, cx: &mut Context<Self>) {
+        use crate::model::send_later;
+        // One send for each, however often it is asked for.
+        if !self.sending_later.insert(one.id.clone()) {
+            return;
+        }
+        let epoch = self.epoch;
+        let work = self.backend.run({
+            let (chat_id, text) = (one.chat_id.clone(), one.text.clone());
+            move |service| async move {
+                let message = bb_core::client::SendMessage {
+                    text: Some(text),
+                    reply_to_message_id: None,
+                    attachment: None,
+                };
+                service.messages_send(&chat_id, &message).await
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            this.update(cx, |this, cx| {
+                this.sending_later.remove(&one.id);
+                if this.epoch != epoch {
+                    return;
+                }
+                let all = this.scheduled();
+                match answer {
+                    Some(Ok(_)) => {
+                        this.keep_scheduled(&send_later::without(&all, &one.id), cx);
+                        this.say(send_later::SENT_TEXT, false, cx);
+                    }
+                    // Not sent: it waits, and is not tried again by
+                    // itself.
+                    _ => {
+                        let held: Vec<_> = all
+                            .into_iter()
+                            .map(|s| {
+                                if s.id == one.id {
+                                    send_later::Scheduled { held: true, ..s }
+                                } else {
+                                    s
+                                }
+                            })
+                            .collect();
+                        this.keep_scheduled(&held, cx);
+                        this.say(send_later::FAILED_TEXT, true, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn open_shortcuts(&mut self, cx: &mut Context<Self>) {
@@ -3129,6 +3414,7 @@ impl Session {
                     this.unmute_due(now, cx);
                     this.wake_due(now, cx);
                     this.fire_reminders(now, cx);
+                    this.run_scheduled(now, cx);
                 });
                 if alive.is_err() {
                     return;
@@ -4183,6 +4469,147 @@ mod tests {
         session.update(cx, |s, cx| s.toggle_mute("c1", cx));
         until(cx, &session, |s| s.toast().is_some_and(|t| t.error));
         assert!(session.read_with(cx, |s, _| muted(s)));
+    }
+
+    #[gpui::test]
+    fn quick_replies_are_saved_removed_and_joined_by_the_texts_sent_most(cx: &mut TestAppContext) {
+        let (f, session) = with_chats(cx);
+        let service = f.backend.service().clone();
+        for n in 0..4 {
+            service
+                .history_upsert(
+                    "c1",
+                    &json!({"id": format!("q{n}"), "chatID": "c1", "timestamp": 1000 + n,
+                            "isSender": true, "text": "on my way"}),
+                )
+                .unwrap();
+            service
+                .history_upsert(
+                    "c1",
+                    &json!({"id": format!("r{n}"), "chatID": "c1", "timestamp": 2000 + n,
+                            "isSender": true, "text": "ok"}),
+                )
+                .unwrap();
+        }
+        // The dialog needs an open chat.
+        session.update(cx, |s, cx| s.open_insert(InsertKind::Replies, cx));
+        assert_eq!(session.read_with(cx, |s, _| s.insert_open()), None);
+        session.update(cx, |s, cx| {
+            s.set_active_chat(Some("c1".into()), cx);
+            s.open_insert(InsertKind::Replies, cx);
+        });
+        assert_eq!(
+            session.read_with(cx, |s, _| s.insert_open()),
+            Some(InsertKind::Replies)
+        );
+        assert!(session.read_with(cx, |s, _| s.covered()));
+        until(cx, &session, |s| s.frequent_replies().len() == 2);
+        // Saving one takes it out of the often-sent ones.
+        session.update(cx, |s, cx| s.save_reply("ok", cx));
+        assert_eq!(session.read_with(cx, |s, _| s.saved_replies()), ["ok"]);
+        assert_eq!(
+            session.read_with(cx, |s, _| s.frequent_replies()),
+            [("on my way".to_owned(), 4)]
+        );
+        until_true(cx, "the reply was saved", || {
+            service.settings_get().saved_replies == ["ok"]
+        });
+        // Nothing to save is said.
+        session.update(cx, |s, cx| s.save_reply("  ", cx));
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(toast.text, crate::model::replies::EMPTY_TEXT);
+        // Choosing one closes the dialog and hands the text over, once.
+        session.update(cx, |s, cx| s.insert_text("ok", cx));
+        assert_eq!(session.read_with(cx, |s, _| s.insert_open()), None);
+        assert_eq!(
+            session.update(cx, |s, _| s.take_insert()),
+            Some("ok".to_owned())
+        );
+        assert_eq!(session.update(cx, |s, _| s.take_insert()), None);
+        session.update(cx, |s, cx| s.remove_reply("ok", cx));
+        assert!(session.read_with(cx, |s, _| s.saved_replies().is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_message_set_for_later_is_sent_when_its_time_comes(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (f, session) = with_chats(cx);
+        let sends = |f: &Fixture| {
+            f.fake
+                .requests()
+                .into_iter()
+                .filter(|r| r.method == "POST" && r.path == "/v1/chats/c1/messages")
+                .collect::<Vec<_>>()
+        };
+        // Nothing to send is refused.
+        assert!(!session.update(cx, |s, cx| s.send_later("c1", "  ", When::InAnHour, cx)));
+        assert!(session.update(cx, |s, cx| s.send_later(
+            "c1",
+            " happy birthday ",
+            When::InAnHour,
+            cx
+        )));
+        assert!(session.update(cx, |s, cx| s.send_later(
+            "c1",
+            "second",
+            When::InThreeHours,
+            cx
+        )));
+        let waiting = session.read_with(cx, |s, _| s.scheduled());
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0].text, "happy birthday");
+        assert_ne!(waiting[0].id, waiting[1].id);
+        let now = chrono::Utc::now().timestamp_millis();
+        // Not yet.
+        session.update(cx, |s, cx| s.run_scheduled(now, cx));
+        settle(cx, std::time::Duration::from_millis(100));
+        assert!(sends(&f).is_empty());
+        // The first one's time has come. Looking twice sends it once.
+        session.update(cx, |s, cx| {
+            s.run_scheduled(now + 3_600_000 + 1000, cx);
+            s.run_scheduled(now + 3_600_000 + 1000, cx);
+        });
+        until(cx, &session, |s| s.scheduled().len() == 1);
+        assert_eq!(sends(&f).len(), 1);
+        assert_eq!(sends(&f)[0].body["text"], "happy birthday");
+        // The second is long overdue when the app looks again: it is
+        // held, not sent, until it is sent by hand.
+        session.update(cx, |s, cx| s.run_scheduled(now + 24 * 3_600_000, cx));
+        settle(cx, std::time::Duration::from_millis(100));
+        assert_eq!(sends(&f).len(), 1);
+        let held = session.read_with(cx, |s, _| s.scheduled());
+        assert!(held[0].held);
+        session.update(cx, |s, cx| s.send_scheduled_now(&held[0].id, cx));
+        until(cx, &session, |s| s.scheduled().is_empty());
+        assert_eq!(sends(&f)[1].body["text"], "second");
+        // One that is dropped is not sent.
+        assert!(session.update(cx, |s, cx| s.send_later("c1", "never", When::InAnHour, cx)));
+        let id = session.read_with(cx, |s, _| s.scheduled()[0].id.clone());
+        session.update(cx, |s, cx| s.discard_scheduled(&id, cx));
+        assert!(session.read_with(cx, |s, _| s.scheduled().is_empty()));
+        assert_eq!(sends(&f).len(), 2);
+    }
+
+    #[gpui::test]
+    fn a_message_set_for_later_that_cannot_be_sent_waits_in_its_chat(cx: &mut TestAppContext) {
+        use crate::model::reminders::When;
+        let (f, session) = with_chats(cx);
+        assert!(session.update(cx, |s, cx| s.send_later("c1", "hello", When::InAnHour, cx)));
+        f.fake.fail_next_send(500, json!({"error": "no"}));
+        let now = chrono::Utc::now().timestamp_millis();
+        session.update(cx, |s, cx| s.run_scheduled(now + 3_600_000 + 1000, cx));
+        until(cx, &session, |s| {
+            s.scheduled().first().is_some_and(|one| one.held)
+        });
+        let toast = session.read_with(cx, |s, _| s.toast().cloned()).unwrap();
+        assert_eq!(
+            (toast.text.as_str(), toast.error),
+            (crate::model::send_later::FAILED_TEXT, true)
+        );
+        // It is not tried again by itself.
+        session.update(cx, |s, cx| s.run_scheduled(now + 3_600_000 + 2000, cx));
+        settle(cx, std::time::Duration::from_millis(100));
+        assert_eq!(session.read_with(cx, |s, _| s.scheduled().len()), 1);
     }
 
     #[gpui::test]

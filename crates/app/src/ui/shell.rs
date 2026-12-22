@@ -48,6 +48,7 @@ pub struct Shell {
     /// The New chat dialog, while it is open.
     new_chat: Option<Entity<crate::ui::new_chat::NewChatDialog>>,
     go_to_date: Option<Entity<crate::ui::go_to_date::GoToDateDialog>>,
+    insert: Option<Entity<crate::ui::insert::InsertDialog>>,
     focus: gpui::FocusHandle,
     thread: Entity<ThreadStore>,
     thread_view: Entity<ThreadView>,
@@ -113,6 +114,29 @@ impl Shell {
                     this.go_to_date = None;
                     this.thread_view
                         .update(cx, |view, cx| view.focus_box(window, cx));
+                }
+                _ => {}
+            }
+            // So does the dialog that puts something in the message box.
+            match (session.read(cx).insert_open(), this.insert.is_some()) {
+                (Some(kind), false) => {
+                    let session = session.clone();
+                    let box_text = this.thread_view.read(cx).composer_text(cx);
+                    this.insert = Some(cx.new(|cx| {
+                        crate::ui::insert::InsertDialog::new(session, kind, box_text, window, cx)
+                    }));
+                }
+                (None, true) => {
+                    this.insert = None;
+                    // What was chosen goes in where the caret is.
+                    match session.update(cx, |session, _| session.take_insert()) {
+                        Some(text) => this
+                            .thread_view
+                            .update(cx, |view, cx| view.insert_emoji(&text, window, cx)),
+                        None => this
+                            .thread_view
+                            .update(cx, |view, cx| view.focus_box(window, cx)),
+                    }
                 }
                 _ => {}
             }
@@ -246,6 +270,7 @@ impl Shell {
             share: None,
             new_chat: None,
             go_to_date: None,
+            insert: None,
             tools_scroll: crate::ui::scroll::Scrolled::default(),
             members_scroll: crate::ui::scroll::Scrolled::default(),
             shortcuts_scroll: crate::ui::scroll::Scrolled::default(),
@@ -262,6 +287,10 @@ impl Shell {
 
     pub fn menu(&self) -> &Entity<MenuBar> {
         &self.menu
+    }
+
+    pub fn insert_dialog(&self) -> Option<&Entity<crate::ui::insert::InsertDialog>> {
+        self.insert.as_ref()
     }
 
     pub fn go_to_date_dialog(&self) -> Option<&Entity<crate::ui::go_to_date::GoToDateDialog>> {
@@ -311,6 +340,11 @@ impl Shell {
             if self.session.read(cx).date_open() {
                 self.session
                     .update(cx, |session, cx| session.close_go_to_date(cx));
+                return true;
+            }
+            if self.session.read(cx).insert_open().is_some() {
+                self.session
+                    .update(cx, |session, cx| session.close_insert(cx));
                 return true;
             }
             if self.session.read(cx).members().is_some() {
@@ -439,6 +473,12 @@ impl Shell {
             Command::GoToDate => self
                 .session
                 .update(cx, |session, cx| session.open_go_to_date(cx)),
+            Command::QuickReplies => self.session.update(cx, |session, cx| {
+                session.open_insert(crate::store::session::InsertKind::Replies, cx)
+            }),
+            Command::FindEmoji => self.session.update(cx, |session, cx| {
+                session.open_insert(crate::store::session::InsertKind::Emoji, cx)
+            }),
             // To the box the keyboard is in. With the keyboard anywhere
             // else these do nothing, as in any other app.
             Command::Undo => window.dispatch_action(Box::new(text::Undo), cx),
@@ -740,6 +780,34 @@ impl Render for Shell {
                         cx.listener(|this, _, _, cx| {
                             this.session
                                 .update(cx, |session, cx| session.close_new_chat(cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(dialog),
+                    ),
+            )
+            .with_priority(1)
+        }));
+        let root = root.children(self.insert.clone().map(|dialog| {
+            deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.55))
+                    .occlude()
+                    // A click beside the dialog closes it.
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.close_insert(cx));
                         }),
                     )
                     .child(
@@ -1942,6 +2010,100 @@ mod tests {
         // A digit alone, or with Ctrl as well, is not this.
         assert!(!shell.update(cx, |shell, cx| shell.key("2", Mods::default(), cx)));
         assert_eq!(reactions(&f).len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_reply_or_an_emoji_is_found_and_put_in_the_message_box(cx: &mut TestAppContext) {
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        let window = cx.add_window({
+            let (session, thread) = (session.clone(), thread.clone());
+            move |window, cx| Shell::new(session, thread, window, cx)
+        });
+        cx.update(gpui_component::init);
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| s.state().chat_list().len() == 2);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        };
+        let ctrl = Mods {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        let box_text = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .read_with(vcx, |shell, cx| {
+                    shell.thread_view().read(cx).composer_text(cx)
+                })
+                .unwrap()
+        };
+        session.update(&mut vcx, |s, cx| {
+            s.save_reply("Running late, sorry", cx);
+            s.set_active_chat(Some("c1".into()), cx);
+        });
+        until(&mut vcx, &thread, |t| t.chat_id() == Some("c1"));
+        draw(&mut vcx);
+        // The emoji search: a word, Enter, and it is in the box.
+        window
+            .update(&mut vcx, |shell, _, cx| shell.key("e", ctrl, cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("insert-dialog").is_some());
+        let dialog = window
+            .read_with(&vcx, |shell, _| shell.insert_dialog().cloned())
+            .unwrap()
+            .expect("the dialog");
+        dialog.update_in(&mut vcx, |dialog, window, cx| {
+            dialog.set_text("popper", window, cx);
+            assert_eq!(dialog.first(cx).as_deref(), Some("\u{1F389}"));
+            dialog.go(cx);
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("insert-dialog").is_none());
+        assert_eq!(box_text(&mut vcx), "\u{1F389}");
+        // The quick replies: the saved one is found by a word of it
+        // and goes in after what is there. Nothing is sent.
+        window
+            .update(&mut vcx, |shell, _, cx| shell.key(";", ctrl, cx))
+            .unwrap();
+        draw(&mut vcx);
+        let dialog = window
+            .read_with(&vcx, |shell, _| shell.insert_dialog().cloned())
+            .unwrap()
+            .expect("the dialog");
+        dialog.update_in(&mut vcx, |dialog, window, cx| {
+            dialog.set_text("late", window, cx);
+            assert_eq!(dialog.replies(cx).0, ["Running late, sorry"]);
+            dialog.go(cx);
+        });
+        draw(&mut vcx);
+        assert_eq!(box_text(&mut vcx), "\u{1F389}Running late, sorry");
+        assert!(
+            f.fake
+                .requests()
+                .iter()
+                .all(|r| r.method != "POST" || !r.path.ends_with("/messages"))
+        );
+        // Escape closes it and puts nothing in.
+        window
+            .update(&mut vcx, |shell, _, cx| shell.key(";", ctrl, cx))
+            .unwrap();
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.insert_open().is_some()));
+        window
+            .update(&mut vcx, |shell, _, cx| {
+                shell.key("escape", Mods::default(), cx)
+            })
+            .unwrap();
+        draw(&mut vcx);
+        assert!(session.read_with(&vcx, |s, _| s.insert_open().is_none()));
+        assert_eq!(box_text(&mut vcx), "\u{1F389}Running late, sorry");
     }
 
     #[gpui::test]

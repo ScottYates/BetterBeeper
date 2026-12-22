@@ -1043,6 +1043,11 @@ impl Service {
         self.inner.history.newer_than(chat_id, message_id)
     }
 
+    /// The short texts we sent most often, with how often.
+    pub fn history_frequent_replies(&self, limit: usize, least: u64) -> Result<Vec<(String, u64)>> {
+        self.inner.history.frequent_own_texts(limit, least)
+    }
+
     /// How many messages of the chat are stored, and the times of the
     /// oldest and the newest.
     pub fn history_span(&self, chat_id: &str) -> Result<(u64, i64, i64)> {
