@@ -120,6 +120,11 @@ impl Fixture {
             mcp_url: fake.mcp_url(),
             ws_url: fake.ws_url(),
         });
+        // Most tests wait for a chat to show and then count on all of
+        // its history being stored. With the history fetched in two
+        // parts the chat shows first. The tests of the two parts turn
+        // them on again.
+        service.history_recent_first(false);
         Fixture {
             fake,
             backend: Backend::from_service(service)

@@ -2689,6 +2689,46 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_long_chat_fetched_in_two_parts_ends_up_whole(cx: &mut TestAppContext) {
+        let (f, session, thread) = opened_app(cx);
+        f.backend.service().history_recent_first(true);
+        thread.update(cx, |t, cx| t.open("c1", cx));
+        until(cx, &thread, |t| {
+            t.status() == ThreadStatus::Ready && !t.items().is_empty()
+        });
+        // Shown from the first part or, on a fast run, from the end of
+        // the walk: either way the newest message and the unread line.
+        assert_eq!(
+            message_ids(&thread, cx).last().map(String::as_str),
+            Some("m0239")
+        );
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.unread_from().map(str::to_owned)),
+            Some("m0238".to_owned())
+        );
+        // The chat is written in while the rest comes.
+        assert!(thread.update(cx, |t, cx| t.send_text("hello", cx)));
+        until_true(cx, "the send reached Beeper", || {
+            !posts_to(&f, "c1").is_empty()
+        });
+        // The walk ends with all of it stored.
+        until(cx, &thread, |t| t.settled && t.reread);
+        let stored = f.backend.service().history_span("c1").unwrap().0;
+        assert!(stored >= 240, "{stored} stored");
+        assert!(thread.read_with(cx, |t, _| t.has_more()));
+        let job = f
+            .backend
+            .service()
+            .history_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|job| job.chat_id == "c1")
+            .unwrap();
+        assert!(job.recent && job.complete, "{job:?}");
+        let _ = session;
+    }
+
+    #[gpui::test]
     fn the_answer_for_an_earlier_chat_is_dropped(cx: &mut TestAppContext) {
         let (_f, _session, thread) = opened_app(cx);
         thread.update(cx, |t, cx| {

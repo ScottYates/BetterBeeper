@@ -1137,6 +1137,11 @@ impl Service {
 
     /// Every sync job with the totals of the store, in one reading. It
     /// does not look at the media folder.
+    /// See `HistorySync::set_recent_first`.
+    pub fn history_recent_first(&self, on: bool) {
+        self.inner.sync.set_recent_first(on);
+    }
+
     pub fn history_sync_status(&self) -> Result<crate::history::sync::SyncStatus> {
         self.inner.sync.status()
     }

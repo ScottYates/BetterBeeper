@@ -161,6 +161,9 @@ struct Inner<Io> {
     out: mpsc::UnboundedSender<Job>,
     idle: Notify,
     runtime: Handle,
+    /// Off: a chat with nothing stored is walked in one piece, in its
+    /// turn. See `HistorySync::set_recent_first`.
+    one_piece: std::sync::atomic::AtomicBool,
 }
 
 /// The background sync. Cloning gives another handle to the same queue.
@@ -601,6 +604,7 @@ impl<Io: SyncIo> HistorySync<Io> {
             out,
             idle: Notify::new(),
             runtime,
+            one_piece: std::sync::atomic::AtomicBool::new(false),
         };
         (
             HistorySync {
@@ -610,12 +614,26 @@ impl<Io: SyncIo> HistorySync<Io> {
         )
     }
 
+    /// Whether a chat with nothing stored gets its newest messages first,
+    /// which is the rule. Tests that wait for a chat to show, and then
+    /// count on its whole history being stored, turn this off.
+    pub fn set_recent_first(&self, on: bool) {
+        self.inner
+            .one_piece
+            .store(!on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Queues a catch-up for a chat. False when it is already queued or
     /// running, or the sync has been stopped.
     pub fn request(&self, chat_id: &str) -> bool {
         // A chat with nothing stored, and not known to be empty: its
         // newest messages do not wait for a slot.
-        let nothing_stored = !chat_id.is_empty()
+        let in_parts = !self
+            .inner
+            .one_piece
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let nothing_stored = in_parts
+            && !chat_id.is_empty()
             && matches!(self.inner.store.oldest_message(chat_id), Ok(None))
             && !self.inner.store.is_complete(chat_id).unwrap_or(false);
         {

@@ -2191,3 +2191,9 @@ also waited for one of the three walks to end before its own began.
 
 Not measured on a real account: how long the first part takes with
 Beeper, and how the list behaves while a long walk runs.
+
+The app's tests turn the two parts off in their set-up
+(`Service::history_recent_first`). Most of them wait for a chat to show
+and then count on its whole history being stored. Two tests in
+`store/thread.rs` and the tests in `history/sync_tests.rs` run with the
+two parts on.
