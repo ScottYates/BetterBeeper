@@ -526,6 +526,7 @@ pub fn run_with(
                             complete: false,
                             stalled: false,
                             tombstoned: 0,
+                            recent: false,
                             error: None,
                             started_at: 0,
                             updated_at: 0,

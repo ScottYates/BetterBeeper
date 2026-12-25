@@ -12,6 +12,11 @@
 //! costs one request when the chat really is finished and is the only thing
 //! that recovers a chat wrongly believed complete.
 //!
+//! A chat with nothing stored is fetched in two parts. Its newest
+//! messages come at once, outside the limit on walks, and the job says
+//! when they are stored: a person who opened the chat reads and writes in
+//! it from then on. The rest is queued as the same job.
+//!
 //! A walk never concludes that a message already stored is gone. It starts
 //! from the set of stored ids, so that a resumed run cannot mistake its
 //! predecessor's messages for deletions.
@@ -40,6 +45,10 @@ pub const MAX_PAGES_PER_RUN: u32 = 500;
 pub const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// How many chats are walked at once.
 pub const MAX_CONCURRENT: usize = 3;
+/// How many pages are fetched at once for a chat with nothing stored,
+/// before the rest of it takes its turn: the fifty most recent messages,
+/// rounded up to whole pages.
+pub const RECENT_PAGES: u32 = 50_u32.div_ceil(PAGE_LIMIT);
 
 /// What the sync needs from Beeper.
 pub trait SyncIo: Send + Sync + 'static {
@@ -93,6 +102,9 @@ pub struct Job {
     pub complete: bool,
     pub stalled: bool,
     pub tombstoned: u64,
+    /// The newest messages of a chat that had nothing stored are in the
+    /// store now. The rest is still being fetched.
+    pub recent: bool,
     pub error: Option<String>,
     pub started_at: u64,
     pub updated_at: u64,
@@ -128,6 +140,12 @@ struct Queue {
     waiting: VecDeque<(String, JobKind)>,
     queued: HashSet<String>,
     in_flight: Vec<String>,
+    /// Chats whose newest messages are being fetched. This does not take
+    /// one of the slots.
+    heads: HashSet<String>,
+    /// What that fetched, by chat, until the walk for the rest starts:
+    /// pages and messages.
+    head_done: HashMap<String, (u32, u64)>,
     /// Chats refreshed while running, to be refreshed once more after.
     again: HashSet<String>,
     jobs: HashMap<String, Job>,
@@ -188,6 +206,9 @@ struct Outcome {
     complete: bool,
     stalled: bool,
     tombstoned: u64,
+    /// The walk stopped at its page budget with more to fetch, and
+    /// another part of the job goes on from there.
+    partial: bool,
 }
 
 impl<Io: SyncIo> Inner<Io> {
@@ -210,6 +231,7 @@ impl<Io: SyncIo> Inner<Io> {
                 complete: false,
                 stalled: false,
                 tombstoned: 0,
+                recent: false,
                 error: None,
                 started_at: now_ms(),
                 updated_at: 0,
@@ -249,8 +271,17 @@ impl<Io: SyncIo> Inner<Io> {
         })
     }
 
-    /// Walks backwards from the oldest stored message.
-    async fn backfill(&self, chat_id: &str) -> Result<Outcome> {
+    /// Walks backwards from the oldest stored message, for `budget` pages
+    /// at most. `base` is what an earlier part of the same job fetched:
+    /// pages and messages. A part that is not the `last` leaves the
+    /// closing of the walk to the one that is.
+    async fn backfill(
+        &self,
+        chat_id: &str,
+        budget: u32,
+        base: (u32, u64),
+        last: bool,
+    ) -> Result<Outcome> {
         let mut seen: HashSet<String> = self.store.known_ids(chat_id)?.into_iter().collect();
         let start = self.store.oldest_message(chat_id)?;
         let mut oldest_ts = start.as_ref().map(|(_, ts)| *ts);
@@ -260,7 +291,7 @@ impl<Io: SyncIo> Inner<Io> {
         let mut stalled = false;
         let (mut pages, mut fetched) = (0_u32, 0_u64);
 
-        while has_more && pages < self.options.max_pages {
+        while has_more && pages < budget {
             if self.queue().stopped {
                 stalled = true;
                 break;
@@ -320,33 +351,71 @@ impl<Io: SyncIo> Inner<Io> {
 
             self.note(chat_id, false, |job| {
                 job.state = JobState::Backfilling;
-                job.pages = pages;
-                job.fetched = fetched;
+                job.pages = base.0 + pages;
+                job.fetched = base.1 + fetched;
                 job.walked = true;
             });
             // Let other tasks on the runtime have a turn on a long walk.
             tokio::task::yield_now().await;
         }
 
-        let complete = !has_more && !stalled && pages < self.options.max_pages;
+        // A part that found the chat's end, or a stall, is the last one.
+        if !last && has_more {
+            return Ok(Outcome {
+                pages,
+                fetched,
+                walked: true,
+                partial: true,
+                ..Outcome::default()
+            });
+        }
+        let complete = !has_more && !stalled && base.0 + pages < self.options.max_pages;
         let reconciled = self.store.reconcile(chat_id, &seen, complete, oldest_ts)?;
         self.store.set_last_synced(chat_id, None)?;
         Ok(Outcome {
-            pages,
-            fetched,
+            pages: base.0 + pages,
+            fetched: base.1 + fetched,
             walked: true,
             complete,
             stalled,
             tombstoned: reconciled.tombstoned,
+            partial: false,
         })
     }
 
+    /// Records how a job ended.
+    fn finish(&self, chat_id: &str, outcome: Result<Outcome>, recent: bool) {
+        self.note(chat_id, true, |job| {
+            job.recent |= recent;
+            match outcome {
+                Ok(outcome) => {
+                    job.state = JobState::Done;
+                    job.pages = outcome.pages;
+                    job.fetched = outcome.fetched;
+                    job.walked = outcome.walked;
+                    job.complete = outcome.complete;
+                    job.stalled = outcome.stalled;
+                    job.tombstoned = outcome.tombstoned;
+                    job.error = None;
+                }
+                Err(err) => {
+                    job.state = JobState::Failed;
+                    job.error = Some(err.to_string());
+                }
+            }
+        });
+    }
+
     async fn run_one(&self, chat_id: &str, kind: JobKind) {
+        // What the fetch of the newest messages did, when this run is the
+        // rest of that job.
+        let base = self.queue().head_done.remove(chat_id).unwrap_or((0, 0));
+        let budget = self.options.max_pages.saturating_sub(base.0);
         let outcome = async {
             match kind {
                 JobKind::Refresh => {
                     let tail = self.refresh_tail(chat_id).await?;
-                    let walk = self.backfill(chat_id).await?;
+                    let walk = self.backfill(chat_id, budget, base, true).await?;
                     Ok(Outcome {
                         fetched: tail.fetched + walk.fetched,
                         ..walk
@@ -355,27 +424,11 @@ impl<Io: SyncIo> Inner<Io> {
                 JobKind::Sync if self.store.is_complete(chat_id)? => {
                     self.refresh_tail(chat_id).await
                 }
-                JobKind::Sync => self.backfill(chat_id).await,
+                JobKind::Sync => self.backfill(chat_id, budget, base, true).await,
             }
         }
         .await;
-        self.note(chat_id, true, |job| match outcome {
-            Ok(outcome) => {
-                job.state = JobState::Done;
-                job.pages = outcome.pages;
-                job.fetched = outcome.fetched;
-                job.walked = outcome.walked;
-                job.complete = outcome.complete;
-                job.stalled = outcome.stalled;
-                job.tombstoned = outcome.tombstoned;
-                job.error = None;
-            }
-            Err(err) => {
-                let err: crate::Error = err;
-                job.state = JobState::Failed;
-                job.error = Some(err.to_string());
-            }
-        });
+        self.finish(chat_id, outcome, false);
     }
 
     fn enqueue(&self, queue: &mut Queue, chat_id: &str, kind: JobKind, front: bool) {
@@ -417,7 +470,11 @@ fn pump<Io: SyncIo>(inner: &Arc<Inner<Io>>) {
             (chat_id, kind)
         };
         let (chat_id, kind) = next;
-        inner.announce(&chat_id, JobState::Started, kind);
+        // The rest of a job whose newest messages are in: it started
+        // then, and its count goes on.
+        if !inner.queue().head_done.contains_key(&chat_id) {
+            inner.announce(&chat_id, JobState::Started, kind);
+        }
         let task = inner.clone();
         inner.runtime.spawn(async move {
             // The walk runs as a task of its own, so that if it panics the
@@ -452,6 +509,81 @@ fn pump<Io: SyncIo>(inner: &Arc<Inner<Io>>) {
     }
 }
 
+/// The fetch of a chat's newest messages is over. With `rest`, what it
+/// fetched, the walk for the rest is queued. A refresh asked for in the
+/// meantime runs in its place.
+fn after_head<Io: SyncIo>(task: &Arc<Inner<Io>>, chat_id: &str, rest: Option<(u32, u64)>) {
+    let refresh = {
+        let mut queue = task.queue();
+        queue.heads.remove(chat_id);
+        if queue.stopped {
+            return;
+        }
+        let refresh = queue.again.remove(chat_id);
+        if refresh {
+            task.enqueue(&mut queue, chat_id, JobKind::Refresh, true);
+        } else if let Some(done) = rest {
+            queue.head_done.insert(chat_id.to_owned(), done);
+            task.enqueue(&mut queue, chat_id, JobKind::Sync, false);
+        }
+        refresh
+    };
+    if refresh {
+        task.announce(chat_id, JobState::Queued, JobKind::Refresh);
+    }
+}
+
+/// Fetches the newest messages of a chat with nothing stored, at once and
+/// whatever else is running, and then queues the walk for the rest. A
+/// person who opens such a chat reads and writes in it while the rest
+/// comes in.
+fn start_head<Io: SyncIo>(inner: &Arc<Inner<Io>>, chat_id: &str) {
+    inner.announce(chat_id, JobState::Started, JobKind::Sync);
+    let (task, chat_id) = (inner.clone(), chat_id.to_owned());
+    inner.runtime.spawn(async move {
+        let budget = RECENT_PAGES.min(task.options.max_pages);
+        // A task of its own, so that a panic still gives the chat back.
+        let fetch = {
+            let (task, chat_id) = (task.clone(), chat_id.clone());
+            task.runtime
+                .clone()
+                .spawn(async move { task.backfill(&chat_id, budget, (0, 0), false).await })
+        };
+        match fetch.await {
+            // The rest takes its turn among the walks.
+            Ok(Ok(part)) if part.partial && !task.queue().stopped => {
+                task.note(&chat_id, true, |job| {
+                    job.state = JobState::Backfilling;
+                    job.pages = part.pages;
+                    job.fetched = part.fetched;
+                    job.walked = true;
+                    job.recent = true;
+                });
+                after_head(&task, &chat_id, Some((part.pages, part.fetched)));
+            }
+            // That was all of the chat, or the sync was stopped.
+            Ok(Ok(part)) => {
+                let stalled = part.stalled || part.partial;
+                task.finish(&chat_id, Ok(Outcome { stalled, ..part }), true);
+                after_head(&task, &chat_id, None);
+            }
+            Ok(Err(err)) => {
+                task.finish(&chat_id, Err(err), false);
+                after_head(&task, &chat_id, None);
+            }
+            Err(_) => {
+                task.note(&chat_id, true, |job| {
+                    job.state = JobState::Failed;
+                    job.error = Some("The sync of this chat stopped unexpectedly.".to_owned());
+                });
+                after_head(&task, &chat_id, None);
+            }
+        }
+        pump(&task);
+        task.idle.notify_waiters();
+    });
+}
+
 impl<Io: SyncIo> HistorySync<Io> {
     /// A sync over a store. Job updates arrive on the returned receiver.
     pub fn new(
@@ -481,19 +613,33 @@ impl<Io: SyncIo> HistorySync<Io> {
     /// Queues a catch-up for a chat. False when it is already queued or
     /// running, or the sync has been stopped.
     pub fn request(&self, chat_id: &str) -> bool {
+        // A chat with nothing stored, and not known to be empty: its
+        // newest messages do not wait for a slot.
+        let nothing_stored = !chat_id.is_empty()
+            && matches!(self.inner.store.oldest_message(chat_id), Ok(None))
+            && !self.inner.store.is_complete(chat_id).unwrap_or(false);
         {
             let mut queue = self.inner.queue();
-            let busy =
-                queue.queued.contains(chat_id) || queue.in_flight.iter().any(|id| id == chat_id);
+            let busy = queue.queued.contains(chat_id)
+                || queue.heads.contains(chat_id)
+                || queue.in_flight.iter().any(|id| id == chat_id);
             if chat_id.is_empty() || queue.stopped || busy {
                 return false;
             }
-            self.inner
-                .enqueue(&mut queue, chat_id, JobKind::Sync, false);
+            if nothing_stored {
+                queue.heads.insert(chat_id.to_owned());
+            } else {
+                self.inner
+                    .enqueue(&mut queue, chat_id, JobKind::Sync, false);
+            }
         }
         self.inner
             .announce(chat_id, JobState::Queued, JobKind::Sync);
-        pump(&self.inner);
+        if nothing_stored {
+            start_head(&self.inner, chat_id);
+        } else {
+            pump(&self.inner);
+        }
         true
     }
 
@@ -505,7 +651,9 @@ impl<Io: SyncIo> HistorySync<Io> {
             if chat_id.is_empty() || queue.stopped {
                 return false;
             }
-            if queue.in_flight.iter().any(|id| id == chat_id) {
+            let running =
+                queue.heads.contains(chat_id) || queue.in_flight.iter().any(|id| id == chat_id);
+            if running {
                 queue.again.insert(chat_id.to_owned());
                 return true;
             }
@@ -527,7 +675,10 @@ impl<Io: SyncIo> HistorySync<Io> {
             let waiting = self.inner.idle.notified();
             {
                 let queue = self.inner.queue();
-                if queue.stopped || (queue.waiting.is_empty() && queue.in_flight.is_empty()) {
+                let idle = queue.waiting.is_empty() && queue.in_flight.is_empty();
+                // A fetch of newest messages ends by itself, also after a
+                // stop.
+                if queue.heads.is_empty() && (queue.stopped || idle) {
                     return;
                 }
             }
@@ -547,7 +698,12 @@ impl<Io: SyncIo> HistorySync<Io> {
         });
         Ok(SyncStatus {
             running: queue.in_flight.len(),
-            running_chats: queue.in_flight.clone(),
+            running_chats: queue
+                .in_flight
+                .iter()
+                .chain(queue.heads.iter())
+                .cloned()
+                .collect(),
             queued: queue.waiting.iter().map(|(id, _)| id.clone()).collect(),
             jobs,
             stats,

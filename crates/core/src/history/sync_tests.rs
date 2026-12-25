@@ -358,8 +358,13 @@ async fn a_failure_is_recorded_and_the_other_chats_still_run() {
 #[tokio::test]
 async fn at_most_three_chats_are_walked_at_once_and_the_rest_wait_their_turn() {
     let page = |_: &str, _: &Paging, _: usize| Ok(json!({"items": [msg(1)], "hasMore": false}));
-    let (_dir, _store, io, sync) = scripted(page, Duration::from_millis(40));
+    let (_dir, store, io, sync) = scripted(page, Duration::from_millis(40));
+    // Chats with something stored: the newest messages of one with
+    // nothing stored are fetched at once, outside this limit.
     for i in 0..7 {
+        store
+            .upsert_messages(&format!("c{i}"), &[msg(2)], None)
+            .unwrap();
         assert!(sync.request(&format!("c{i}")));
     }
     let status = sync.status().unwrap();
@@ -477,4 +482,97 @@ async fn a_walk_that_panics_fails_its_job_and_frees_its_slot() {
     assert!(store.is_complete("good1").unwrap());
     // The chat can be asked for again.
     assert!(sync.request("bad1"));
+}
+
+#[tokio::test]
+async fn the_newest_messages_of_a_chat_with_nothing_stored_come_first_and_are_announced() {
+    let mut f = fixture(240, SyncOptions::default()).await;
+    assert!(f.sync.request("c1"));
+    f.sync.drain().await;
+    let updates = f.drain_updates();
+    let first = updates
+        .iter()
+        .position(|job| job.recent)
+        .expect("the newest messages were not announced");
+    let done = updates
+        .iter()
+        .position(|job| job.state == JobState::Done)
+        .unwrap();
+    assert!(first < done);
+    // Three pages of twenty: the fifty most recent and a few more.
+    assert_eq!(
+        (
+            updates[first].state,
+            updates[first].pages,
+            updates[first].fetched
+        ),
+        (JobState::Backfilling, RECENT_PAGES, 60)
+    );
+    // The rest follows in the same job, and the count goes on from there.
+    let job = f.job("c1");
+    assert_eq!(
+        (job.state, job.pages, job.fetched),
+        (JobState::Done, 12, 240)
+    );
+    assert!(f.store.is_complete("c1").unwrap());
+    assert_eq!(f.page_calls().len(), 12);
+}
+
+#[tokio::test]
+async fn the_newest_messages_do_not_wait_for_a_walk_to_end() {
+    let mut f = fixture(
+        600,
+        SyncOptions {
+            max_pages: MAX_PAGES_PER_RUN,
+            concurrency: 1,
+        },
+    )
+    .await;
+    f.fake.seed_messages("c2", (0..100).map(msg).collect());
+    assert!(f.sync.request("c1"));
+    assert!(f.sync.request("c2"));
+    // Both are being fetched, though one walk runs at a time.
+    let status = f.sync.status().unwrap();
+    assert!(status.running_chats.contains(&"c1".to_owned()));
+    assert!(status.running_chats.contains(&"c2".to_owned()));
+    assert!(!f.sync.request("c2"), "it was queued twice");
+    f.sync.drain().await;
+    let updates = f.drain_updates();
+    let at = |chat: &str, wanted: &dyn Fn(&Job) -> bool| {
+        updates
+            .iter()
+            .position(|job| job.chat_id == chat && wanted(job))
+            .unwrap()
+    };
+    assert!(
+        at("c2", &|job| job.recent) < at("c1", &|job| job.state == JobState::Done),
+        "the second chat's newest messages waited for the first chat's walk"
+    );
+    assert_eq!(f.store.chat_status("c1").unwrap().count, 600);
+    assert_eq!(f.store.chat_status("c2").unwrap().count, 100);
+    assert!(f.store.is_complete("c2").unwrap());
+}
+
+#[tokio::test]
+async fn a_chat_with_messages_stored_is_walked_as_before() {
+    let mut f = fixture(100, SyncOptions::default()).await;
+    f.store.upsert_messages("c1", &[msg(99)], None).unwrap();
+    assert!(f.sync.request("c1"));
+    f.sync.drain().await;
+    assert!(f.drain_updates().iter().all(|job| !job.recent));
+    assert_eq!(f.store.chat_status("c1").unwrap().count, 100);
+}
+
+#[tokio::test]
+async fn a_failure_while_fetching_the_newest_messages_fails_the_job() {
+    let page = |_: &str, _: &Paging, _: usize| Err(Error::other("no"));
+    let (_dir, _store, _io, sync) = scripted(page, Duration::ZERO);
+    assert!(sync.request("c1"));
+    sync.drain().await;
+    let status = sync.status().unwrap();
+    assert_eq!(status.jobs[0].state, JobState::Failed);
+    assert!(status.running_chats.is_empty() && status.queued.is_empty());
+    // It can be asked for again.
+    assert!(sync.request("c1"));
+    sync.drain().await;
 }

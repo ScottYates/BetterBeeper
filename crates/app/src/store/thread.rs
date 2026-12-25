@@ -96,6 +96,11 @@ pub struct ThreadStore {
     rebuilds: u64,
     /// The open chat's catch-up with Beeper has reported its end.
     settled: bool,
+    /// The newest messages of a chat that had nothing stored were taken
+    /// from the store while the rest of it was still being fetched.
+    recent_taken: bool,
+    /// Those messages are on screen: the newest of the chat are known.
+    recent_shown: bool,
     /// The open chat was read from the store with no catch-up running or
     /// waiting.
     caught_up: bool,
@@ -214,6 +219,8 @@ impl ThreadStore {
             opening: 0,
             rebuilds: 0,
             settled: false,
+            recent_taken: false,
+            recent_shown: false,
             caught_up: false,
             reread: false,
             seeking: None,
@@ -1723,6 +1730,8 @@ impl ThreadStore {
         let opening = self.opening;
         self.chat_id = Some(chat_id.clone());
         self.settled = false;
+        self.recent_taken = false;
+        self.recent_shown = false;
         self.caught_up = false;
         self.reread = false;
         self.seeking = None;
@@ -1950,6 +1959,47 @@ impl ThreadStore {
             // Nothing more is coming for this chat.
             self.reread = true;
             self.seek(cx);
+        }
+        // A walk that is under way stores older messages all the time.
+        // A reader at the top of what is loaded can ask for them.
+        if job.state == JobState::Backfilling
+            && job.walked
+            && !self.has_more
+            && !self.items.is_empty()
+        {
+            self.has_more = true;
+            cx.notify();
+        }
+        // The first part of a chat that had nothing stored is in: its
+        // newest messages are shown now, and the chat is used as usual
+        // while the walk fetches the rest.
+        let first_part = job.recent
+            && !self.recent_taken
+            && !matches!(job.state, JobState::Done | JobState::Failed);
+        if first_part {
+            self.recent_taken = true;
+            let chat_id = job.chat_id.clone();
+            let opening = self.opening;
+            let backend = self.session.read(cx).backend().clone();
+            let work = backend.run({
+                let chat_id = chat_id.clone();
+                |s| async move { s.history_page(&chat_id, None, None) }
+            });
+            cx.spawn(async move |this, cx| {
+                let page = work.await;
+                this.update(cx, |this, cx| {
+                    if this.opening != opening {
+                        return;
+                    }
+                    if let Some(Ok(page)) = page {
+                        this.recent_shown = true;
+                        this.take_page(&chat_id, &page, false, cx);
+                        this.seek(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
         }
         match job.state {
             JobState::Done => {
@@ -2240,7 +2290,8 @@ impl ThreadStore {
     /// chat was opened, once the chat's newest messages are here. It stays
     /// there until another chat is opened.
     fn place_unread_line(&mut self, cx: &mut Context<Self>) {
-        if self.unread_at_open == 0 || !(self.caught_up || self.reread) || self.items.is_empty() {
+        let newest_known = self.caught_up || self.reread || self.recent_shown;
+        if self.unread_at_open == 0 || !newest_known || self.items.is_empty() {
             return;
         }
         // The unread ones are counted back from the newest message there
@@ -2514,6 +2565,7 @@ pub(crate) mod tests {
             complete: false,
             stalled: false,
             tombstoned: 0,
+            recent: false,
             error: None,
             started_at: 0,
             updated_at: 0,
@@ -2563,6 +2615,67 @@ pub(crate) mod tests {
             t.on_sync(&job("elsewhere", JobState::Failed), cx);
             assert_eq!(t.status(), ThreadStatus::Failed);
         });
+    }
+
+    #[gpui::test]
+    fn the_newest_messages_show_while_the_rest_of_the_history_is_fetched(cx: &mut TestAppContext) {
+        // No live events here: the reports are given by hand, in order.
+        let f = Fixture::signed_in(cx);
+        let session = cx.new(|cx| Session::new(f.backend.clone(), cx));
+        let thread = cx.new(|cx| ThreadStore::new(session.clone(), cx));
+        session.update(cx, |s, cx| s.start(cx));
+        until(cx, &session, |s| {
+            s.phase() == crate::store::session::Phase::Main
+        });
+        thread.update(cx, |t, cx| t.open("fresh", cx));
+        // Nothing is stored: the chat waits for Beeper.
+        settle(cx, Duration::from_millis(100));
+        assert_eq!(
+            thread.read_with(cx, |t, _| t.status()),
+            ThreadStatus::Loading
+        );
+        // The first part is in the store and says so. The walk goes on.
+        for n in 0..60 {
+            f.backend
+                .service()
+                .history_upsert(
+                    "fresh",
+                    &serde_json::json!({"id": format!("n{n:03}"), "chatID": "fresh",
+                        "timestamp": 1_700_000_000_000_i64 + n, "text": format!("recent {n}"),
+                        "senderName": "Sam"}),
+                )
+                .unwrap();
+        }
+        let first = Job {
+            recent: true,
+            fetched: 60,
+            ..job("fresh", JobState::Backfilling)
+        };
+        thread.update(cx, |t, cx| t.on_sync(&first, cx));
+        until(cx, &thread, |t| t.status() == ThreadStatus::Ready);
+        let shown = message_ids(&thread, cx);
+        assert_eq!(shown.len(), 50, "the fifty most recent");
+        assert_eq!(shown.last().map(String::as_str), Some("n059"));
+        // Older ones are a scroll away, and more is on its way.
+        assert!(thread.read_with(cx, |t, _| t.has_more()));
+        // The reader reached the oldest message stored so far. The walk
+        // brings more, and the next report says they can be asked for.
+        thread.update(cx, |t, cx| {
+            t.has_more = false;
+            let walking = Job {
+                recent: true,
+                walked: true,
+                fetched: 120,
+                ..job("fresh", JobState::Backfilling)
+            };
+            t.on_sync(&walking, cx);
+            assert!(t.has_more());
+        });
+        // The end of the walk is taken as before.
+        thread.update(cx, |t, cx| t.on_sync(&job("fresh", JobState::Done), cx));
+        until(cx, &thread, |t| t.settled && t.reread);
+        assert_eq!(thread.read_with(cx, |t, _| t.status()), ThreadStatus::Ready);
+        assert_eq!(message_ids(&thread, cx).len(), 50);
     }
 
     #[gpui::test]

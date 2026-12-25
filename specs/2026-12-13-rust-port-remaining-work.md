@@ -117,6 +117,7 @@ publish; their tags stay.
 | rc.74 | Fixes from the review of rc.70 to rc.73: no second send of a message set for later; snoozed chats come back with the window in front; mornings on the right day when clocks change; no pictures lost between pages |
 | rc.75 | The emoji list in the favourite-reactions editor is shown whole |
 | rc.76 | A chat's last message of several lines no longer spills over the row above |
+| rc.77 | A chat with no stored history shows its newest messages at once; the rest is fetched behind it |
 
 ## Stage 3: composer
 
@@ -2166,3 +2167,27 @@ Left as they are:
   quotes and notifications, which use the same one-line form.
 - A test draws the list at several text sizes and checks that a row's
   words lie inside the row.
+
+## rc.77, history in two parts
+
+Before, a chat with nothing stored said "Loading" until its whole
+history had been walked, which is up to 500 requests. A fourth such chat
+also waited for one of the three walks to end before its own began.
+
+- The newest messages of a chat with nothing stored are fetched at
+  once, three pages of twenty, whatever else is running. This does not
+  take one of the three slots.
+- When they are stored the job says so (`Job::recent`). The open chat
+  reads its newest fifty from the store and is used as usual: reading,
+  writing, reacting.
+- The rest is queued as the same job and walked in the background. Its
+  count goes on from the first part. A chat whose end is reached in the
+  first part is finished there.
+- While a walk runs, each report lets the reader ask for older messages
+  again, so scrolling up follows the walk.
+- A refresh asked for during the first part runs after it, as it does
+  during a walk.
+- A chat with messages stored opens from the store as before.
+
+Not measured on a real account: how long the first part takes with
+Beeper, and how the list behaves while a long walk runs.
