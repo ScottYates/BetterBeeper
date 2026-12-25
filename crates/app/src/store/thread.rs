@@ -2344,6 +2344,16 @@ pub(crate) mod tests {
         (f, session, thread)
     }
 
+    /// What was sent to a chat. The pages a walk asks for in the
+    /// background go to the same address and are not counted.
+    fn posts_to(f: &Fixture, chat_id: &str) -> Vec<bb_core::testing::RecordedRequest> {
+        f.fake
+            .requests_to(&format!("/v1/chats/{chat_id}/messages"))
+            .into_iter()
+            .filter(|r| r.method == "POST")
+            .collect()
+    }
+
     fn message_ids(thread: &Entity<ThreadStore>, cx: &mut TestAppContext) -> Vec<String> {
         thread.read_with(cx, |t, _| {
             t.items()
@@ -3232,10 +3242,10 @@ pub(crate) mod tests {
         let failed = sent(&session, cx)[0].0.clone();
         // Sent again: the failed bubble goes, and a new one goes out with
         // the same words.
-        let sends = f.fake.requests_to("/v1/chats/c1/messages").len();
+        let sends = posts_to(&f, "c1").len();
         thread.update(cx, |t, cx| t.retry_send(&failed, cx));
         until_true(cx, "the message was sent again", || {
-            f.fake.requests_to("/v1/chats/c1/messages").len() > sends
+            posts_to(&f, "c1").len() > sends
         });
         until(cx, &session, |s| {
             let ours: Vec<_> = s
@@ -3267,13 +3277,13 @@ pub(crate) mod tests {
                 .map(|m| m.id.clone())
                 .unwrap()
         });
-        let sends = f.fake.requests_to("/v1/chats/c1/messages").len();
+        let sends = posts_to(&f, "c1").len();
         thread.update(cx, |t, cx| t.discard_failed(&failed, cx));
         settle(cx, Duration::from_millis(200));
         assert!(session.read_with(cx, |s, _| {
             !s.state().messages("c1").iter().any(|m| m.id == failed)
         }));
-        assert_eq!(f.fake.requests_to("/v1/chats/c1/messages").len(), sends);
+        assert_eq!(posts_to(&f, "c1").len(), sends);
         // A message that did not fail is left alone by both.
         thread.update(cx, |t, cx| {
             t.discard_failed("m0239", cx);
@@ -3283,7 +3293,7 @@ pub(crate) mod tests {
         assert!(session.read_with(cx, |s, _| {
             s.state().messages("c1").iter().any(|m| m.id == "m0239")
         }));
-        assert_eq!(f.fake.requests_to("/v1/chats/c1/messages").len(), sends);
+        assert_eq!(posts_to(&f, "c1").len(), sends);
     }
 
     #[gpui::test]
@@ -3302,12 +3312,10 @@ pub(crate) mod tests {
                 .any(|m| send_state(m) == SendState::Failed)
         });
         let failed = sent(&session, cx)[0].0.clone();
-        let before = f.fake.requests_to("/v1/chats/c1/messages").len();
+        let before = posts_to(&f, "c1").len();
         thread.update(cx, |t, cx| t.retry_send(&failed, cx));
-        until_true(cx, "sent again", || {
-            f.fake.requests_to("/v1/chats/c1/messages").len() > before
-        });
-        let again = f.fake.requests_to("/v1/chats/c1/messages").pop().unwrap();
+        until_true(cx, "sent again", || posts_to(&f, "c1").len() > before);
+        let again = posts_to(&f, "c1").pop().unwrap();
         assert_eq!(again.body["text"], "look");
         assert_eq!(again.body["attachment"]["fileName"], "pasted-image.png");
         // The words were handed back to the box by the failure. They are
