@@ -388,6 +388,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blank_line_is_drawn_as_a_line_of_its_own() {
+        for text in ["one\n\ntwo", "<p>one</p><p>two</p>", "one<br><br>two"] {
+            let texts: Vec<String> = lines(&render(text, None)).iter().map(Line::text).collect();
+            assert_eq!(texts, ["one", "", "two"], "{text}");
+        }
+        let quoted = lines(&render(
+            "<blockquote><p>one</p><p>two</p></blockquote>",
+            None,
+        ));
+        assert_eq!(quoted.len(), 3);
+        assert!(quoted.iter().all(|line| line.quote == 1), "{quoted:?}");
+    }
+
+    #[test]
     fn spans_become_runs_and_blocks_become_lines() {
         let rich = render("**bold** and https://example.com", None);
         let lines = lines(&rich);

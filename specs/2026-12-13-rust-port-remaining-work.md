@@ -118,6 +118,7 @@ publish; their tags stay.
 | rc.75 | The emoji list in the favourite-reactions editor is shown whole |
 | rc.76 | A chat's last message of several lines no longer spills over the row above |
 | rc.77 | A chat with no stored history shows its newest messages at once; the rest is fetched behind it |
+| rc.78 | Blank lines in a message are kept and shown |
 
 ## Stage 3: composer
 
@@ -2197,3 +2198,22 @@ The app's tests turn the two parts off in their set-up
 and then count on its whole history being stored. Two tests in
 `store/thread.rs` and the tests in `history/sync_tests.rs` run with the
 two parts on.
+
+## rc.78, blank lines in a message
+
+Plain text already kept its blank lines. Text that Beeper hands over
+with tags lost them:
+
+- Two paragraphs (`<p>`) were drawn as two lines with nothing between.
+  They now stand apart by a blank line, as in a browser.
+- A paragraph or a division that holds only a line break was dropped.
+  It is now one blank line.
+- A line end in the source right beside a `<br>` counted as a second
+  break. It no longer does.
+- A message does not start or end with blank lines.
+
+A blank line is a paragraph with no runs. Copy and export give it as an
+empty line. The text that is sent was already trimmed at its ends only.
+
+Not checked against a running Beeper: which of these forms Beeper uses
+for a message sent with blank lines on each network.

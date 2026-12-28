@@ -151,7 +151,7 @@ fn code_blocks_keep_their_body() {
 fn layout_between_blocks_is_dropped_and_spacing_the_sender_typed_is_kept() {
     assert_eq!(
         blocks("<p>intro</p>\n<p>outro</p>"),
-        [para(&[t("intro")]), para(&[t("outro")])]
+        [para(&[t("intro")]), para(&[]), para(&[t("outro")])]
     );
     assert_eq!(
         blocks("<p><strong>a</strong> <em>b</em> and <code>c</code></p>"),
@@ -208,7 +208,7 @@ fn text_beside_a_block_becomes_its_own_paragraph() {
     );
     assert_eq!(
         blocks("<p>one<p>two"),
-        [para(&[t("one")]), para(&[t("two")])]
+        [para(&[t("one")]), para(&[]), para(&[t("two")])]
     );
     assert_eq!(
         blocks("<div>a</div><div>b</div>"),
@@ -526,4 +526,41 @@ fn the_one_line_form_has_no_line_breaks_whatever_the_text_is() {
     assert_eq!(readable_line("a &amp; b\nc"), "a & b c");
     assert_eq!(readable_line("one<br>two"), "one two");
     assert_eq!(readable_line("  plain  "), "plain");
+}
+
+#[test]
+fn blank_lines_are_kept_in_every_form_a_message_comes_in() {
+    let read = |text: &str| plain_text(&render(text, None));
+    // Plain text, as typed.
+    assert_eq!(read("a\n\nb"), "a\n\nb");
+    assert_eq!(read("a\n\n\nb"), "a\n\n\nb");
+    // Line breaks, with or without a line end between them.
+    assert_eq!(read("a<br><br>b"), "a\n\nb");
+    assert_eq!(read("a<br/>\n<br/>b"), "a\n\nb");
+    // Paragraphs stand apart by a blank line, as in any browser.
+    assert_eq!(read("<p>a</p><p>b</p>"), "a\n\nb");
+    assert_eq!(read("<p>a</p>\n<p>b</p>\n<p>c</p>"), "a\n\nb\n\nc");
+    assert_eq!(read("<p>a</p>\n<p></p>\n<p>b</p>"), "a\n\nb");
+    // A paragraph or a division that holds only a line break is one
+    // blank line, not three.
+    assert_eq!(read("<p>a</p><p><br></p><p>b</p>"), "a\n\nb");
+    assert_eq!(read("<div>a</div><div><br></div><div>b</div>"), "a\n\nb");
+    assert_eq!(read("<p>a</p><p><br></p><p><br></p><p>b</p>"), "a\n\n\nb");
+    // Divisions are lines, not paragraphs.
+    assert_eq!(read("<div>a</div><div>b</div>"), "a\nb");
+    // Inside a quote and a list item too.
+    assert_eq!(
+        read("<blockquote><p>a</p><p>b</p></blockquote><p>c</p>"),
+        "a\n\nb\nc"
+    );
+    assert_eq!(read("<ul><li><p>a</p></li><li><p>b</p></li></ul>"), "a\nb");
+    // None at the start or the end.
+    assert_eq!(read("<p><br></p><p>a</p><p><br></p>"), "a");
+}
+
+#[test]
+fn a_blank_line_is_an_empty_paragraph() {
+    let rich = render("<p>a</p><p>b</p>", None);
+    assert_eq!(rich.blocks.len(), 3);
+    assert_eq!(rich.blocks[1], Block::Paragraph(Vec::new()));
 }

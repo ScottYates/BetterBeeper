@@ -245,6 +245,8 @@ mod tests {
     fn only_text_with_something_in_it_is_sent() {
         assert_eq!(sendable("  hello \n"), Some("hello".into()));
         assert_eq!(sendable("two\nlines"), Some("two\nlines".into()));
+        // Blank lines inside the text go out as typed.
+        assert_eq!(sendable("\none\n\n\ntwo\n\n"), Some("one\n\n\ntwo".into()));
         assert_eq!(sendable(""), None);
         assert_eq!(sendable(" \n\t "), None);
     }

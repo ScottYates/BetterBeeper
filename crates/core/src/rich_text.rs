@@ -30,6 +30,7 @@ pub struct Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
     /// Runs of text. A newline in a run is a line break the sender typed.
+    /// With no runs it is a blank line between two blocks.
     Paragraph(Vec<Span>),
     Quote(Vec<Block>),
     /// Preformatted text, shown as it is.
@@ -80,6 +81,9 @@ fn same_style(a: &Span, b: &Span) -> bool {
 struct Builder {
     blocks: Vec<Block>,
     spans: Vec<Span>,
+    /// How many blocks there were right after a `<p>` wrote its text.
+    /// A `<p>` that starts there stands apart from it by a blank line.
+    after_paragraph: Option<usize>,
 }
 
 impl Builder {
@@ -101,8 +105,39 @@ impl Builder {
         }
     }
 
+    /// Ends a `<p>`, `<div>` or `<li>` that started when there were `at`
+    /// blocks.
+    fn end_block(&mut self, tag: &str, at: usize) {
+        let apart = tag == "p" && self.after_paragraph == Some(at);
+        // Only line breaks in it: the sender left a line blank.
+        let only_breaks = self.blocks.len() == at
+            && self.spans.iter().any(|span| span.text.contains('\n'))
+            && self.spans.iter().all(|span| span.text.trim().is_empty());
+        if only_breaks {
+            self.spans.clear();
+            self.blocks.push(Block::Paragraph(Vec::new()));
+            self.after_paragraph = None;
+            return;
+        }
+        self.flush();
+        if self.blocks.len() == at {
+            return;
+        }
+        if apart {
+            self.blocks.insert(at, Block::Paragraph(Vec::new()));
+        }
+        self.after_paragraph = (tag == "p").then_some(self.blocks.len());
+    }
+
     fn finish(mut self) -> Vec<Block> {
         self.flush();
+        // No blank lines before the first words or after the last.
+        let blank = |block: &Block| matches!(block, Block::Paragraph(spans) if spans.is_empty());
+        while self.blocks.last().is_some_and(blank) {
+            self.blocks.pop();
+        }
+        let lead = self.blocks.iter().take_while(|b| blank(b)).count();
+        self.blocks.drain(..lead);
         self.blocks
     }
 }
@@ -583,7 +618,15 @@ fn is_formatting_whitespace(siblings: &[Node], at: usize, parent: &str) -> bool 
     let element = |node: &&Node| matches!(node, Node::Element { .. });
     let before = siblings[..at].iter().rev().find(element);
     let after = siblings[at + 1..].iter().find(element);
-    before.is_some_and(block) || after.is_some_and(block)
+    if before.is_some_and(block) || after.is_some_and(block) {
+        return true;
+    }
+    // A line end in the source right beside a line break is how the
+    // source was laid out. It is not a second break.
+    let line_break = |node: &Node| matches!(node, Node::Element { tag, .. } if tag == "br");
+    let beside = at.checked_sub(1).is_some_and(|i| line_break(&siblings[i]))
+        || siblings.get(at + 1).is_some_and(line_break);
+    text.contains('\n') && beside
 }
 
 fn walk(nodes: &[Node], parent: &str, style: &Style, out: &mut Builder) {
@@ -665,8 +708,9 @@ fn walk(nodes: &[Node], parent: &str, style: &Style, out: &mut Builder) {
                 }
                 "p" | "div" | "li" => {
                     out.flush();
+                    let at = out.blocks.len();
                     walk(children, tag, style, out);
-                    out.flush();
+                    out.end_block(tag, at);
                 }
                 "blockquote" => {
                     out.flush();
